@@ -83,9 +83,15 @@ export function renderReply(template: string, vars: { nickname: string; account:
   return template.replace(/\{\{\s*(nickname|account|time)\s*\}\}/g, (_match, key: 'nickname' | 'account' | 'time') => vars[key]);
 }
 
+const MENTION_BOUNDARY = '[\\s\\u2005\\u00a0]';
+
 /**
  * 群聊 @ 提及处理：需要 @ 时若未提及机器人返回 null；否则返回去除 @ 后的正文。
  * 私聊或无需 @ 时直接返回 trim 后的正文。
+ *
+ * 提及必须是完整昵称：`@昵称` 左侧为文本开头或空白、右侧为文本结尾或空白（含微信插入的 U+2005 / NBSP）。
+ * 因此机器人昵称「小桥」时，`@小桥流水 你好` 是在 @ 其他成员，不会被当作 @ 机器人；
+ * 同样不会把 `x@小桥 你好` 这种非开头提及误判为提及。昵称为空时无法匹配提及，直接不命中。
  */
 export function extractTextForMatching(
   content: string,
@@ -95,9 +101,13 @@ export function extractTextForMatching(
 ): { text: string; mentioned: boolean } | null {
   const trimmed = content.trim();
   if (conversationType !== 'group' || !requireMention) return { text: trimmed, mentioned: true };
-  const token = `@${botName}`;
-  if (!botName || !trimmed.includes(token)) return null;
-  const stripped = trimmed.split(token).join('').replace(/^[\s\u2005\u00a0]+/, '').trim();
+  const name = botName.trim();
+  if (!name) return null;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const mention = new RegExp(`(^|${MENTION_BOUNDARY})@${escaped}(?=$|${MENTION_BOUNDARY})`, 'gu');
+  const replaced = trimmed.replace(mention, ' ');
+  if (replaced === trimmed) return null;
+  const stripped = replaced.replace(/[ \t]{2,}/g, ' ').trim();
   return { text: stripped, mentioned: true };
 }
 
@@ -199,7 +209,7 @@ export class RuleService {
       else if (existing.length > 1) throw badRequest('account_required', '存在多个账号，规则试跑请指定 accountId');
     }
     const limits = account ? effectiveLimits(account, this.config.timezone) : null;
-    const botName = account ? account.nickname ?? account.name : '微信桥';
+    const botName = account ? account.nickname?.trim() || account.name : '微信桥';
     const timezone = limits?.window.timezone ?? this.config.timezone;
     const requireMention = limits ? limits.group.requireMention : false;
 
@@ -257,7 +267,7 @@ export class RuleService {
     if (message.isSelf || message.kind !== 'text') return;
 
     const limits = effectiveLimits(account, this.config.timezone);
-    const botName = account.nickname ?? account.name;
+    const botName = account.nickname?.trim() || account.name;
     const extracted = extractTextForMatching(message.content, message.conversationType, limits.group.requireMention, botName);
     if (!extracted) return;
     const now = this.clock.now();

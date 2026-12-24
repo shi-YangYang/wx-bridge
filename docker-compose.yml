@@ -15,8 +15,8 @@ services:
       WX_BRIDGE_PORT: "8787"
       WX_BRIDGE_TZ: ${WX_BRIDGE_TZ:-Asia/Shanghai}
       WX_BRIDGE_LOG_LEVEL: ${WX_BRIDGE_LOG_LEVEL:-info}
-      # 建议在 .env 中设置固定管理令牌（至少 16 个字符）；不设置时首次启动自动生成到 /data/admin-token.txt。
-      # WX_BRIDGE_ADMIN_TOKEN: ${WX_BRIDGE_ADMIN_TOKEN}
+      # 建议在项目根目录 .env 中设置固定管理令牌（至少 16 个字符）；未设置或留空时首次启动自动生成到 /data/admin-token.txt。
+      WX_BRIDGE_ADMIN_TOKEN: ${WX_BRIDGE_ADMIN_TOKEN:-}
     volumes:
       - wxbridge-data:/data
     extra_hosts:
