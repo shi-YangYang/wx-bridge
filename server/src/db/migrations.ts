@@ -1,0 +1,158 @@
+/** 按顺序执行的迁移脚本；下标 + 1 即 PRAGMA user_version。只能追加，不能修改已发布条目。 */
+export const MIGRATIONS: string[] = [
+  `
+  CREATE TABLE accounts (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    adapter TEXT NOT NULL CHECK (adapter IN ('mock', 'sidecar')),
+    adapter_config TEXT NOT NULL DEFAULT '{}',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'offline' CHECK (status IN ('online', 'offline', 'paused', 'risk_paused')),
+    wxid TEXT,
+    nickname TEXT,
+    profile TEXT NOT NULL DEFAULT 'cautious' CHECK (profile IN ('cautious', 'balanced', 'custom')),
+    limits_json TEXT,
+    warmup_started_at INTEGER,
+    risk_strikes INTEGER NOT NULL DEFAULT 0,
+    risk_reason TEXT,
+    risk_until INTEGER,
+    last_risk_at INTEGER,
+    pace_until INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE contacts (
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    remark TEXT,
+    kind TEXT NOT NULL DEFAULT 'private' CHECK (kind IN ('private', 'group')),
+    member_count INTEGER,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (account_id, id)
+  );
+
+  CREATE TABLE messages (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    conversation_id TEXT NOT NULL,
+    conversation_name TEXT,
+    conversation_type TEXT NOT NULL DEFAULT 'private' CHECK (conversation_type IN ('private', 'group')),
+    sender_id TEXT NOT NULL,
+    sender_name TEXT,
+    direction TEXT NOT NULL CHECK (direction IN ('in', 'out')),
+    kind TEXT NOT NULL DEFAULT 'text',
+    content TEXT NOT NULL,
+    external_id TEXT,
+    is_self INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+  CREATE UNIQUE INDEX idx_messages_external ON messages(account_id, external_id) WHERE external_id IS NOT NULL;
+  CREATE INDEX idx_messages_conversation ON messages(account_id, conversation_id, created_at);
+  CREATE INDEX idx_messages_created ON messages(created_at);
+
+  CREATE TABLE rules (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    priority INTEGER NOT NULL DEFAULT 100,
+    match_type TEXT NOT NULL CHECK (match_type IN ('exact', 'contains', 'prefix', 'regex', 'any')),
+    pattern TEXT NOT NULL DEFAULT '',
+    scope TEXT NOT NULL DEFAULT 'all' CHECK (scope IN ('all', 'private', 'group')),
+    scope_ids TEXT NOT NULL DEFAULT '[]',
+    reply_text TEXT NOT NULL,
+    cooldown_sec INTEGER NOT NULL DEFAULT 300,
+    max_per_day INTEGER NOT NULL DEFAULT 50,
+    once_per_conversation INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE rule_hits (
+    rule_id TEXT NOT NULL REFERENCES rules(id) ON DELETE CASCADE,
+    conversation_id TEXT NOT NULL,
+    hit_at INTEGER NOT NULL
+  );
+  CREATE INDEX idx_rule_hits_rule_conv ON rule_hits(rule_id, conversation_id, hit_at);
+  CREATE INDEX idx_rule_hits_rule_time ON rule_hits(rule_id, hit_at);
+
+  CREATE TABLE outbox (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    conversation_id TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'text' CHECK (kind IN ('text')),
+    content TEXT NOT NULL,
+    source TEXT NOT NULL CHECK (source IN ('rule', 'api', 'dashboard', 'system')),
+    priority INTEGER NOT NULL DEFAULT 5,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sending', 'sent', 'failed', 'cancelled', 'expired', 'blocked')),
+    decision TEXT,
+    reason TEXT,
+    not_before INTEGER NOT NULL,
+    next_attempt_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    message_id TEXT,
+    idempotency_key TEXT,
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    sent_at INTEGER,
+    sent_as_reply INTEGER
+  );
+  CREATE UNIQUE INDEX idx_outbox_idempotency ON outbox(account_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+  CREATE INDEX idx_outbox_due ON outbox(status, next_attempt_at);
+  CREATE INDEX idx_outbox_sent ON outbox(account_id, status, sent_at);
+  CREATE INDEX idx_outbox_conv ON outbox(account_id, conversation_id, created_at);
+  CREATE INDEX idx_outbox_created ON outbox(account_id, created_at);
+
+  CREATE TABLE api_tokens (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    prefix TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER
+  );
+
+  CREATE TABLE webhooks (
+    id TEXT PRIMARY KEY,
+    url TEXT NOT NULL,
+    secret TEXT NOT NULL,
+    events_json TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE webhook_deliveries (
+    id TEXT PRIMARY KEY,
+    webhook_id TEXT NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE,
+    event TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'delivered', 'failed')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_status_code INTEGER,
+    last_error TEXT,
+    payload_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    delivered_at INTEGER
+  );
+  CREATE INDEX idx_webhook_deliveries_webhook ON webhook_deliveries(webhook_id, created_at);
+
+  CREATE TABLE risk_events (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    type TEXT NOT NULL,
+    level TEXT NOT NULL DEFAULT 'info' CHECK (level IN ('info', 'warning', 'critical')),
+    message TEXT,
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX idx_risk_events_account ON risk_events(account_id, created_at);
+
+  CREATE TABLE settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+  `,
+];

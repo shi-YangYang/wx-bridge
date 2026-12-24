@@ -1,0 +1,71 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+// server/src/config.ts 与 server/dist/config.js 到仓库根目录都是两级
+export const REPO_ROOT = path.resolve(here, '../..');
+
+export interface AppConfig {
+  port: number;
+  host: string;
+  dataDir: string;
+  adminToken?: string;
+  timezone: string;
+  enableMock: boolean;
+  enableDevRoutes: boolean;
+  logLevel: string;
+  webhookTimeoutMs: number;
+  tickMs: number;
+  webDist: string;
+  isProduction: boolean;
+}
+
+function bool(value: string | undefined, fallback: boolean): boolean {
+  if (value === undefined || value === '') return fallback;
+  return value === '1' || value.toLowerCase() === 'true';
+}
+
+function positiveInt(value: string | undefined, fallback: number, name: string): number {
+  if (value === undefined || value === '') return fallback;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(`${name} must be a positive integer, got "${value}"`);
+  }
+  return parsed;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Partial<AppConfig> = {}): AppConfig {
+  const isProduction = env.NODE_ENV === 'production';
+  const dataDirRaw = env.WX_BRIDGE_DATA_DIR;
+  const dataDir = dataDirRaw
+    ? (path.isAbsolute(dataDirRaw) ? dataDirRaw : path.resolve(REPO_ROOT, dataDirRaw))
+    : path.join(REPO_ROOT, 'data');
+  const timezone = env.WX_BRIDGE_TZ || 'Asia/Shanghai';
+  // 非法时区尽早失败，避免调度器在后台每条消息上抛错
+  try {
+    new Intl.DateTimeFormat('en-GB', { timeZone: timezone }).format(0);
+  } catch {
+    throw new Error(`WX_BRIDGE_TZ is not a valid IANA timezone: "${timezone}"`);
+  }
+  const adminToken = env.WX_BRIDGE_ADMIN_TOKEN?.trim() || undefined;
+  if (adminToken !== undefined && adminToken.length < 16) {
+    throw new Error('WX_BRIDGE_ADMIN_TOKEN must be at least 16 characters');
+  }
+  const config: AppConfig = {
+    port: positiveInt(env.WX_BRIDGE_PORT, 8787, 'WX_BRIDGE_PORT'),
+    host: env.WX_BRIDGE_HOST || '127.0.0.1',
+    dataDir,
+    adminToken,
+    timezone,
+    enableMock: bool(env.WX_BRIDGE_ENABLE_MOCK, !isProduction),
+    enableDevRoutes: bool(env.WX_BRIDGE_ENABLE_DEV_ROUTES, false),
+    logLevel: env.WX_BRIDGE_LOG_LEVEL || 'info',
+    webhookTimeoutMs: positiveInt(env.WX_BRIDGE_WEBHOOK_TIMEOUT_MS, 8000, 'WX_BRIDGE_WEBHOOK_TIMEOUT_MS'),
+    tickMs: positiveInt(env.WX_BRIDGE_TICK_MS, 300, 'WX_BRIDGE_TICK_MS'),
+    webDist: path.join(REPO_ROOT, 'web', 'dist'),
+    isProduction,
+    ...overrides,
+  };
+  if (overrides.adminToken !== undefined) config.adminToken = overrides.adminToken;
+  return config;
+}
