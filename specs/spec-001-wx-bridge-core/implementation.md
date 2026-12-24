@@ -8,7 +8,7 @@
 
 - SDD：`AGENTS.md`、`constitution/`（mission / roadmap / tech-stack）、`specs/`（README、_template、spec-001）、`.ai/decisions/0001`–`0006`、`.ai/rules/`、`.ai/workflows/implementation.md`。
 - 服务端 `server/src/`：`config.ts`、`app.ts`、`index.ts`、`bridge.ts`、`db/`、`domain/`、`governor/{profiles,policy,scheduler}.ts`、`adapters/{types,registry,mock,sidecar}.ts`、`services/{accounts,messages,rules,outbox,tokens,webhooks,events,insights,runtime,mappers}.ts`、`routes/{auth,accounts,messages,rules,outbox,integrations,overview,bot-api,dev,events,helpers,schemas}.ts`。
-- 服务端测试 `server/test/`：`helpers.ts` 与 8 个测试文件（返工后 44 项）。
+- 服务端测试 `server/test/`：`helpers.ts` 与 8 个测试文件（第二轮返工后当前基线 46 项；首轮为 36 项，见 Validation 历史基线）。
 - 前端 `web/src/`：`App.tsx`、`main.tsx`、`theme.ts`、`styles/index.css`、`state/AppState.tsx`、`lib/{api,format,types,useBridgeEvents,ease,utils}.ts`、`components/{ui.tsx,motion/animated-badge.tsx,motion/animated-number.tsx}`（beUI 组件源码经 registry 引入）、`pages/{Login,Overview,Messages,Rules,Outbox,Risk,Accounts,Integrations}Page.tsx`。
 - sidecar：`sidecars/wxauto/{wxauto_sidecar.py,test_sidecar.py,README.md,requirements.txt}`。
 - 脚本：`scripts/demo.mjs`、`scripts/smoke-sidecar.mjs`。
@@ -52,7 +52,7 @@
 
 ## Rework 更新（首轮独立验收 FAIL 后）
 
-首轮独立验收见 `acceptance-round1.md`，9 项 Required Rework 已全部修复并补充回归测试，详见 `rework.md`。第二轮独立验收见 `acceptance-round2.md`，提出的群聊 @ 提及边界缺陷与两处文档/配置一致性问题也已修复（详见 `rework.md` 第二轮返工）。当前测试基线：服务端 **46 项**（`rework.test.ts` 含 10 项组合/状态机/持久化/提及边界回归）、Python **9 项**。第三次独立验收报告（如通过）见 `acceptance.md`。原「Known Limitations」中 Webhook 重试不持久的条目已修复移除；其余限制（真实设备未实测、仅文本外发、单实例、阈值不保证等）保持不变。
+首轮独立验收见 `acceptance-round1.md`，9 项 Required Rework 已全部修复并补充回归测试，详见 `rework.md`。第二轮独立验收见 `acceptance-round2.md`，提出的群聊 @ 提及边界缺陷与两处文档/配置一致性问题也已修复（详见 `rework.md` 第二轮返工）。当前测试基线：服务端 **46 项**（`rework.test.ts` 含 10 项组合/状态机/持久化/提及边界回归）、Python **9 项**。最新一轮独立验收报告见 `acceptance.md`（历史轮次见 `acceptance-round1/2/4.md`）。原「Known Limitations」中 Webhook 重试不持久的条目已修复移除；其余限制（真实设备未实测、仅文本外发、单实例、阈值不保证等）保持不变。
 
 ## Remaining Questions
 

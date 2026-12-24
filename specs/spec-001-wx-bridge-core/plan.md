@@ -57,8 +57,8 @@ SendScheduler.tick(now)
 
 - `test/helpers.ts`：临时数据目录建 app（可注入 FakeClock 与 rng）、登录、轮询等待、测试用 HTTP webhook 接收器、FakeSidecar HTTP/SSE 服务。
 - `test/policy.test.ts`：纯策略全部判定与边界。
-- `test/rules.test.ts`：匹配、范围、@、冷却、日上限、一次性、模板、优先级。
-- `test/rules-api.test.ts`：规则 CRUD、正则校验、试跑接口。
+- `test/rules.test.ts`：规则 CRUD、正则校验、试跑接口；匹配、范围、@ 提及、冷却、日上限、一次性、模板、优先级。
+- 群聊 @ 提及完整昵称边界（`@小桥流水` 不误判、`请@小桥 看下` 可命中、邮箱样式拒绝、U+2005/NBSP 归一）的纯函数、线上与试跑回归位于 `test/rework.test.ts`（与第二轮/第三轮返工的其他回归合并在同一文件）。
 - `test/bridge.test.ts`：mock 入站→规则→队列→发送端到端；重复/群发；幂等；暂停/恢复；取消/重试。
 - `test/governor-queue.test.ts`：额度延迟、免打扰、养号、回复窗口/TTL、拟人延迟、全局节奏、风控熔断升级/恢复、transient/invalid 分类。
 - `test/bot-api.test.ts`：令牌创建/哈希/鉴权、发送/查询/幂等/错误码；Webhook 签名、重试、投递记录。

@@ -126,3 +126,12 @@
 | `docker compose config`（未设 / 设置 `WX_BRIDGE_ADMIN_TOKEN`） | 空字符串 / 传入指定令牌；`docker compose config -q` 通过 |
 | `docker compose up -d --build` + 运行时验证 | `/healthz` 200、设置的环境令牌登录 200、未生成自动令牌文件、匿名 `session` 401；随后 `down -v` |
 | 真实微信测试再次尝试 | 主控（root）调用 CUA `getApp('com.tencent.xinWeChat')`，审批请求超时无用户响应 → `APP_ACCESS_TIMED_OUT`，未获授权；按规则不再重试。真实账号链路仍未实测，披露见 `docs/real-device-test.md` |
+
+## 验收轮次与文档收尾（第三、四轮）
+
+- **第三轮验收**：验收 Agent 超时未产出报告，没有结论；不计为通过。其后 Lead 根据第二轮验收者的提示补充了「紧邻中文正文的 @ 提及」兼容（见 R10 补充，提交 `ff7d560` / `37fbf93` / `68846b3`），并同步 Spec/文档。
+- **第四轮验收**（`acceptance-round4.md`，结果 FAIL）：业务实现、配置、测试、@ 边界（25 组纯函数 + 11 条试跑 + 4 条线上样例探针）、R1–R12 返工项与代码质量全部通过；失败原因仅是两处低严重度文档不一致：
+  1. `implementation.md` 文件清单仍写「返工后 44 项」，未同步当前 46 项；
+  2. `plan.md` 测试计划列有实际不存在的 `test/rules-api.test.ts`（规则 API 测试实际在 `test/rules.test.ts`）。
+- **处理**：`implementation.md` 当前基线改为 46 项并注明首轮 36 项为历史；`plan.md` 删除不存在的 `rules-api.test.ts` 条目、将规则 CRUD/试跑并回 `rules.test.ts` 描述，并注明 @ 边界回归位于 `rework.test.ts`；文档中「最新验收报告」统一指向 `acceptance.md`。业务代码、测试、Compose 配置自 `68846b3` 起未变。
+- 修复后由新的独立验收 Agent 复验，结果写入 `acceptance.md`。
