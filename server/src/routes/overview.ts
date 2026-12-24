@@ -7,5 +7,9 @@ export function registerOverviewRoutes(app: FastifyInstance, bridge: Bridge): vo
     ...bridge.insights.overview(),
     timezone: bridge.config.timezone,
     version: VERSION,
+    features: {
+      mock: bridge.config.enableMock,
+      devRoutes: bridge.config.enableDevRoutes,
+    },
   }));
 }

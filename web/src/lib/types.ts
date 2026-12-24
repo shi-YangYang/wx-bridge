@@ -1,0 +1,231 @@
+export type AccountStatus = 'online' | 'offline' | 'paused' | 'risk_paused';
+export type GovernorProfile = 'cautious' | 'balanced' | 'custom';
+export type AdapterType = 'mock' | 'sidecar';
+
+export interface GovernorLimits {
+  global: { perMinute: number; perHour: number; perDay: number; minGapMs: number; jitterMs: number };
+  private: { perHour: number; perDay: number; minIntervalMs: number; replyMinIntervalMs: number };
+  group: { perHour: number; perDay: number; minIntervalMs: number; replyMinIntervalMs: number; requireMention: boolean };
+  proactive: { perDay: number };
+  window: { replyWindowMs: number; replyTtlMs: number; quietStart: string; quietEnd: string; timezone: string };
+  warmup: { days: number; curve: number[] };
+  content: { maxChars: number; duplicateWindowMs: number; broadcastWindowMs: number; broadcastDistinctConversations: number };
+  retry: { maxAttempts: number; backoffMs: number };
+  pause: { baseMs: number; factor: number; maxMs: number; resetAfterMs: number };
+  pacing: { typingBaseMs: number; typingPerCharMs: number; typingMinMs: number; typingMaxMs: number };
+}
+
+export interface WarmupInfo {
+  active: boolean;
+  day: number;
+  days: number;
+  factor: number;
+}
+
+export interface UsageSnapshot {
+  minute: number;
+  hour: number;
+  day: number;
+  proactiveDay: number;
+  caps: { minute: number; hour: number; day: number; proactiveDay: number };
+}
+
+export interface Governor {
+  profile: GovernorProfile;
+  limits: GovernorLimits;
+  warmup: WarmupInfo;
+  usage: UsageSnapshot;
+}
+
+export interface Account {
+  id: string;
+  name: string;
+  adapter: AdapterType;
+  adapterConfig: { baseUrl?: string; apiKey?: string };
+  enabled: boolean;
+  status: AccountStatus;
+  wxid: string | null;
+  nickname: string | null;
+  profile: GovernorProfile;
+  limits: GovernorLimits | null;
+  warmupStartedAt: number | null;
+  riskStrikes: number;
+  riskReason: string | null;
+  riskUntil: number | null;
+  lastRiskAt: number | null;
+  paceUntil: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AccountView extends Account {
+  connected: boolean;
+}
+
+export type MessageKind = 'text' | 'image' | 'file' | 'voice' | 'video' | 'other';
+
+export interface Message {
+  id: string;
+  accountId: string;
+  conversationId: string;
+  conversationName: string | null;
+  conversationType: 'private' | 'group';
+  senderId: string;
+  senderName: string | null;
+  direction: 'in' | 'out';
+  kind: MessageKind;
+  content: string;
+  externalId: string | null;
+  isSelf: boolean;
+  createdAt: number;
+}
+
+export interface ConversationSummary {
+  conversationId: string;
+  name: string;
+  conversationType: 'private' | 'group';
+  lastMessage: Message;
+  lastAt: number;
+  memberCount: number | null;
+}
+
+export type RuleMatchType = 'exact' | 'contains' | 'prefix' | 'regex' | 'any';
+export type RuleScope = 'all' | 'private' | 'group';
+
+export interface Rule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  priority: number;
+  matchType: RuleMatchType;
+  pattern: string;
+  scope: RuleScope;
+  scopeIds: string[];
+  replyText: string;
+  cooldownSec: number;
+  maxPerDay: number;
+  oncePerConversation: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type RuleInput = Omit<Rule, 'id' | 'createdAt' | 'updatedAt'>;
+
+export type OutboxStatus = 'pending' | 'sending' | 'sent' | 'failed' | 'cancelled' | 'expired' | 'blocked';
+export type OutboxSource = 'rule' | 'api' | 'dashboard' | 'system';
+
+export interface OutboxItem {
+  id: string;
+  accountId: string;
+  conversationId: string;
+  kind: 'text';
+  content: string;
+  source: OutboxSource;
+  priority: number;
+  status: OutboxStatus;
+  decision: string | null;
+  reason: string | null;
+  notBefore: number;
+  nextAttemptAt: number;
+  attempts: number;
+  lastError: string | null;
+  messageId: string | null;
+  idempotencyKey: string | null;
+  meta: Record<string, unknown>;
+  createdAt: number;
+  updatedAt: number;
+  sentAt: number | null;
+}
+
+export interface ApiToken {
+  id: string;
+  name: string;
+  prefix: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+}
+
+export interface Webhook {
+  id: string;
+  url: string;
+  secret: string;
+  events: string[];
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WebhookDelivery {
+  id: string;
+  webhookId: string;
+  event: string;
+  status: 'pending' | 'delivered' | 'failed';
+  attempts: number;
+  lastStatusCode: number | null;
+  lastError: string | null;
+  createdAt: number;
+  deliveredAt: number | null;
+  payload: unknown;
+}
+
+export interface RiskEvent {
+  id: string;
+  accountId: string;
+  type: string;
+  level: 'info' | 'warning' | 'critical';
+  message: string | null;
+  meta: Record<string, unknown>;
+  createdAt: number;
+}
+
+export interface SeriesPoint {
+  bucket: number;
+  start: number;
+  inbound: number;
+  outbound: number;
+}
+
+export interface AccountOverview {
+  account: Account;
+  connected: boolean;
+  governor: Governor;
+  stats: {
+    pending: number;
+    todaySent: number;
+    todayInbound: number;
+    conversations: number;
+    guardBlocked24h: number;
+    expired24h: number;
+    failed24h: number;
+  };
+  statusCounts: Record<OutboxStatus, number>;
+  series: SeriesPoint[];
+  recentMessages: Message[];
+  recentRiskEvents: RiskEvent[];
+}
+
+export interface OverviewAccount {
+  id: string;
+  name: string;
+  adapter: AdapterType;
+  status: AccountStatus;
+  enabled: boolean;
+  profile: GovernorProfile;
+  wxid: string | null;
+  nickname: string | null;
+  pending: number;
+  riskStrikes: number;
+  riskUntil: number | null;
+  todaySent: number;
+  todayInbound: number;
+  connected: boolean;
+}
+
+export interface Overview {
+  generatedAt: number;
+  timezone: string;
+  version: string;
+  features: { mock: boolean; devRoutes: boolean };
+  accounts: OverviewAccount[];
+  totals: { accounts: number; online: number; paused: number; pending: number; todaySent: number; todayInbound: number };
+}

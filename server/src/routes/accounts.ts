@@ -8,6 +8,13 @@ import { accountCreateSchema, accountUpdateSchema } from './schemas.js';
 export function registerAccountRoutes(app: FastifyInstance, bridge: Bridge): void {
   const view = (account: Account) => ({ ...account, connected: bridge.adapters.isConnected(account.id) });
 
+  app.get('/api/governor/defaults', async () => ({
+    profiles: {
+      cautious: bridge.accounts.profileDefaults('cautious'),
+      balanced: bridge.accounts.profileDefaults('balanced'),
+    },
+  }));
+
   app.get('/api/accounts', async () => ({ accounts: bridge.accounts.list().map(view) }));
 
   app.post('/api/accounts', async (request, reply) => {

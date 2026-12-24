@@ -1,0 +1,235 @@
+import { useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { App, Popconfirm, Segmented, Table, Tag, Tooltip } from 'antd';
+import type { ColumnsType } from 'antd/es/table';
+import { SendOutlined } from '@ant-design/icons';
+import { api, errorMessage } from '@/lib/api';
+import { formatDateTime, formatRelative, formatShort, OUTBOX_STATUS_META, reasonText, SOURCE_LABEL, truncate } from '@/lib/format';
+import type { OutboxItem, OutboxStatus } from '@/lib/types';
+import { useAppState } from '@/state/AppState';
+import { EmptyState, ErrorState, LoadingBlock, NoAccountState, PageHeader } from '@/components/ui';
+
+type FilterKey = 'all' | 'pending' | 'sent' | 'failed' | 'blocked' | 'expired' | 'cancelled';
+
+export function OutboxPage() {
+  const { selectedId } = useAppState();
+  if (!selectedId) {
+    return (
+      <>
+        <PageHeader title="发送队列" description="所有外发消息都会进入队列，由风控策略决定何时投递，并保留完整的决策原因。" />
+        <NoAccountState />
+      </>
+    );
+  }
+  return <OutboxContent key={selectedId} accountId={selectedId} />;
+}
+
+function OutboxContent({ accountId }: { accountId: string }) {
+  const { message: toast } = App.useApp();
+  const queryClient = useQueryClient();
+  const [filter, setFilter] = useState<FilterKey>('all');
+
+  const query = useQuery({
+    queryKey: ['outbox', accountId, filter],
+    queryFn: () => {
+      const status = filter === 'all' || filter === 'pending' ? '' : `&status=${filter}`;
+      return api<{ items: OutboxItem[]; counts: Record<OutboxStatus, number> }>(`/api/outbox?accountId=${accountId}&limit=200${status}`);
+    },
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: (id: string) => api(`/api/outbox/${id}/cancel`, { method: 'POST', body: {} }),
+    onSuccess: () => {
+      toast.success('已取消排队中的消息');
+      void queryClient.invalidateQueries({ queryKey: ['outbox'] });
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
+  const retryMutation = useMutation({
+    mutationFn: (id: string) => api(`/api/outbox/${id}/retry`, { method: 'POST', body: {} }),
+    onSuccess: () => {
+      toast.success('已重新加入发送队列');
+      void queryClient.invalidateQueries({ queryKey: ['outbox'] });
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
+
+  const counts = query.data?.counts;
+  const items = useMemo(() => {
+    const all = query.data?.items ?? [];
+    if (filter === 'pending') return all.filter((item) => item.status === 'pending' || item.status === 'sending');
+    return all;
+  }, [query.data, filter]);
+
+  const total = counts ? Object.values(counts).reduce((sum, value) => sum + value, 0) : 0;
+
+  const columns: ColumnsType<OutboxItem> = [
+    {
+      title: '内容',
+      dataIndex: 'content',
+      render: (value: string, item) => (
+        <div>
+          <Tooltip title={<span style={{ whiteSpace: 'pre-wrap' }}>{value}</span>}>
+            <span style={{ fontWeight: 500 }}>{truncate(value.replace(/\n/g, ' ↵ '), 42)}</span>
+          </Tooltip>
+          <div className="wb-muted wb-mono" style={{ marginTop: 2 }}>
+            {item.id}
+          </div>
+        </div>
+      ),
+    },
+    {
+      title: '会话',
+      dataIndex: 'conversationId',
+      width: 168,
+      render: (value: string) => (
+        <span className="wb-mono" style={{ wordBreak: 'break-all' }} title={value}>
+          {value}
+        </span>
+      ),
+    },
+    {
+      title: '来源',
+      dataIndex: 'source',
+      width: 82,
+      render: (value: OutboxItem['source']) => (
+        <Tag bordered={false} style={{ marginInlineEnd: 0 }}>
+          {SOURCE_LABEL[value]}
+        </Tag>
+      ),
+    },
+    {
+      title: '状态',
+      key: 'status',
+      width: 176,
+      render: (_value, item) => {
+        const meta = OUTBOX_STATUS_META[item.status];
+        const reason = reasonText(item);
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
+            <Tag color={meta.color} bordered={false} style={{ marginInlineEnd: 0 }}>
+              {meta.label}
+            </Tag>
+            {reason ? (
+              <Tooltip title={item.lastError && item.status === 'failed' ? item.lastError : reason}>
+                <span className="wb-muted" style={{ fontSize: 12, maxWidth: 160 }}>
+                  {truncate(reason, 24)}
+                </span>
+              </Tooltip>
+            ) : null}
+          </div>
+        );
+      },
+    },
+    {
+      title: '时间',
+      key: 'time',
+      width: 156,
+      render: (_value, item) => {
+        const when = item.status === 'sent' ? item.sentAt ?? item.updatedAt : item.status === 'pending' || item.status === 'sending' ? item.nextAttemptAt : item.updatedAt;
+        return (
+          <Tooltip title={`创建 ${formatDateTime(item.createdAt, true)}${item.sentAt ? ` · 发送 ${formatDateTime(item.sentAt, true)}` : ''}`}>
+            <div style={{ fontSize: 12.5, color: '#354a43' }}>
+              {item.status === 'sent' ? '已发送 ' : item.status === 'pending' || item.status === 'sending' ? '计划 ' : ''}
+              {formatShort(when)}
+            </div>
+            <div className="wb-muted" style={{ fontSize: 11.5 }}>
+              {formatRelative(when)}
+            </div>
+          </Tooltip>
+        );
+      },
+    },
+    {
+      title: '尝试',
+      dataIndex: 'attempts',
+      width: 64,
+      align: 'right',
+      render: (value: number) => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{value}</span>,
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 96,
+      render: (_value, item) => {
+        if (item.status === 'pending') {
+          return (
+            <Popconfirm
+              title="取消这条消息？"
+              description="取消后不会发送，也不会被重试。"
+              okText="取消发送"
+              cancelText="保留"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => cancelMutation.mutate(item.id)}
+            >
+              <button type="button" className="wb-link" style={{ color: '#c94141' }}>
+                取消
+              </button>
+            </Popconfirm>
+          );
+        }
+        if (item.status === 'failed') {
+          return (
+            <button type="button" className="wb-link" onClick={() => retryMutation.mutate(item.id)} disabled={retryMutation.isPending}>
+              重试
+            </button>
+          );
+        }
+        return <span className="wb-muted">—</span>;
+      },
+    },
+  ];
+
+  return (
+    <>
+      <PageHeader
+        title="发送队列"
+        description="所有外发消息都会先进入队列，由风控策略决定立即发送、延迟还是拦截；这里保留每条消息的最终状态与原因。"
+      />
+      <div className="wb-stack">
+        <div className="wb-card wb-card-pad" style={{ paddingBottom: 14 }}>
+          <Segmented<FilterKey>
+            value={filter}
+            onChange={setFilter}
+            options={[
+              { value: 'all', label: `全部 ${total}` },
+              { value: 'pending', label: `排队中 ${counts ? counts.pending + counts.sending : 0}` },
+              { value: 'sent', label: `已发送 ${counts?.sent ?? 0}` },
+              { value: 'failed', label: `失败 ${counts?.failed ?? 0}` },
+              { value: 'blocked', label: `已拦截 ${counts?.blocked ?? 0}` },
+              { value: 'expired', label: `已过期 ${counts?.expired ?? 0}` },
+              { value: 'cancelled', label: `已取消 ${counts?.cancelled ?? 0}` },
+            ]}
+            style={{ maxWidth: '100%', overflowX: 'auto' }}
+          />
+        </div>
+
+        {query.isLoading ? (
+          <LoadingBlock rows={6} />
+        ) : query.error ? (
+          <ErrorState error={query.error} onRetry={() => void query.refetch()} />
+        ) : total === 0 ? (
+          <div className="wb-card">
+            <EmptyState
+              icon={<SendOutlined />}
+              title="还没有发送记录"
+              description="自动回复、Bot API 或控制台发出的消息都会先在这里排队并接受限流检查。"
+            />
+          </div>
+        ) : (
+          <div className="wb-card" style={{ padding: '6px 6px 2px' }}>
+            <Table<OutboxItem>
+              rowKey="id"
+              size="middle"
+              columns={columns}
+              dataSource={items}
+              pagination={false}
+              scroll={{ x: 1040, y: 620 }}
+              locale={{ emptyText: '当前筛选条件下没有记录' }}
+            />
+          </div>
+        )}
+      </div>
+    </>
+  );
+}

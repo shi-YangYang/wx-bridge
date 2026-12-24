@@ -1,0 +1,176 @@
+import type { AccountStatus, OutboxSource, OutboxStatus, RuleMatchType, RuleScope } from './types';
+
+export const PROFILE_LABEL: Record<string, string> = {
+  cautious: '稳健',
+  balanced: '均衡',
+  custom: '自定义',
+};
+
+export const ADAPTER_LABEL: Record<string, string> = {
+  sidecar: 'Sidecar HTTP',
+  mock: '本地模拟',
+};
+
+export const STATUS_META: Record<AccountStatus, { label: string; badge: 'success' | 'neutral' | 'warning' | 'danger' | 'loading' | 'info' }> = {
+  online: { label: '在线', badge: 'success' },
+  offline: { label: '离线', badge: 'neutral' },
+  paused: { label: '已暂停', badge: 'warning' },
+  risk_paused: { label: '风控暂停', badge: 'danger' },
+};
+
+export const OUTBOX_STATUS_META: Record<OutboxStatus, { label: string; color: string }> = {
+  pending: { label: '排队中', color: 'gold' },
+  sending: { label: '发送中', color: 'processing' },
+  sent: { label: '已发送', color: 'success' },
+  failed: { label: '失败', color: 'error' },
+  cancelled: { label: '已取消', color: 'default' },
+  expired: { label: '已过期', color: 'default' },
+  blocked: { label: '已拦截', color: 'warning' },
+};
+
+export const SOURCE_LABEL: Record<OutboxSource, string> = {
+  rule: '规则',
+  api: 'API',
+  dashboard: '控制台',
+  system: '系统',
+};
+
+export const MATCH_TYPE_LABEL: Record<RuleMatchType, string> = {
+  exact: '完全匹配',
+  contains: '包含关键词',
+  prefix: '前缀匹配',
+  regex: '正则表达式',
+  any: '任意消息',
+};
+
+export const SCOPE_LABEL: Record<RuleScope, string> = {
+  all: '全部会话',
+  private: '仅私聊',
+  group: '仅群聊',
+};
+
+/** 队列决策与原因码的中文说明（与 server 端 reason 码一一对应）。 */
+export const REASON_LABEL: Record<string, string> = {
+  reply: '自动回复',
+  proactive: '主动消息',
+  quiet_hours: '免打扰时段，延迟发送',
+  global_pace: '等待全局发送节奏',
+  global_minute_limit: '分钟额度已满',
+  global_hour_limit: '小时额度已满',
+  global_day_limit: '24 小时额度已满',
+  conversation_hour_limit: '该会话小时额度已满',
+  conversation_day_limit: '该会话 24 小时额度已满',
+  conversation_min_interval: '等待会话发送间隔',
+  proactive_day_limit: '主动消息日额度已满',
+  adapter_offline: '适配器离线，等待重连',
+  account_paused: '账号已暂停',
+  risk_paused: '风控暂停中，等待恢复',
+  reply_ttl_expired: '回复已过期，不再补发',
+  quiet_hours_reply_expired: '免打扰时段内回复已过期',
+  duplicate_content: '短时间重复内容',
+  broadcast_pattern: '疑似跨会话群发',
+  proactive_disabled: '主动消息已禁用',
+  account_disabled: '账号已停用',
+  account_missing: '账号不存在',
+  send_retry_transient: '发送失败，等待重试',
+  send_retry_offline: '适配器离线，等待重试',
+  send_risk_paused: '触发风控，暂停后重试',
+  send_error: '发送失败',
+  cancelled_by_user: '已手动取消',
+};
+
+export const RISK_TYPE_LABEL: Record<string, string> = {
+  risk_triggered: '风控熔断',
+  auto_resumed: '自动恢复',
+  manual_resumed: '手动恢复',
+  manual_paused: '手动暂停',
+  session_expired: '会话失效',
+  guard_blocked: '守卫拦截',
+  rate_limited: '频率限制',
+  verification_required: '需要验证',
+  environment_abnormal: '环境异常',
+};
+
+export function reasonLabel(reason: string | null | undefined): string {
+  if (!reason) return '';
+  return REASON_LABEL[reason] ?? reason;
+}
+
+export function reasonText(item: { status: OutboxStatus; reason: string | null; lastError: string | null }): string {
+  if (item.status === 'failed' && item.lastError) return item.lastError;
+  return reasonLabel(item.reason);
+}
+
+const pad = (n: number): string => String(n).padStart(2, '0');
+
+export function formatClock(ts: number): string {
+  const d = new Date(ts);
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function formatDateTime(ts: number, withSeconds = false): string {
+  const d = new Date(ts);
+  const base = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return withSeconds ? `${base}:${pad(d.getSeconds())}` : base;
+}
+
+export function formatShort(ts: number): string {
+  const d = new Date(ts);
+  const now = new Date();
+  const sameYear = d.getFullYear() === now.getFullYear();
+  const date = `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return sameYear ? date : `${d.getFullYear()}-${date}`;
+}
+
+export function formatRelative(ts: number, now = Date.now()): string {
+  const diff = now - ts;
+  if (diff < 0) return formatShort(ts);
+  if (diff < 45_000) return '刚刚';
+  if (diff < 3_600_000) return `${Math.max(1, Math.floor(diff / 60_000))} 分钟前`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+  return formatShort(ts);
+}
+
+export function formatPercent(used: number, cap: number): number {
+  if (cap <= 0) return used > 0 ? 100 : 0;
+  return Math.min(100, Math.round((used / cap) * 100));
+}
+
+export function formatInterval(ms: number): string {
+  if (ms <= 0) return '无间隔';
+  if (ms < 1000) return `${ms}ms`;
+  const sec = ms / 1000;
+  if (sec < 60) return `${Number.isInteger(sec) ? sec : sec.toFixed(1)} 秒`;
+  const min = sec / 60;
+  if (min < 60) return `${Number.isInteger(min) ? min : min.toFixed(1)} 分钟`;
+  const hrs = min / 60;
+  return `${Number.isInteger(hrs) ? hrs : hrs.toFixed(1)} 小时`;
+}
+
+export function formatCountdown(ms: number): string {
+  if (ms <= 0) return '即将恢复';
+  const totalMin = Math.ceil(ms / 60_000);
+  if (totalMin < 60) return `${totalMin} 分钟`;
+  const hours = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  return mins > 0 ? `${hours} 小时 ${mins} 分钟` : `${hours} 小时`;
+}
+
+/** 稳定地把会话标识映射到一组柔和的头像底色。 */
+const AVATAR_COLORS = ['#0C8A57', '#2F6FB0', '#9A5B13', '#7A4DB3', '#B0475A', '#0E7C86', '#5B6B23', '#A0522D'];
+
+export function avatarColor(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  return AVATAR_COLORS[hash % AVATAR_COLORS.length];
+}
+
+export function initialOf(name: string): string {
+  const trimmed = name.trim();
+  return trimmed ? [...trimmed][0].toUpperCase() : '?';
+}
+
+export function truncate(text: string, max = 80): string {
+  const chars = [...text];
+  return chars.length > max ? `${chars.slice(0, max).join('')}…` : text;
+}
