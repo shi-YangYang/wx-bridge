@@ -205,5 +205,5 @@ export interface SendResult {
 }
 
 /** 导入自 governor/profiles，仅类型使用，避免与 domain 形成运行时循环依赖。 */
-import type { GovernorLimits } from '../governor/profiles.js';
-export type { GovernorLimits };
+import type { GovernorLimits, GovernorProfile } from '../governor/profiles.js';
+export type { GovernorLimits, GovernorProfile };

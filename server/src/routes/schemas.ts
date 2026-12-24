@@ -1,0 +1,110 @@
+import { z } from 'zod';
+import { governorLimitsSchema } from '../governor/profiles.js';
+import { WEBHOOK_EVENTS } from '../services/webhooks.js';
+
+export const httpUrlSchema = z.string().max(2000).refine((value) => {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}, '必须是 http(s) URL');
+
+export const accountCreateSchema = z.object({
+  name: z.string().trim().min(1).max(60),
+  adapter: z.enum(['sidecar', 'mock']),
+  adapterConfig: z.record(z.string(), z.unknown()).optional().default({}),
+  profile: z.enum(['cautious', 'balanced', 'custom']).optional().default('cautious'),
+  limits: governorLimitsSchema.optional(),
+  warmupStartedAt: z.number().int().nullable().optional(),
+}).superRefine((value, ctx) => {
+  if (value.profile === 'custom' && !value.limits) {
+    ctx.addIssue({ code: 'custom', message: '自定义档案必须提供完整限额', path: ['limits'] });
+  }
+});
+
+export const accountUpdateSchema = z.object({
+  name: z.string().trim().min(1).max(60).optional(),
+  adapterConfig: z.record(z.string(), z.unknown()).optional(),
+  warmupStartedAt: z.number().int().nullable().optional(),
+}).strict();
+
+export const ruleFieldsSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  enabled: z.boolean().optional().default(true),
+  priority: z.number().int().min(0).max(100_000).optional().default(100),
+  matchType: z.enum(['exact', 'contains', 'prefix', 'regex', 'any']),
+  pattern: z.string().max(500).optional().default(''),
+  scope: z.enum(['all', 'private', 'group']).optional().default('all'),
+  scopeIds: z.array(z.string().trim().min(1).max(128)).max(200).optional().default([]),
+  replyText: z.string().trim().min(1).max(4000),
+  cooldownSec: z.number().int().min(0).max(2_592_000).optional().default(300),
+  maxPerDay: z.number().int().min(0).max(1_000_000).optional().default(50),
+  oncePerConversation: z.boolean().optional().default(false),
+});
+
+export const ruleCreateSchema = ruleFieldsSchema.superRefine((value, ctx) => {
+  if (value.matchType !== 'any' && value.pattern.trim() === '') {
+    ctx.addIssue({ code: 'custom', message: '该匹配方式需要填写关键词或正则', path: ['pattern'] });
+  }
+  if (value.matchType === 'regex') {
+    try {
+      new RegExp(value.pattern);
+    } catch (error) {
+      ctx.addIssue({ code: 'custom', message: `正则表达式无效：${(error as Error).message}`, path: ['pattern'] });
+    }
+  }
+});
+
+export const ruleTestSchema = z.object({
+  text: z.string().min(1).max(4000),
+  conversationType: z.enum(['private', 'group']).optional().default('private'),
+  nickname: z.string().max(80).optional(),
+  conversationId: z.string().max(128).optional(),
+});
+
+export const sendMessageSchema = z.object({
+  accountId: z.string().trim().min(1).max(80).optional(),
+  conversationId: z.string().trim().min(1).max(128),
+  text: z.string().min(1).max(20_000),
+  idempotencyKey: z.string().max(200).optional(),
+});
+
+export const tokenCreateSchema = z.object({ name: z.string().trim().min(1).max(60) });
+
+export const webhookCreateSchema = z.object({
+  url: httpUrlSchema,
+  events: z.array(z.enum(WEBHOOK_EVENTS)).min(1).optional().default(['message.inbound']),
+  secret: z.string().min(8).max(200).optional(),
+  enabled: z.boolean().optional().default(true),
+});
+
+export const webhookUpdateSchema = z.object({
+  url: httpUrlSchema.optional(),
+  events: z.array(z.enum(WEBHOOK_EVENTS)).min(1).optional(),
+  secret: z.string().min(8).max(200).optional(),
+  enabled: z.boolean().optional(),
+}).strict().refine((value) => Object.keys(value).length > 0, '至少提供一个要修改的字段');
+
+export const devInboundSchema = z.object({
+  conversationId: z.string().trim().min(1).max(128),
+  conversationName: z.string().max(128).optional(),
+  conversationType: z.enum(['private', 'group']).optional().default('private'),
+  senderId: z.string().max(128).optional(),
+  senderName: z.string().max(128).optional(),
+  kind: z.enum(['text', 'image', 'file', 'voice', 'video', 'other']).optional().default('text'),
+  content: z.string().max(10_000).optional().default(''),
+  isSelf: z.boolean().optional().default(false),
+  externalId: z.string().max(128).optional(),
+  timestamp: z.number().int().optional(),
+});
+
+export const devFaultSchema = z.object({
+  codes: z.array(z.enum(['risk', 'transient', 'invalid', 'offline', 'unsupported'])).min(1).max(20),
+});
+
+export const devRiskSchema = z.object({
+  type: z.enum(['rate_limited', 'verification_required', 'environment_abnormal', 'session_expired', 'other']).optional().default('rate_limited'),
+  message: z.string().max(500).optional(),
+});

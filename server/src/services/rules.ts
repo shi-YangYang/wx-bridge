@@ -1,0 +1,275 @@
+import type { AppConfig } from '../config.js';
+import type { Clock } from '../domain/clock.js';
+import { AppError, notFound } from '../domain/errors.js';
+import { newId } from '../domain/ids.js';
+import { localHHMM } from '../domain/time.js';
+import type {
+  Account,
+  ConversationType,
+  Message,
+  Rule,
+  RuleMatchType,
+  RuleScope,
+} from '../domain/types.js';
+import type { Db } from '../db/index.js';
+import { effectiveLimits } from '../governor/profiles.js';
+import type { AccountService } from './accounts.js';
+import type { EventBus } from './events.js';
+import { mapRule, type Row } from './mappers.js';
+import type { OutboxService } from './outbox.js';
+
+export interface RuleInput {
+  name: string;
+  enabled: boolean;
+  priority: number;
+  matchType: RuleMatchType;
+  pattern: string;
+  scope: RuleScope;
+  scopeIds: string[];
+  replyText: string;
+  cooldownSec: number;
+  maxPerDay: number;
+  oncePerConversation: boolean;
+}
+
+export interface RuleTestInput {
+  text: string;
+  conversationType: ConversationType;
+  nickname?: string;
+  conversationId?: string;
+}
+
+export interface RuleTestResult {
+  matched: Rule | null;
+  reply: string | null;
+}
+
+const DAY_MS = 86_400_000;
+
+/** 文本匹配（纯函数）。exact/contains/prefix 区分大小写；非法正则视为不匹配。 */
+export function matchesText(rule: Pick<Rule, 'matchType' | 'pattern'>, text: string): boolean {
+  switch (rule.matchType) {
+    case 'any':
+      return true;
+    case 'exact':
+      return text === rule.pattern.trim();
+    case 'contains':
+      return text.includes(rule.pattern);
+    case 'prefix':
+      return text.startsWith(rule.pattern);
+    case 'regex':
+      try {
+        return new RegExp(rule.pattern).test(text);
+      } catch {
+        return false;
+      }
+    default:
+      return false;
+  }
+}
+
+export function scopeApplies(rule: Pick<Rule, 'scope' | 'scopeIds'>, conversationType: ConversationType, conversationId?: string): boolean {
+  if (rule.scope !== 'all' && rule.scope !== conversationType) return false;
+  if (rule.scopeIds.length === 0) return true;
+  return conversationId !== undefined && rule.scopeIds.includes(conversationId);
+}
+
+/** 渲染回复模板中的 {{nickname}} / {{account}} / {{time}} 变量。 */
+export function renderReply(template: string, vars: { nickname: string; account: string; time: string }): string {
+  return template.replace(/\{\{\s*(nickname|account|time)\s*\}\}/g, (_match, key: 'nickname' | 'account' | 'time') => vars[key]);
+}
+
+/**
+ * 群聊 @ 提及处理：需要 @ 时若未提及机器人返回 null；否则返回去除 @ 后的正文。
+ * 私聊或无需 @ 时直接返回 trim 后的正文。
+ */
+export function extractTextForMatching(
+  content: string,
+  conversationType: ConversationType,
+  requireMention: boolean,
+  botName: string,
+): { text: string; mentioned: boolean } | null {
+  const trimmed = content.trim();
+  if (conversationType !== 'group' || !requireMention) return { text: trimmed, mentioned: true };
+  const token = `@${botName}`;
+  if (!botName || !trimmed.includes(token)) return null;
+  const stripped = trimmed.split(token).join('').replace(/^[\s\u2005\u00a0]+/, '').trim();
+  return { text: stripped, mentioned: true };
+}
+
+/** 自动回复规则：CRUD、试跑与入站匹配。回复统一经 OutboxService 入队。 */
+export class RuleService {
+  constructor(
+    private readonly db: Db,
+    private readonly clock: Clock,
+    private readonly events: EventBus,
+    private readonly accounts: AccountService,
+    private readonly outbox: OutboxService,
+    private readonly config: AppConfig,
+  ) {}
+
+  list(): Rule[] {
+    const rows = this.db.prepare('SELECT * FROM rules ORDER BY priority ASC, created_at ASC, id ASC').all() as Row[];
+    return rows.map(mapRule);
+  }
+
+  get(id: string): Rule {
+    const row = this.db.prepare('SELECT * FROM rules WHERE id = ?').get(id) as Row | undefined;
+    if (!row) throw notFound('rule_not_found', '规则不存在');
+    return mapRule(row);
+  }
+
+  create(input: RuleInput): Rule {
+    const now = this.clock.now();
+    const id = newId('rule');
+    this.db.prepare(`
+      INSERT INTO rules (id, name, enabled, priority, match_type, pattern, scope, scope_ids, reply_text,
+                         cooldown_sec, max_per_day, once_per_conversation, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      input.name.trim(),
+      input.enabled ? 1 : 0,
+      input.priority,
+      input.matchType,
+      input.matchType === 'any' ? '' : input.pattern,
+      input.scope,
+      JSON.stringify(input.scopeIds),
+      input.replyText,
+      input.cooldownSec,
+      input.maxPerDay,
+      input.oncePerConversation ? 1 : 0,
+      now,
+      now,
+    );
+    const rule = this.get(id);
+    this.events.emit('rule', { action: 'created', rule });
+    return rule;
+  }
+
+  /** PUT 语义：整体替换规则内容。 */
+  update(id: string, input: RuleInput): Rule {
+    this.get(id);
+    const now = this.clock.now();
+    this.db.prepare(`
+      UPDATE rules SET name = ?, enabled = ?, priority = ?, match_type = ?, pattern = ?, scope = ?, scope_ids = ?,
+                       reply_text = ?, cooldown_sec = ?, max_per_day = ?, once_per_conversation = ?, updated_at = ?
+      WHERE id = ?
+    `).run(
+      input.name.trim(),
+      input.enabled ? 1 : 0,
+      input.priority,
+      input.matchType,
+      input.matchType === 'any' ? '' : input.pattern,
+      input.scope,
+      JSON.stringify(input.scopeIds),
+      input.replyText,
+      input.cooldownSec,
+      input.maxPerDay,
+      input.oncePerConversation ? 1 : 0,
+      now,
+      id,
+    );
+    const rule = this.get(id);
+    this.events.emit('rule', { action: 'updated', rule });
+    return rule;
+  }
+
+  remove(id: string): void {
+    this.get(id);
+    this.db.prepare('DELETE FROM rules WHERE id = ?').run(id);
+    this.events.emit('rule', { action: 'removed', ruleId: id });
+  }
+
+  /** 试跑：只判断匹配并渲染回复，不检查冷却/上限，也不产生规则命中或发送。 */
+  test(input: RuleTestInput): RuleTestResult {
+    const text = input.text.trim();
+    const rules = this.list().filter((rule) => rule.enabled);
+    for (const rule of rules) {
+      if (!scopeApplies(rule, input.conversationType, input.conversationId)) continue;
+      if (!matchesText(rule, text)) continue;
+      const reply = renderReply(rule.replyText, {
+        nickname: input.nickname?.trim() || '朋友',
+        account: '微信桥',
+        time: localHHMM(this.clock.now(), this.config.timezone),
+      }).trim();
+      return { matched: rule, reply: reply || null };
+    }
+    return { matched: null, reply: null };
+  }
+
+  private isThrottled(rule: Rule, conversationId: string, now: number): boolean {
+    if (rule.cooldownSec > 0) {
+      const row = this.db.prepare('SELECT MAX(hit_at) AS latest FROM rule_hits WHERE rule_id = ? AND conversation_id = ?')
+        .get(rule.id, conversationId) as { latest: number | null } | undefined;
+      if (row?.latest != null && now - row.latest < rule.cooldownSec * 1000) return true;
+    }
+    if (rule.oncePerConversation) {
+      const row = this.db.prepare('SELECT 1 AS hit FROM rule_hits WHERE rule_id = ? AND conversation_id = ? LIMIT 1')
+        .get(rule.id, conversationId);
+      if (row) return true;
+    }
+    if (rule.maxPerDay > 0) {
+      const row = this.db.prepare('SELECT COUNT(*) AS c FROM rule_hits WHERE rule_id = ? AND hit_at > ?')
+        .get(rule.id, now - DAY_MS) as { c: number };
+      if (row.c >= rule.maxPerDay) return true;
+    }
+    return false;
+  }
+
+  /**
+   * 入站消息触发自动回复：取优先级最高的「可回复」规则（匹配 + 在范围内 + 未触发冷却/上限），
+   * 通过 outbox 入队一条回复（带拟人延迟）。账号非 online 时不回复。
+   */
+  onInbound(account: Account, message: Message): void {
+    if (!account.enabled || account.status !== 'online') return;
+    if (message.isSelf || message.kind !== 'text') return;
+
+    const limits = effectiveLimits(account, this.config.timezone);
+    const botName = account.nickname ?? account.name;
+    const extracted = extractTextForMatching(message.content, message.conversationType, limits.group.requireMention, botName);
+    if (!extracted) return;
+    const now = this.clock.now();
+
+    for (const rule of this.list()) {
+      if (!rule.enabled) continue;
+      if (!scopeApplies(rule, message.conversationType, message.conversationId)) continue;
+      if (!matchesText(rule, extracted.text)) continue;
+      if (this.isThrottled(rule, message.conversationId, now)) continue;
+
+      const nickname = message.senderName
+        || this.accounts.contacts(account.id).find((contact) => contact.id === message.senderId)?.name
+        || message.senderId;
+      const reply = renderReply(rule.replyText, {
+        nickname,
+        account: botName,
+        time: localHHMM(now, limits.window.timezone),
+      }).trim();
+      if (!reply) continue;
+
+      try {
+        this.outbox.enqueue({
+          accountId: account.id,
+          conversationId: message.conversationId,
+          content: reply,
+          source: 'rule',
+          priority: 10,
+          notBefore: now,
+          humanDelay: true,
+          meta: { ruleId: rule.id, replyToMessageId: message.id },
+        });
+      } catch (error) {
+        if (error instanceof AppError) {
+          // 被守卫拦截/账号暂停/内容超长：记录事件，不命中、不抛给入站路径
+          this.events.emit('rule', { action: 'enqueue_failed', ruleId: rule.id, code: error.code, message: error.message });
+          return;
+        }
+        throw error;
+      }
+
+      this.db.prepare('INSERT INTO rule_hits (rule_id, conversation_id, hit_at) VALUES (?, ?, ?)').run(rule.id, message.conversationId, now);
+      this.db.prepare('DELETE FROM rule_hits WHERE hit_at < ?').run(now - 35 * DAY_MS);
+      return;
+    }
+  }
+}

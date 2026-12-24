@@ -1,0 +1,326 @@
+import type { AppConfig } from '../config.js';
+import type { LoggerLike } from '../domain/logger.js';
+import { newId } from '../domain/ids.js';
+import {
+  AdapterSendError,
+  type Account,
+  type AdapterAccountInfo,
+  type AdapterHandlers,
+  type InboundMessage,
+  type MessageKind,
+  type RiskSignal,
+  type RiskSignalType,
+  type SendResult,
+  type SidecarConfig,
+} from '../domain/types.js';
+import type { MessagingAdapter } from './types.js';
+
+export interface SseEvent {
+  event: string;
+  data: string;
+}
+
+/** 最小 SSE 解析器：支持多行 data、CRLF、注释心跳；按空行分帧。 */
+export class SseParser {
+  private buffer = '';
+  private eventName = '';
+  private dataLines: string[] = [];
+
+  push(chunk: string): SseEvent[] {
+    this.buffer += chunk;
+    const events: SseEvent[] = [];
+    for (;;) {
+      const match = /\r?\n/.exec(this.buffer);
+      if (!match) break;
+      const line = this.buffer.slice(0, match.index);
+      this.buffer = this.buffer.slice(match.index + match[0].length);
+      this.processLine(line, events);
+    }
+    return events;
+  }
+
+  private processLine(line: string, events: SseEvent[]): void {
+    if (line === '') {
+      if (this.dataLines.length > 0) {
+        events.push({ event: this.eventName || 'message', data: this.dataLines.join('\n') });
+      }
+      this.eventName = '';
+      this.dataLines = [];
+      return;
+    }
+    if (line.startsWith(':')) return;
+    const colon = line.indexOf(':');
+    const field = colon === -1 ? line : line.slice(0, colon);
+    let value = colon === -1 ? '' : line.slice(colon + 1);
+    if (value.startsWith(' ')) value = value.slice(1);
+    if (field === 'event') this.eventName = value;
+    else if (field === 'data') this.dataLines.push(value);
+  }
+}
+
+const RISK_TYPES: readonly RiskSignalType[] = [
+  'rate_limited',
+  'verification_required',
+  'environment_abnormal',
+  'session_expired',
+  'other',
+];
+const MESSAGE_KINDS: readonly MessageKind[] = ['text', 'image', 'file', 'voice', 'video', 'other'];
+
+function toInbound(payload: unknown): InboundMessage | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const raw = payload as Record<string, unknown>;
+  if (typeof raw.conversationId !== 'string' || raw.conversationId.trim() === '') return null;
+  const conversationId = raw.conversationId.trim();
+  const conversationType = raw.conversationType === 'group' ? 'group' : 'private';
+  const senderId = typeof raw.senderId === 'string' && raw.senderId.trim() !== '' ? raw.senderId.trim() : conversationId;
+  const kind = MESSAGE_KINDS.includes(raw.kind as MessageKind) ? (raw.kind as MessageKind) : 'other';
+  return {
+    externalId: typeof raw.externalId === 'string' && raw.externalId !== '' ? raw.externalId : undefined,
+    conversationId,
+    conversationName: typeof raw.conversationName === 'string' ? raw.conversationName : undefined,
+    conversationType,
+    senderId,
+    senderName: typeof raw.senderName === 'string' ? raw.senderName : undefined,
+    kind,
+    content: typeof raw.content === 'string' ? raw.content : String(raw.content ?? ''),
+    isSelf: raw.isSelf === true,
+    timestamp: typeof raw.timestamp === 'number' && Number.isFinite(raw.timestamp) ? raw.timestamp : undefined,
+  };
+}
+
+interface SidecarConn {
+  accountId: string;
+  baseUrl: string;
+  apiKey?: string;
+  handlers: AdapterHandlers;
+  connected: boolean;
+  stopped: boolean;
+  sseAbort?: AbortController;
+  wake?: () => void;
+  task?: Promise<void>;
+}
+
+/**
+ * Sidecar Protocol v1 客户端（核心主动连接 sidecar）：
+ *   GET /health、GET /events (SSE)、POST /messages。
+ * 断线自动重连（1s 起指数退避至 30s）；断开期间账号离线。
+ */
+export class SidecarAdapter implements MessagingAdapter {
+  readonly type = 'sidecar' as const;
+  private readonly conns = new Map<string, SidecarConn>();
+
+  constructor(
+    private readonly config: AppConfig,
+    private readonly logger: LoggerLike,
+  ) {}
+
+  start(account: Account, handlers: AdapterHandlers): void {
+    this.teardown(account.id, false);
+    const cfg = account.adapterConfig as Partial<SidecarConfig>;
+    if (!cfg.baseUrl) {
+      void Promise.resolve(handlers.onStatus(account.id, false)).catch(() => undefined);
+      return;
+    }
+    const conn: SidecarConn = {
+      accountId: account.id,
+      baseUrl: cfg.baseUrl.replace(/\/+$/, ''),
+      apiKey: cfg.apiKey,
+      handlers,
+      connected: false,
+      stopped: false,
+    };
+    this.conns.set(account.id, conn);
+    conn.task = this.run(conn).catch((error) => {
+      this.logger.error({ err: error, accountId: account.id }, 'sidecar connection loop crashed');
+    });
+  }
+
+  stop(accountId: string): void {
+    this.teardown(accountId, true);
+  }
+
+  async stopAll(): Promise<void> {
+    for (const accountId of [...this.conns.keys()]) this.teardown(accountId, true);
+  }
+
+  private teardown(accountId: string, notifyOffline: boolean): void {
+    const conn = this.conns.get(accountId);
+    if (!conn) return;
+    this.conns.delete(accountId);
+    conn.stopped = true;
+    const wasConnected = conn.connected;
+    conn.connected = false;
+    conn.sseAbort?.abort();
+    conn.wake?.();
+    if (wasConnected && notifyOffline) {
+      void Promise.resolve(conn.handlers.onStatus(accountId, false)).catch(() => undefined);
+    }
+  }
+
+  isConnected(accountId: string): boolean {
+    return this.conns.get(accountId)?.connected === true;
+  }
+
+  private headers(conn: SidecarConn, extra: Record<string, string>): Record<string, string> {
+    return {
+      ...(conn.apiKey ? { authorization: `Bearer ${conn.apiKey}` } : {}),
+      ...extra,
+    };
+  }
+
+  private async run(conn: SidecarConn): Promise<void> {
+    let backoff = 1000;
+    while (!conn.stopped) {
+      let reached = false;
+      try {
+        await this.connectOnce(conn, () => {
+          reached = true;
+        });
+      } catch (error) {
+        if (!conn.stopped) {
+          this.logger.debug({ accountId: conn.accountId, err: (error as Error).message }, 'sidecar connection interrupted');
+        }
+      }
+      if (conn.stopped) break;
+      if (conn.connected) {
+        conn.connected = false;
+        conn.sseAbort?.abort();
+        conn.sseAbort = undefined;
+        await this.safe(() => conn.handlers.onStatus(conn.accountId, false));
+      }
+      if (conn.stopped) break;
+      await this.sleep(conn, reached ? 1000 : backoff);
+      backoff = reached ? 1000 : Math.min(backoff * 2, 30_000);
+    }
+  }
+
+  private async connectOnce(conn: SidecarConn, onConnected: () => void): Promise<void> {
+    const healthResponse = await fetch(`${conn.baseUrl}/health`, {
+      headers: this.headers(conn, { accept: 'application/json' }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!healthResponse.ok) throw new Error(`health returned HTTP ${healthResponse.status}`);
+    const health = (await healthResponse.json()) as { ok?: boolean; account?: AdapterAccountInfo };
+    if (health.ok !== true) throw new Error('health reported not ok');
+    if (conn.stopped) return;
+
+    const abort = new AbortController();
+    conn.sseAbort = abort;
+    const response = await fetch(`${conn.baseUrl}/events`, {
+      headers: this.headers(conn, { accept: 'text/event-stream' }),
+      signal: abort.signal,
+    });
+    if (!response.ok || !response.body) throw new Error(`events returned HTTP ${response.status}`);
+    if (conn.stopped) {
+      abort.abort();
+      return;
+    }
+    conn.connected = true;
+    onConnected();
+    const account = health.account && typeof health.account === 'object' ? health.account : undefined;
+    await this.safe(() => conn.handlers.onStatus(conn.accountId, true, account));
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const parser = new SseParser();
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const events = parser.push(decoder.decode(value, { stream: true }));
+        for (const event of events) {
+          if (conn.stopped) break;
+          await this.dispatch(conn, event);
+        }
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // reader 可能已因 abort 释放
+      }
+    }
+  }
+
+  private async dispatch(conn: SidecarConn, event: SseEvent): Promise<void> {
+    let payload: unknown;
+    try {
+      payload = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    if (event.event === 'message') {
+      const message = toInbound(payload);
+      if (message) await this.safe(() => conn.handlers.onInbound(conn.accountId, message));
+      return;
+    }
+    if (event.event === 'risk') {
+      const raw = (payload ?? {}) as Record<string, unknown>;
+      const type = RISK_TYPES.includes(raw.type as RiskSignalType) ? (raw.type as RiskSignalType) : 'other';
+      const signal: RiskSignal = { type, message: typeof raw.message === 'string' ? raw.message : undefined };
+      await this.safe(() => conn.handlers.onRisk(conn.accountId, signal));
+      return;
+    }
+    if (event.event === 'status') {
+      const raw = (payload ?? {}) as Record<string, unknown>;
+      if (typeof raw.online === 'boolean') {
+        const info: AdapterAccountInfo = {};
+        if (typeof raw.wxid === 'string') info.wxid = raw.wxid;
+        if (typeof raw.nickname === 'string') info.nickname = raw.nickname;
+        await this.safe(() => conn.handlers.onStatus(conn.accountId, raw.online === true, info));
+      }
+    }
+  }
+
+  async send(account: Account, to: string, content: string): Promise<SendResult> {
+    const conn = this.conns.get(account.id);
+    if (!conn || !conn.connected) throw new AdapterSendError('offline', 'sidecar 未连接');
+    let response: Response;
+    try {
+      response = await fetch(`${conn.baseUrl}/messages`, {
+        method: 'POST',
+        headers: this.headers(conn, { 'content-type': 'application/json' }),
+        body: JSON.stringify({ conversationId: to, kind: 'text', content, requestId: newId('req') }),
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch (error) {
+      throw new AdapterSendError('transient', `sidecar 请求失败：${(error as Error).message}`);
+    }
+    let body: Record<string, unknown> | null = null;
+    try {
+      body = (await response.json()) as Record<string, unknown>;
+    } catch {
+      body = null;
+    }
+    if (response.ok && body && body.ok === true) {
+      return { messageId: typeof body.messageId === 'string' ? body.messageId : undefined };
+    }
+    const errorBody = (body?.error ?? {}) as { code?: string; message?: string };
+    const message = typeof errorBody.message === 'string' ? errorBody.message : `sidecar 返回 HTTP ${response.status}`;
+    if (errorBody.code === 'risk' || errorBody.code === 'transient' || errorBody.code === 'invalid' || errorBody.code === 'offline' || errorBody.code === 'unsupported') {
+      throw new AdapterSendError(errorBody.code, message);
+    }
+    // 无法识别的错误结构按 HTTP 状态归类
+    throw new AdapterSendError(response.status >= 500 ? 'transient' : 'invalid', message);
+  }
+
+  private sleep(conn: SidecarConn, ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const wake = () => {
+        clearTimeout(timer);
+        if (conn.wake === wake) conn.wake = undefined;
+        resolve();
+      };
+      const timer = setTimeout(wake, ms);
+      conn.wake = wake;
+    });
+  }
+
+  private async safe(fn: () => unknown): Promise<void> {
+    try {
+      await fn();
+    } catch (error) {
+      this.logger.warn({ err: (error as Error).message }, 'sidecar handler failed');
+    }
+  }
+}

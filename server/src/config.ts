@@ -15,6 +15,8 @@ export interface AppConfig {
   enableDevRoutes: boolean;
   logLevel: string;
   webhookTimeoutMs: number;
+  /** Webhook 失败后的重试延迟序列；长度即最大重试次数（另有首次尝试）。 */
+  webhookRetryDelaysMs: number[];
   tickMs: number;
   webDist: string;
   isProduction: boolean;
@@ -61,6 +63,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     enableDevRoutes: bool(env.WX_BRIDGE_ENABLE_DEV_ROUTES, false),
     logLevel: env.WX_BRIDGE_LOG_LEVEL || 'info',
     webhookTimeoutMs: positiveInt(env.WX_BRIDGE_WEBHOOK_TIMEOUT_MS, 8000, 'WX_BRIDGE_WEBHOOK_TIMEOUT_MS'),
+    webhookRetryDelaysMs: [1000, 5000, 30000],
     tickMs: positiveInt(env.WX_BRIDGE_TICK_MS, 300, 'WX_BRIDGE_TICK_MS'),
     webDist: path.join(REPO_ROOT, 'web', 'dist'),
     isProduction,

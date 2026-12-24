@@ -1,0 +1,181 @@
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import cookie from '@fastify/cookie';
+import fastifyStatic from '@fastify/static';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { ZodError } from 'zod';
+import { Bridge } from './bridge.js';
+import type { AppConfig } from './config.js';
+import { systemClock, type Clock } from './domain/clock.js';
+import { AppError } from './domain/errors.js';
+import { randomToken } from './domain/ids.js';
+import { silentLogger, type LoggerLike } from './domain/logger.js';
+import { openDatabase, type Db } from './db/index.js';
+import { registerAccountRoutes } from './routes/accounts.js';
+import { createAuth, registerAuthRoutes, type AuthHelper } from './routes/auth.js';
+import { registerBotApiRoutes } from './routes/bot-api.js';
+import { registerDevRoutes } from './routes/dev.js';
+import { registerEventRoutes } from './routes/events.js';
+import { registerIntegrationRoutes } from './routes/integrations.js';
+import { registerMessageRoutes } from './routes/messages.js';
+import { registerOutboxRoutes } from './routes/outbox.js';
+import { registerOverviewRoutes } from './routes/overview.js';
+import { registerRuleRoutes } from './routes/rules.js';
+
+/** 读取或生成管理令牌（自动生成时写入 <dataDir>/admin-token.txt，权限 0600）。 */
+export function ensureAdminToken(config: AppConfig): string {
+  if (config.adminToken) return config.adminToken;
+  mkdirSync(config.dataDir, { recursive: true });
+  const file = path.join(config.dataDir, 'admin-token.txt');
+  try {
+    const existing = readFileSync(file, 'utf8').trim();
+    if (existing.length >= 16) {
+      config.adminToken = existing;
+      return existing;
+    }
+  } catch {
+    // 文件不存在 → 生成新令牌
+  }
+  const token = randomToken(32);
+  writeFileSync(file, `${token}\n`, { mode: 0o600 });
+  chmodSync(file, 0o600);
+  config.adminToken = token;
+  return token;
+}
+
+export interface BuildAppOptions {
+  config: AppConfig;
+  clock?: Clock;
+  rng?: () => number;
+  logger?: LoggerLike;
+  /** 是否自动启动调度器；测试可设为 false 后手动 tick。默认 true。 */
+  startScheduler?: boolean;
+  /** 复用外部数据库连接（测试用）；默认按 config.dataDir 打开。 */
+  db?: Db;
+}
+
+export interface BuiltApp {
+  app: FastifyInstance;
+  bridge: Bridge;
+  config: AppConfig;
+  auth: AuthHelper;
+  db: Db;
+}
+
+export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
+  const config: AppConfig = { ...options.config };
+  ensureAdminToken(config);
+  const app = Fastify({
+    logger: config.logLevel === 'silent' ? false : { level: config.logLevel },
+    bodyLimit: 1_048_576,
+    trustProxy: true,
+  });
+  const db = options.db ?? openDatabase(path.join(config.dataDir, 'wx-bridge.sqlite'));
+  const logger: LoggerLike = options.logger ?? (config.logLevel === 'silent' ? silentLogger : (app.log as unknown as LoggerLike));
+  const bridge = new Bridge({
+    config,
+    db,
+    clock: options.clock ?? systemClock,
+    rng: options.rng ?? Math.random,
+    logger,
+  });
+  const auth = createAuth(config);
+
+  await app.register(cookie);
+  app.decorateRequest('auth', null);
+
+  app.addHook('onRequest', async (request, reply) => {
+    const path = request.url.split('?')[0];
+    if (!path.startsWith('/api/')) return;
+    if (path === '/api/healthz' || path === '/api/auth/login' || path === '/api/auth/logout' || path === '/api/auth/session') return;
+    if (auth.verifyAdmin(request)) {
+      request.auth = { kind: 'admin' };
+      return;
+    }
+    if (path.startsWith('/api/v1/')) {
+      const header = request.headers.authorization;
+      if (header?.startsWith('Bearer ')) {
+        const token = bridge.tokens.verify(header.slice(7).trim());
+        if (token) {
+          request.auth = { kind: 'bot', tokenId: token.id };
+          return;
+        }
+      }
+    }
+    return reply.code(401).send({ error: { code: 'unauthorized', message: '未认证或凭证无效' } });
+  });
+
+  const indexFile = path.join(config.webDist, 'index.html');
+  const hasWeb = existsSync(indexFile);
+  if (existsSync(config.webDist)) {
+    await app.register(fastifyStatic, {
+      root: config.webDist,
+      prefix: '/',
+      wildcard: false,
+      index: ['index.html'],
+      cacheControl: true,
+      maxAge: '1h',
+    });
+  }
+
+  app.setErrorHandler((error, request, reply) => {
+    if (error instanceof AppError) {
+      return reply.code(error.statusCode).send({
+        error: { code: error.code, message: error.message, ...(error.details !== undefined ? { details: error.details } : {}) },
+      });
+    }
+    if (error instanceof ZodError) {
+      return reply.code(422).send({
+        error: {
+          code: 'validation_error',
+          message: error.issues[0]?.message ?? '请求参数不合法',
+          details: error.issues.map((issue) => ({ path: issue.path.join('.'), message: issue.message })),
+        },
+      });
+    }
+    const statusCode = (error as { statusCode?: number }).statusCode;
+    if (statusCode && statusCode >= 400 && statusCode < 500) {
+      return reply.code(statusCode).send({
+        error: { code: (error as { code?: string }).code ?? 'bad_request', message: error instanceof Error ? error.message : '请求不合法' },
+      });
+    }
+    request.log.error({ err: error }, 'unhandled error');
+    return reply.code(500).send({ error: { code: 'internal_error', message: '服务内部错误' } });
+  });
+
+  app.setNotFoundHandler((request, reply) => {
+    if (request.url.startsWith('/api/') || request.method !== 'GET') {
+      return reply.code(404).send({ error: { code: 'not_found', message: '接口不存在' } });
+    }
+    if (hasWeb) {
+      reply.header('cache-control', 'no-cache');
+      return reply.sendFile('index.html');
+    }
+    return reply.code(404).send({ error: { code: 'not_found', message: '页面不存在（前端尚未构建）' } });
+  });
+
+  registerAuthRoutes(app, auth);
+  registerAccountRoutes(app, bridge);
+  registerMessageRoutes(app, bridge);
+  registerRuleRoutes(app, bridge);
+  registerOutboxRoutes(app, bridge);
+  registerIntegrationRoutes(app, bridge);
+  registerOverviewRoutes(app, bridge);
+  registerBotApiRoutes(app, bridge);
+  registerEventRoutes(app, bridge);
+  if (config.enableDevRoutes) registerDevRoutes(app, bridge);
+
+  await bridge.init();
+  if (options.startScheduler !== false) bridge.startScheduler();
+
+  app.addHook('onClose', async () => {
+    await bridge.close();
+    try {
+      db.close();
+    } catch {
+      // 已关闭
+    }
+  });
+
+  return { app, bridge, config, auth, db };
+}

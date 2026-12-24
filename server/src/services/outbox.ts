@@ -1,0 +1,310 @@
+import type { AppConfig } from '../config.js';
+import type { Clock } from '../domain/clock.js';
+import { conflict, notFound, tooMany, unprocessable } from '../domain/errors.js';
+import { newId } from '../domain/ids.js';
+import type { Account, OutboxItem, OutboxSource, OutboxStatus } from '../domain/types.js';
+import type { Db } from '../db/index.js';
+import { computeTypingDelay, type SentRecord } from '../governor/policy.js';
+import { effectiveLimits } from '../governor/profiles.js';
+import type { AccountService } from './accounts.js';
+import type { EventBus } from './events.js';
+import { mapOutbox, type Row } from './mappers.js';
+
+export interface EnqueueInput {
+  accountId: string;
+  conversationId: string;
+  content: string;
+  source: OutboxSource;
+  priority?: number;
+  idempotencyKey?: string;
+  notBefore?: number;
+  /** 规则自动回复：加入拟人打字延迟 */
+  humanDelay?: boolean;
+  meta?: Record<string, unknown>;
+}
+
+export interface ListOutboxOptions {
+  accountId?: string;
+  status?: OutboxStatus;
+  limit?: number;
+}
+
+const ALL_STATUSES: OutboxStatus[] = ['pending', 'sending', 'sent', 'failed', 'cancelled', 'expired', 'blocked'];
+
+/**
+ * outbox 状态机与审计记录的归属模块。
+ * enqueue 负责静态守卫（长度/重复/群发/幂等）；发送时判定由 SendScheduler + policy 完成。
+ */
+export class OutboxService {
+  constructor(
+    private readonly db: Db,
+    private readonly clock: Clock,
+    private readonly events: EventBus,
+    private readonly accounts: AccountService,
+    private readonly config: AppConfig,
+    private readonly rng: () => number,
+  ) {}
+
+  enqueue(input: EnqueueInput): OutboxItem {
+    const now = this.clock.now();
+    const account = this.accounts.get(input.accountId);
+    const idempotencyKey = input.idempotencyKey?.trim() || null;
+    if (idempotencyKey && idempotencyKey.length > 200) {
+      throw unprocessable('invalid_idempotency_key', 'idempotencyKey 不能超过 200 个字符');
+    }
+    if (idempotencyKey) {
+      const existing = this.findByIdempotencyKey(account.id, idempotencyKey);
+      if (existing) return existing;
+    }
+    if (!account.enabled) throw conflict('account_disabled', '账号已停用');
+    if (account.status === 'paused' || account.status === 'risk_paused') {
+      throw conflict(
+        'account_paused',
+        account.status === 'risk_paused' ? '账号处于风控暂停中，暂不接受发送' : '账号已暂停发送，请先恢复',
+        { status: account.status, riskUntil: account.riskUntil },
+      );
+    }
+    const conversationId = input.conversationId.trim();
+    if (!conversationId) throw unprocessable('invalid_conversation', 'conversationId 不能为空');
+    const content = input.content.replace(/\r\n/g, '\n').trim();
+    if (!content) throw unprocessable('empty_content', '消息内容不能为空');
+    const limits = effectiveLimits(account, this.config.timezone);
+    const length = [...content].length;
+    if (length > limits.content.maxChars) {
+      throw unprocessable('content_too_long', `消息内容超过上限 ${limits.content.maxChars} 个字符`, { maxChars: limits.content.maxChars, length });
+    }
+
+    // 静态守卫 1：同会话重复内容
+    if (limits.content.duplicateWindowMs > 0) {
+      const duplicate = this.db.prepare(`
+        SELECT id FROM outbox
+        WHERE account_id = ? AND conversation_id = ? AND content = ?
+          AND status IN ('pending', 'sending', 'sent') AND created_at > ?
+        ORDER BY created_at DESC LIMIT 1
+      `).get(account.id, conversationId, content, now - limits.content.duplicateWindowMs) as { id: string } | undefined;
+      if (duplicate) {
+        const blocked = this.recordBlocked(account.id, conversationId, content, input, 'duplicate_content', now, { existingId: duplicate.id });
+        throw tooMany('duplicate_content', '相同内容在短时间内重复发送，已拦截', { outboxId: blocked.id, existingId: duplicate.id });
+      }
+    }
+
+    // 静态守卫 2：相同内容在窗口内发往多个不同会话 → 疑似群发
+    if (limits.content.broadcastWindowMs > 0) {
+      const row = this.db.prepare(`
+        SELECT COUNT(DISTINCT conversation_id) AS conversations FROM outbox
+        WHERE account_id = ? AND content = ? AND status IN ('pending', 'sending', 'sent') AND created_at > ?
+      `).get(account.id, content, now - limits.content.broadcastWindowMs) as { conversations: number };
+      if (row.conversations >= limits.content.broadcastDistinctConversations) {
+        const blocked = this.recordBlocked(account.id, conversationId, content, input, 'broadcast_pattern', now, { conversations: row.conversations });
+        throw tooMany('broadcast_pattern', '相同内容在短时间内发往多个会话，疑似群发，已拦截', {
+          outboxId: blocked.id,
+          distinctConversations: row.conversations,
+        });
+      }
+    }
+
+    let notBefore = Math.max(now, input.notBefore ?? now);
+    if (input.humanDelay) notBefore += computeTypingDelay(limits, content, this.rng);
+    const id = newId('out');
+    this.db.prepare(`
+      INSERT INTO outbox (id, account_id, conversation_id, kind, content, source, priority, status, not_before, next_attempt_at,
+                         idempotency_key, meta_json, created_at, updated_at)
+      VALUES (?, ?, ?, 'text', ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      account.id,
+      conversationId,
+      content,
+      input.source,
+      input.priority ?? 5,
+      notBefore,
+      notBefore,
+      idempotencyKey,
+      JSON.stringify(input.meta ?? {}),
+      now,
+      now,
+    );
+    const item = this.get(id);
+    this.events.emit('outbox', { item });
+    return item;
+  }
+
+  private recordBlocked(
+    accountId: string,
+    conversationId: string,
+    content: string,
+    input: EnqueueInput,
+    reason: string,
+    now: number,
+    meta: Record<string, unknown>,
+  ): OutboxItem {
+    const id = newId('out');
+    this.db.prepare(`
+      INSERT INTO outbox (id, account_id, conversation_id, kind, content, source, priority, status, decision, reason,
+                         not_before, next_attempt_at, meta_json, created_at, updated_at)
+      VALUES (?, ?, ?, 'text', ?, ?, ?, 'blocked', 'block', ?, ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      accountId,
+      conversationId,
+      content,
+      input.source,
+      input.priority ?? 5,
+      reason,
+      now,
+      now,
+      JSON.stringify({ ...(input.meta ?? {}), guard: meta }),
+      now,
+      now,
+    );
+    const item = this.get(id);
+    this.events.emit('outbox', { item });
+    this.events.emit('risk', {
+      action: 'guard_blocked',
+      accountId,
+      reason,
+      outboxId: id,
+      message: reason === 'duplicate_content' ? '重复内容已拦截' : '疑似群发已拦截',
+    });
+    return item;
+  }
+
+  findByIdempotencyKey(accountId: string, key: string): OutboxItem | null {
+    const row = this.db.prepare('SELECT * FROM outbox WHERE account_id = ? AND idempotency_key = ?').get(accountId, key) as Row | undefined;
+    return row ? mapOutbox(row) : null;
+  }
+
+  get(id: string): OutboxItem {
+    const row = this.db.prepare('SELECT * FROM outbox WHERE id = ?').get(id) as Row | undefined;
+    if (!row) throw notFound('outbox_not_found', '发送记录不存在');
+    return mapOutbox(row);
+  }
+
+  list(options: ListOutboxOptions = {}): OutboxItem[] {
+    const where: string[] = [];
+    const params: (string | number)[] = [];
+    if (options.accountId) {
+      where.push('account_id = ?');
+      params.push(options.accountId);
+    }
+    if (options.status) {
+      where.push('status = ?');
+      params.push(options.status);
+    }
+    const limit = Math.min(Math.max(1, options.limit ?? 100), 300);
+    const sql = `SELECT * FROM outbox ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, id DESC LIMIT ?`;
+    return (this.db.prepare(sql).all(...params, limit) as Row[]).map(mapOutbox);
+  }
+
+  countByStatus(accountId?: string): Record<OutboxStatus, number> {
+    const result = Object.fromEntries(ALL_STATUSES.map((s) => [s, 0])) as Record<OutboxStatus, number>;
+    const rows = (accountId
+      ? this.db.prepare('SELECT status, COUNT(*) AS c FROM outbox WHERE account_id = ? GROUP BY status').all(accountId)
+      : this.db.prepare('SELECT status, COUNT(*) AS c FROM outbox GROUP BY status').all()) as { status: OutboxStatus; c: number }[];
+    for (const row of rows) result[row.status] = row.c;
+    return result;
+  }
+
+  cancel(id: string): OutboxItem {
+    const item = this.get(id);
+    if (item.status !== 'pending') throw conflict('outbox_not_pending', '只有排队中的消息可以取消');
+    const now = this.clock.now();
+    this.db.prepare("UPDATE outbox SET status = 'cancelled', decision = 'cancel', reason = 'cancelled_by_user', updated_at = ? WHERE id = ? AND status = 'pending'")
+      .run(now, id);
+    const updated = this.get(id);
+    this.events.emit('outbox', { item: updated });
+    return updated;
+  }
+
+  retry(id: string): OutboxItem {
+    const item = this.get(id);
+    if (item.status !== 'failed') throw conflict('outbox_not_failed', '只有失败的消息可以重试');
+    const now = this.clock.now();
+    this.db.prepare(`
+      UPDATE outbox SET status = 'pending', attempts = 0, not_before = ?, next_attempt_at = ?, last_error = NULL,
+                        decision = NULL, reason = NULL, updated_at = ? WHERE id = ? AND status = 'failed'
+    `).run(now, now, now, id);
+    const updated = this.get(id);
+    this.events.emit('outbox', { item: updated });
+    return updated;
+  }
+
+  // ---- SendScheduler 专用操作 ----
+
+  duePending(now: number, limit = 50): OutboxItem[] {
+    const rows = this.db.prepare(`
+      SELECT * FROM outbox WHERE status = 'pending' AND next_attempt_at <= ?
+      ORDER BY priority DESC, created_at ASC, id ASC LIMIT ?
+    `).all(now, limit) as Row[];
+    return rows.map(mapOutbox);
+  }
+
+  sentRecordsSince(accountId: string, since: number): SentRecord[] {
+    const rows = this.db.prepare(
+      "SELECT conversation_id, sent_at, sent_as_reply FROM outbox WHERE account_id = ? AND status = 'sent' AND sent_at > ?",
+    ).all(accountId, since) as { conversation_id: string; sent_at: number; sent_as_reply: number | null }[];
+    return rows.map((row) => ({ conversationId: row.conversation_id, sentAt: row.sent_at, asReply: row.sent_as_reply === 1 }));
+  }
+
+  latestSentToConversation(accountId: string, conversationId: string): number | null {
+    const row = this.db.prepare(
+      "SELECT MAX(sent_at) AS latest FROM outbox WHERE account_id = ? AND conversation_id = ? AND status = 'sent'",
+    ).get(accountId, conversationId) as { latest: number | null } | undefined;
+    return row?.latest ?? null;
+  }
+
+  markSending(id: string, now: number): boolean {
+    const result = this.db.prepare(
+      "UPDATE outbox SET status = 'sending', attempts = attempts + 1, decision = 'send', updated_at = ? WHERE id = ? AND status = 'pending'",
+    ).run(now, id);
+    return Number(result.changes) === 1;
+  }
+
+  markSent(id: string, now: number, messageId: string, isReply: boolean): void {
+    this.db.prepare(`
+      UPDATE outbox SET status = 'sent', sent_at = ?, sent_as_reply = ?, message_id = ?, decision = 'send', reason = ?,
+                        last_error = NULL, next_attempt_at = ?, updated_at = ? WHERE id = ?
+    `).run(now, isReply ? 1 : 0, messageId, isReply ? 'reply' : 'proactive', now, now, id);
+  }
+
+  markDeferred(id: string, action: 'defer' | 'expire' | 'block', reason: string, until: number, now: number): void {
+    if (action === 'defer') {
+      this.db.prepare("UPDATE outbox SET decision = 'defer', reason = ?, next_attempt_at = ?, updated_at = ? WHERE id = ? AND status = 'pending'")
+        .run(reason, until, now, id);
+      return;
+    }
+    const status: OutboxStatus = action === 'expire' ? 'expired' : 'blocked';
+    this.db.prepare(`
+      UPDATE outbox SET status = ?, decision = ?, reason = ?, next_attempt_at = ?, updated_at = ?
+      WHERE id = ? AND status = 'pending'
+    `).run(status, action, reason, now, now, id);
+  }
+
+  markRetry(id: string, now: number, error: string, until: number, kind: 'transient' | 'offline' | 'risk'): void {
+    this.db.prepare(`
+      UPDATE outbox SET status = 'pending', decision = 'retry', reason = ?, next_attempt_at = ?, last_error = ?, updated_at = ?
+      WHERE id = ? AND status = 'sending'
+    `).run(`send_${kind === 'risk' ? 'risk_paused' : `retry_${kind}`}`, until, error, now, id);
+  }
+
+  markFailed(id: string, now: number, error: string): void {
+    this.db.prepare(`
+      UPDATE outbox SET status = 'failed', decision = 'fail', reason = 'send_error', last_error = ?, updated_at = ?
+      WHERE id = ? AND status = 'sending'
+    `).run(error, now, id);
+  }
+
+  resetStuckSending(now: number): number {
+    const result = this.db.prepare(
+      "UPDATE outbox SET status = 'pending', decision = NULL, next_attempt_at = ?, updated_at = ? WHERE status = 'sending'",
+    ).run(now, now);
+    return Number(result.changes);
+  }
+
+  wakeAccount(accountId: string, now: number): void {
+    const result = this.db.prepare(
+      "UPDATE outbox SET next_attempt_at = ?, updated_at = ? WHERE account_id = ? AND status = 'pending' AND next_attempt_at > ?",
+    ).run(now, now, accountId, now);
+    if (Number(result.changes) > 0) this.events.emit('outbox', { wokeAccountId: accountId });
+  }
+}
