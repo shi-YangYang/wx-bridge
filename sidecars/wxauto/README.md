@@ -62,11 +62,12 @@ python3 -m unittest -v test_sidecar.py
 
 | 现象 | sidecar 行为 | 核心侧结果 |
 | --- | --- | --- |
-| `SendMsg` 抛出含“频繁 / 频率 / 验证 / 限制 / 异常 / 风控”的异常 | 先发布 `risk` 事件（`rate_limited`），再返回 `error.code=risk` | 账号立即风控暂停（1h 起逐级升级），任务保留待恢复 |
+| `SendMsg` 抛出含“频繁 / 频率 / 验证 / 限制 / 异常 / 风控”的异常 | 仅返回 `error.code=risk`（不再另发 SSE `risk`，避免双计） | 账号立即风控暂停（1h 起逐级升级），任务保留待恢复且不受普通重试上限约束 |
 | 消息含“未找到 / 不存在 / not found” | `error.code=invalid` | 任务直接失败，不重试 |
 | 含“未登录 / 登录 / 窗口” | `error.code=offline` | 任务延迟重试 |
 | 其它异常或未知错误 | `error.code=transient` | 指数退避重试 |
-| `WxResponse.is_success == False` | `error.code=transient` + 原始 message | 指数退避重试 |
+| `WxResponse.is_success == False` 且文案含风控关键词 | 按文案分类返回 `error.code=risk` | 风控暂停（同首行） |
+| `WxResponse.is_success == False` 其它文案 / 返回布尔 `False` | `error.code=transient` + 原始 message | 指数退避重试（最多 3 次尝试） |
 
 `classify_exception()` 是启发式映射，如你的 wxauto 版本错误文案不同，改 `sidecars/wxauto/wxauto_sidecar.py` 中该函数即可。
 
