@@ -69,10 +69,10 @@ test('回复判定：回复窗口内为 reply，窗口外为 proactive', () => {
   assert.equal(edge.isReply, true);
 });
 
-test('账号状态：禁用拦截，离线/暂停/风控暂停延迟且不拦截', () => {
+test('账号状态：禁用取消任务，离线/暂停/风控暂停延迟且不拦截', () => {
   assert.deepEqual(
     (({ action, reason }) => ({ action, reason }))(evaluateSend(job(), ctx({ accountEnabled: false }))),
-    { action: 'block', reason: 'account_disabled' },
+    { action: 'cancel', reason: 'account_disabled' },
   );
   const offline = evaluateSend(job(), ctx({ accountStatus: 'offline' }));
   assert.equal(offline.action, 'defer');

@@ -199,6 +199,53 @@ class SidecarTest(unittest.TestCase):
         self.assertEqual(sc.classify_exception(Exception("当前未登录")), "offline")
         self.assertEqual(sc.classify_exception(Exception("超时")), "transient")
 
+    def test_wxauto_send_risk_is_single_channel(self):
+        class FakeWxResponse:
+            def __init__(self, is_success, message=""):
+                self.is_success = is_success
+                self.message = message
+
+        class FakeWx:
+            def __init__(self, exc=None, result=None):
+                self.exc = exc
+                self.result = result
+
+            def SendMsg(self, content, who=None):
+                if self.exc is not None:
+                    raise self.exc
+                return self.result
+
+        hub = sc.EventHub()
+        driver = sc.WxautoDriver(hub, module="wxauto", chats=[])
+        queue_ = hub.subscribe()
+
+        # 1) 风险异常：只通过发送错误返回 risk，不再发布 SSE risk（避免核心双计）
+        driver.wx = FakeWx(exc=RuntimeError("操作过于频繁，请稍后再试"))
+        with self.assertRaises(sc.SidecarSendError) as ctx:
+            driver.send("wxid_a", "hi")
+        self.assertEqual(ctx.exception.code, "risk")
+        self.assertTrue(queue_.empty(), "发送 risk 不应产生 SSE risk 事件")
+
+        # 2) WxResponse.is_success == False 且文案是风控：按 risk 分类，仍不广播
+        driver.wx = FakeWx(result=FakeWxResponse(False, "当前操作存在风险，请完成验证"))
+        with self.assertRaises(sc.SidecarSendError) as ctx:
+            driver.send("wxid_a", "hi")
+        self.assertEqual(ctx.exception.code, "risk")
+        self.assertTrue(queue_.empty())
+
+        # 3) 布尔 False → transient
+        driver.wx = FakeWx(result=False)
+        with self.assertRaises(sc.SidecarSendError) as ctx:
+            driver.send("wxid_a", "hi")
+        self.assertEqual(ctx.exception.code, "transient")
+
+        # 4) 独立监测通道仍可发布 SSE risk 事件
+        driver.report_risk("verification_required", "检测到验证窗口")
+        frame = queue_.get_nowait()
+        self.assertIn("event: risk", frame)
+        self.assertIn("verification_required", frame)
+        hub.unsubscribe(queue_)
+
     def test_send_after_server_stopped_is_unreachable(self):
         self.app.stop()
         with self.assertRaises(Exception):

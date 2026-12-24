@@ -21,7 +21,7 @@ test('Bot 令牌：明文仅返回一次、库内只存哈希、/api/v1 鉴权�
     assert.equal(created.statusCode, 201);
     const { token, secret } = created.json();
     assert.match(secret, /^wxbr_[A-Za-z0-9_-]{20,}$/);
-    assert.equal(token.prefix, secret.slice(0, 12));
+    assert.equal(token.prefix, secret.slice(0, 8));
     assert.equal(token.name, 'n8n 机器人');
     assert.equal('secret' in token, false);
     assert.equal('tokenHash' in token, false);

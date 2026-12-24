@@ -9,6 +9,9 @@ test('认证：healthz 公开、未认证 401、登录 Cookie、会话查询、�
     assert.equal(health.statusCode, 200);
     assert.equal(health.json().ok, true);
     assert.equal(health.json().name, 'wx-bridge');
+    const canonicalHealth = await ctx.app.inject({ method: 'GET', url: '/healthz' });
+    assert.equal(canonicalHealth.statusCode, 200);
+    assert.equal(canonicalHealth.json().ok, true);
 
     const anonymous = await ctx.app.inject({ method: 'GET', url: '/api/accounts' });
     assert.equal(anonymous.statusCode, 401);
@@ -34,9 +37,14 @@ test('认证：healthz 公开、未认证 401、登录 Cookie、会话查询、�
     assert.deepEqual(withCookie.json().accounts, []);
 
     const session = await ctx.app.inject({ method: 'GET', url: '/api/auth/session', headers: { cookie } });
+    assert.equal(session.statusCode, 200);
     assert.equal(session.json().authenticated, true);
+    // 只有健康检查与登录允许匿名；session / logout 同样需要认证
     const sessionAnon = await ctx.app.inject({ method: 'GET', url: '/api/auth/session' });
-    assert.equal(sessionAnon.json().authenticated, false);
+    assert.equal(sessionAnon.statusCode, 401);
+    assert.equal(sessionAnon.json().error.code, 'unauthorized');
+    const logoutAnon = await ctx.app.inject({ method: 'POST', url: '/api/auth/logout' });
+    assert.equal(logoutAnon.statusCode, 401);
 
     const logout = await ctx.app.inject({ method: 'POST', url: '/api/auth/logout', headers: { cookie } });
     assert.equal(logout.statusCode, 200);
