@@ -58,7 +58,7 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 | `externalId` | string | 否 | 消息唯一标识，用于去重：`(accountId, externalId)` 重复时只处理一次 |
 | `timestamp` | number | 否 | Unix 毫秒；大于当前时间的值会被截断为当前时间 |
 
-> 群聊中的 @ 提及请保留在 `content` 里（例如 `@小桥 你好`）。核心按账号昵称去除 `@昵称` 后再做规则匹配。
+> 群聊中的 @ 提及请保留在 `content` 里（例如 `@小桥\u2005你好` 或 `@小桥 你好`）。核心按账号昵称去除 `@昵称` 后再做规则匹配；只有完整 `@昵称`（后随空白/U+2005/NBSP 或位于结尾，且左侧为开头或空白）才算提及，`@小桥流水` 不会被当作 `@小桥`。若 `content` 不含对机器人的 @，该群消息只入库、不触发规则。
 
 #### `risk` 事件
 

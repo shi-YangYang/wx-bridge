@@ -94,7 +94,7 @@ Webhook requests carry `X-WxBridge-Signature: sha256=HMAC_SHA256(secret, timesta
 
 ```bash
 npm run dev          # server :8787 + Vite :5173
-npm test             # server test suite (node:test + tsx, 44 tests)
+npm test             # server test suite (node:test + tsx, 46 tests)
 npm run typecheck    # server + web
 npm run build        # build web and server
 cd sidecars/wxauto && python3 -m unittest -v test_sidecar.py   # sidecar tests (9 tests)

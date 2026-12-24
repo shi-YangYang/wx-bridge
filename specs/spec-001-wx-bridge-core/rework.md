@@ -83,3 +83,45 @@
 | Docker | `docker build` 成功；容器内 `/healthz` 与 `/api/healthz` 200、匿名 session/accounts 401、Cookie 登录后 session 200、`features {mock:false, devRoutes:false}` |
 
 真实微信链路仍未在本机实测，结论与披露见 `docs/real-device-test.md`。
+
+## 第二轮独立验收返工（`acceptance-round2.md`，结果 FAIL）
+
+第二轮验收确认首轮 9 项返工全部落地（44/44 测试、typecheck、build、Python 9 项、独立探针均通过），但复验发现新的 @ 提及边界缺陷与两处文档/配置偏差。处理如下：
+
+### R10（中，阻断）群聊 @ 提及按子串误判
+
+- **根因**：`extractTextForMatching()` 用 `trimmed.includes('@' + botName)` 与全局子串删除，无提及边界；昵称「小桥」时 `@小桥流水\u2005你好` 被误判为 @ 机器人并触发规则/回复，试跑复用同函数也误命中。
+- **修复**（`server/src/services/rules.ts`）：
+  - 按**完整昵称边界**识别提及：正则 `(^|[\s\u2005\u00a0])@<转义昵称>(?=$|[\s\u2005\u00a0])`；左侧须为文本开头或空白，右侧须为文本结尾或空白（含微信 U+2005、NBSP）；昵称中的正则元字符按字面量转义；仅当匹配成功才剥离（可位于消息任意位置、可重复出现），否则返回 `null`。
+  - 机器人昵称为空/纯空白时直接返回 `null`（无法确认提及）；`onInbound` 与 `test()` 的 `botName` 统一为 `account.nickname?.trim() || account.name`，避免空白昵称吞掉账号名回退。
+  - 线上 `RuleService.onInbound` 与 `POST /api/rules/test` 共用该函数，语义保持一致；文档/Spec 同步说明（`spec.md` §3、`docs/sidecar-protocol.md`、`docs/anti-ban.md`）。
+- **回归测试**（`server/test/rework.test.ts` 新增 2 项，共 10 项）：
+  - 「群聊 @ 提及边界——仅完整 @机器人昵称 才算提及」：覆盖 `@小桥\u2005你好`、`@小桥 你好`、`@小桥\u00a0你好`、`你好 @小桥`、`你好 @小桥 请看看`、纯 `@小桥`、重复 `@小桥 @小桥 你好` 均命中；`@小桥流水`、`@小桥2`、`x@小桥`、`你好@小桥`、无 @、空昵称/空白昵称均不命中；含正则元字符昵称 `A.B(测试)` 正确字面匹配；私聊与 `requireMention=false` 保留原文。
+  - 「@ 其他成员不触发自动回复，试跑与线上一致；真正 @ 机器人正常命中」：群消息 `@小桥流水\u2005你好` 线上不入队任何规则回复、试跑返回 `matched=null` 且 `note` 含 `@小桥`；`@小桥2`/`x@小桥`/无 @ 同样不命中；`@小桥\u2005你好` 线上入队 `收到 群友甲`（命中「问好」而非兜底）、试跑命中同一规则；`欢迎 @小桥` 与 `@小桥 欢迎` 均命中群聊「群欢迎」。
+
+### R11（低）防封文档动作表与实现相悖
+
+- `docs/anti-ban.md` 动态策略表第 1 行改为 `cancel（进入 cancelled，不是守卫拦截的 blocked）`，与表前动作说明、实现 `cancel('account_disabled')` 一致；第 4 节补充群聊 @ 完整昵称边界说明。
+
+### R12（低）Compose 管理令牌文档/配置不一致
+
+- `docker-compose.yml` 取消注释并写入 `WX_BRIDGE_ADMIN_TOKEN: ${WX_BRIDGE_ADMIN_TOKEN:-}`；未设置/空字符串时服务端按 `loadConfig` 的 trim 规则视为未提供并自动生成 `/data/admin-token.txt`，设置时传入容器并优先使用。
+- `docs/deployment.md` 对应说明改为：在项目根目录 `.env` 写 `WX_BRIDGE_ADMIN_TOKEN=<至少 16 字符>`（Compose 已映射）或直接修改 compose environment。
+- 验证：`docker compose config` 未设环境变量时该项为 `""`，`WX_BRIDGE_ADMIN_TOKEN=compose-check-token-0123456789` 时正确出现在配置中；`docker compose up -d --build`（传入 32 字符测试令牌）后 `/healthz` 200、用该令牌 `POST /api/auth/login` 200、容器内不存在自动生成的 `/data/admin-token.txt`、匿名 `/api/auth/session` 401；`docker compose down -v` 清理。
+
+### 文档计数与历史标注
+
+- `implementation.md` 的 Validation 段显式标注为「首轮实施完成时基线（36/8）」，当前基线在 Rework 更新中写明为服务端 46 项 / Python 9 项；`README.md`、`README.zh-CN.md`、`docs/deployment.md`、`docs/real-device-test.md`、`specs/.../plan.md`、`.ai/decisions/0006` 计数同步为 46/9。
+- 新增回归使服务端测试由 44 项增至 **46 项**（`rework.test.ts` 10 项）。
+
+### 第二轮返工验证结果
+
+| 检查 | 结果 |
+| --- | --- |
+| `npm run typecheck`（server + web） | 通过 |
+| `npm test` | **46 tests / 46 pass / 0 fail** |
+| `npm run build` | web Vite + server tsc 通过 |
+| `python3 -m unittest test_sidecar.py` | **9 tests OK** |
+| `docker compose config`（未设 / 设置 `WX_BRIDGE_ADMIN_TOKEN`） | 空字符串 / 传入指定令牌；`docker compose config -q` 通过 |
+| `docker compose up -d --build` + 运行时验证 | `/healthz` 200、设置的环境令牌登录 200、未生成自动令牌文件、匿名 `session` 401；随后 `down -v` |
+| 真实微信测试再次尝试 | 主控（root）调用 CUA `getApp('com.tencent.xinWeChat')`，审批请求超时无用户响应 → `APP_ACCESS_TIMED_OUT`，未获授权；按规则不再重试。真实账号链路仍未实测，披露见 `docs/real-device-test.md` |

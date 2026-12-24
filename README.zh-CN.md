@@ -94,7 +94,7 @@ curl -X POST http://127.0.0.1:8787/api/v1/messages \
 
 ```bash
 npm run dev          # 服务端 :8787 + Vite :5173
-npm test             # 服务端自动化测试（node:test + tsx，44 项）
+npm test             # 服务端自动化测试（node:test + tsx，46 项）
 npm run typecheck    # server + web 类型检查
 npm run build        # 构建 web 与 server
 cd sidecars/wxauto && python3 -m unittest -v test_sidecar.py   # sidecar 单测（9 项）

@@ -7,11 +7,11 @@
 | 项目 | 状态 | 说明 |
 | --- | --- | --- |
 | 真实微信账号收发消息 | **未执行** | 开发机为 macOS，缺少已授权的 Windows + wxauto 环境；且本机桌面控制授权未获得（见下） |
-| 桌面控制授权（Computer Use） | 未获得 | 对微信的 CUA 访问审批超时：`APP_ACCESS_TIMED_OUT`，按规则未重试 |
+| 桌面控制授权（Computer Use） | 未获得 | 对微信的 CUA 访问审批超时：首次 `APP_ACCESS_TIMED_OUT`；在用户要求真实测试后由主控于 2026-12-24 晚再次申请，审批请求仍超时无响应（`APP_ACCESS_TIMED_OUT`），按规则不再重试 |
 | AppleScript 探测 | 无响应 | `osascript` 询问微信窗口的进程在 60 秒内没有返回，已终止；不再尝试系统级 UI 脚本 |
 | 协议层端到端（Node 核心 ⇄ Python sidecar，mock 驱动） | **已通过** | 见第 2 节 |
 | 协议层端到端（Node 核心 ⇄ 测试用假 sidecar，HTTP+SSE） | **已通过** | `server/test/sidecar.test.ts` 4 项 + `rework.test.ts` 风控双通道组合用例 |
-| 核心业务端到端（mock 适配器 + 假时钟） | **已通过** | 44 项服务端测试（含返工后 8 项新增回归测试） |
+| 核心业务端到端（mock 适配器 + 假时钟） | **已通过** | 46 项服务端测试（含返工后新增的 10 项回归测试） |
 | 管理控制台交互（无头 Chrome + Playwright） | **已通过** | 登录、发消息、建规则/试跑/删除、队列筛选、账号弹窗、暂停/恢复、模拟风控与恢复、限额抽屉、创建令牌、添加 Webhook 并验证投递抽屉；控制台 0 报错 |
 | Windows wxauto sidecar 真机 | **未执行** | 代码与单测已就绪（9 项 Python 单测），需在 Windows 上按第 4 节验证 |
 
@@ -25,7 +25,7 @@
 
 ### 为什么没有「换个工具继续控制本机微信」
 
-- Computer Use 的微信访问审批超时意味着未获授权；按工具规则不能在未授权应用上重试或改用脚本绕过。
+- Computer Use 的微信访问审批超时意味着未获授权；按工具规则不能在未授权应用上重试或改用脚本绕过。子 Agent 曾尝试对微信调用 CUA 时得到 `APP_APPROVAL_UNAVAILABLE`（需主控在会话内获批）；主控随后亲自发起 `cua.getApp('com.tencent.xinWeChat')` 审批请求，仍超时未获响应。若需在本机做真实测试，请在下一次 CUA 弹出「微信」访问审批时点击允许（该审批只能由用户完成），再按第 4 节在测试会话/账号上验证；本项目不会用 AppleScript/osascript 等脚本绕过未获批的桌面控制。
 - 参考 sidecar 基于 wxauto，只能在 Windows 上工作；wxauto 公开文档明确不提供协议破解、Hook 或验证码绕过。
 - WeChatPadPro/GWPad 等协议 API 需要厂商 Access Token，Gewechat 已停止维护，WeChatFerry 仓库已归档（见 [research.md](research.md)）。没有可在本机直接接入的真实协议路径。
 

@@ -19,7 +19,7 @@ docker compose exec wx-bridge cat /data/admin-token.txt   # 获取管理令牌
 打开 `http://127.0.0.1:8787`，用管理令牌登录。数据保存在命名卷 `wxbridge-data`（容器内 `/data`：`wx-bridge.sqlite`、`admin-token.txt`）。
 
 - 默认只把端口映射到宿主机 `127.0.0.1:8787`；需要局域网访问时改为 `"8787:8787"`，并放在反向代理 + HTTPS 之后（见第 4 节）。
-- 自定义管理令牌：在 `docker-compose.yml` 中设置 `WX_BRIDGE_ADMIN_TOKEN`（至少 16 个字符），或使用同目录 `.env` 文件。
+- 自定义管理令牌：在项目根目录新建 `.env` 写入 `WX_BRIDGE_ADMIN_TOKEN=<至少 16 个字符>`（Compose 已通过 `WX_BRIDGE_ADMIN_TOKEN: ${WX_BRIDGE_ADMIN_TOKEN:-}` 传入容器；未设置或留空时首次启动自动生成到 `/data/admin-token.txt`），也可直接修改 `docker-compose.yml` 的 `environment`。
 - 容器内访问宿主机上的 sidecar：`adapterConfig.baseUrl` 使用 `http://host.docker.internal:8790`（compose 已配置 `extra_hosts`，Linux 上会解析到宿主机网关）；同时 sidecar 需监听 `0.0.0.0` 并允许该来源。
 - 备份：`docker run --rm -v wxbridge-data:/data -v "$PWD":/backup alpine tar czf /backup/wxbridge-backup-$(date +%F).tgz -C /data .`
 - 升级：`git pull`（或更新代码后）执行 `docker compose up -d --build`；SQLite 迁移在启动时按 `user_version` 自动执行，只追加不回滚，升级前请备份卷。
@@ -77,7 +77,7 @@ npm run dev           # 服务端 tsx watch :8787 + Vite :5173（代理 /api 到
 - 演示环境：`npm run build && npm run demo`（默认使用 `.demo-data/`，会清空并重建，仅本地演示）。
 - 测试：
   ```bash
-  npm test                            # 服务端 node:test（44 项）
+  npm test                            # 服务端 node:test（46 项）
   npm run typecheck                   # server + web
   cd sidecars/wxauto && python3 -m unittest -v test_sidecar.py   # sidecar 单元测试
   ```

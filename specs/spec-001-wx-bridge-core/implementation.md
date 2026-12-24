@@ -26,8 +26,10 @@
 
 ## Validation
 
+> 本节为首轮实施完成时的基线记录（当时测试为服务端 36 项 / Python 8 项），保留作历史证据；当前基线见下方「Rework 更新」。
+
 - Risk Level：S3（新项目、多子系统、数据库、认证、构建与发布文件）
-- Checks Performed（均为实际执行并通过）：
+- Checks Performed（首轮实施时实际执行并通过）：
   - `npm test -w server` → **36 passed / 0 failed**（认证 3、桥接端到端 4、规则 4、Governor 队列 8、策略 10、Bot API & Webhook 3、Sidecar 适配器 4）。
   - `npm run typecheck`（server + web `tsc --noEmit`）→ 通过。
   - `npm run build` → web `vite build` 通过（`dist/assets/index-*.js` 约 1.41 MB / gzip 454 kB，CSS 28 kB），server `tsc` 通过。
@@ -50,7 +52,7 @@
 
 ## Rework 更新（首轮独立验收 FAIL 后）
 
-首轮独立验收见 `acceptance-round1.md`，9 项 Required Rework 已全部修复并补充回归测试，详见 `rework.md`。最终测试基线：服务端 **44 项**（`rework.test.ts` 新增 8 项组合/状态机/持久化测试）、Python **9 项**。原「Known Limitations」中 Webhook 重试不持久的条目已修复移除；其余限制（真实设备未实测、仅文本外发、单实例、阈值不保证等）保持不变。
+首轮独立验收见 `acceptance-round1.md`，9 项 Required Rework 已全部修复并补充回归测试，详见 `rework.md`。第二轮独立验收见 `acceptance-round2.md`，提出的群聊 @ 提及边界缺陷与两处文档/配置一致性问题也已修复（详见 `rework.md` 第二轮返工）。当前测试基线：服务端 **46 项**（`rework.test.ts` 含 10 项组合/状态机/持久化/提及边界回归）、Python **9 项**。第三次独立验收报告（如通过）见 `acceptance.md`。原「Known Limitations」中 Webhook 重试不持久的条目已修复移除；其余限制（真实设备未实测、仅文本外发、单实例、阈值不保证等）保持不变。
 
 ## Remaining Questions
 

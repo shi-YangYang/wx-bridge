@@ -64,7 +64,7 @@ SendScheduler.tick(now)
 - `test/bot-api.test.ts`：令牌创建/哈希/鉴权、发送/查询/幂等/错误码；Webhook 签名、重试、投递记录。
 - `test/sidecar.test.ts`：真实 HTTP+SSE 假 sidecar 的连接、入站、发送、风险事件、错误分类、断线重连、离线。
 - `test/auth.test.ts`：登录 Cookie、Bearer、登出、session/logout 未认证 401、`/healthz` 与 `/api/healthz`、mock 禁用。
-- `test/rework.test.ts`（首轮独立验收返工新增）：风控 SSE+发送错误双通道去重、risk 失败不受 maxAttempts、`session_expired` 不解除 paused/risk_paused、账号删除与级联清理、once 标记 35 天后仍有效、账号感知试跑、blocked 幂等键重放、禁用账号 cancelled、Webhook 重启续投恢复。
+- `test/rework.test.ts`（首轮独立验收返工新增）：风控 SSE+发送错误双通道去重、risk 失败不受 maxAttempts、`session_expired` 不解除 paused/risk_paused、账号删除与级联清理、once 标记 35 天后仍有效、账号感知试跑、blocked 幂等键重放、禁用账号 cancelled、Webhook 重启续投恢复；第二轮验收新增群聊 @ 提及完整昵称边界（纯函数 + 线上/试跑一致性）回归。
 - `sidecars/wxauto/test_sidecar.py`：Python sidecar 协议单测（health/401、SSE、发送成功与错误映射、消息转换、风控单通道与 WxResponse 分类）。
 
 ## 风险与缓解
@@ -80,4 +80,4 @@ SendScheduler.tick(now)
 
 ## 预计文件
 
-见 `constitution/tech-stack.md` 目录职责；约 60 个源文件；服务端测试 8 个测试文件 + helpers（44 项，含 `rework.test.ts` 回归）、Python sidecar 单测 9 项；6 篇 docs + 双语 README + sidecar README。
+见 `constitution/tech-stack.md` 目录职责；约 60 个源文件；服务端测试 8 个测试文件 + helpers（46 项，含 `rework.test.ts` 回归）、Python sidecar 单测 9 项；6 篇 docs + 双语 README + sidecar README。
