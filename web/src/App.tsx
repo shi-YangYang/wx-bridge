@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BrowserRouter, Navigate, NavLink, Route, Routes } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Select } from 'antd';
+import { App as AntdApp, Button, Select } from 'antd';
 import {
   ApiOutlined,
   DashboardOutlined,
+  LogoutOutlined,
   MessageOutlined,
   RobotOutlined,
   SafetyCertificateOutlined,
   SendOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
-import { api } from '@/lib/api';
+import { ApiError, api, errorMessage } from '@/lib/api';
 import { STATUS_META } from '@/lib/format';
 import { useBridgeEvents } from '@/lib/useBridgeEvents';
 import { AppStateProvider, useAppState } from '@/state/AppState';
@@ -36,8 +37,10 @@ const NAV_ITEMS = [
 
 function Shell() {
   const queryClient = useQueryClient();
+  const { message } = AntdApp.useApp();
   const { accounts, selectedId, setSelectedId, overview } = useAppState();
   const [live, setLive] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   const timerRef = useRef<number | undefined>(undefined);
 
   const handleEvent = useCallback(() => {
@@ -50,6 +53,23 @@ function Shell() {
   useEffect(() => () => window.clearTimeout(timerRef.current), []);
 
   const pending = overview?.totals.pending ?? 0;
+
+  const logout = async () => {
+    setLoggingOut(true);
+    try {
+      await api('/api/auth/logout', { method: 'POST', body: {} });
+      message.success('已退出登录');
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 401)) {
+        message.error(errorMessage(error));
+        setLoggingOut(false);
+        return;
+      }
+    }
+    queryClient.setQueryData(['session'], { authenticated: false });
+    queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'session' });
+    setLoggingOut(false);
+  };
 
   return (
     <div className="wb-shell">
@@ -99,10 +119,22 @@ function Shell() {
               <span className="wb-topbar-caption">尚未接入账号</span>
             )}
           </div>
-          <span className="wb-live-pill" title={live ? 'SSE 实时事件已连接' : '实时事件连接中断，正在自动重连'}>
-            <i className={`wb-live-dot ${live ? 'on' : ''}`} />
-            {live ? '实时同步中' : '实时连接中断，重连中'}
-          </span>
+          <div className="wb-topbar-right">
+            <span className="wb-live-pill" title={live ? 'SSE 实时事件已连接' : '实时事件连接中断，正在自动重连'}>
+              <i className={`wb-live-dot ${live ? 'on' : ''}`} />
+              {live ? '实时同步中' : '实时连接中断，重连中'}
+            </span>
+            <Button
+              type="text"
+              size="small"
+              icon={<LogoutOutlined />}
+              loading={loggingOut}
+              onClick={() => void logout()}
+              className="wb-logout-btn"
+            >
+              退出
+            </Button>
+          </div>
         </header>
 
         <main className="wb-content">

@@ -151,6 +151,7 @@ export function mapDelivery(row: Row): WebhookDelivery {
     lastError: (row.last_error as string | null) ?? null,
     createdAt: Number(row.created_at),
     deliveredAt: (row.delivered_at as number | null) ?? null,
+    nextAttemptAt: (row.next_attempt_at as number | null) ?? null,
   };
 }
 

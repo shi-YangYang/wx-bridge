@@ -255,6 +255,18 @@ button, input, textarea, select {
   white-space: nowrap;
 }
 
+.wb-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.wb-logout-btn {
+  color: var(--wb-muted) !important;
+  font-size: 12px;
+}
+
 .wb-live-pill {
   display: inline-flex;
   align-items: center;

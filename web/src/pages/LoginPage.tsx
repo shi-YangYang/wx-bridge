@@ -1,28 +1,27 @@
 import { useState, type FormEvent } from 'react';
-import { Alert, Button, Input } from 'antd';
+import { App as AntdApp, Button, Input } from 'antd';
 import { KeyOutlined, LockOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 
 /** 管理令牌登录：令牌换取 HttpOnly 会话 Cookie（由服务端下发）。 */
 export function LoginPage({ onLoggedIn }: { onLoggedIn: () => void }) {
+  const { message } = AntdApp.useApp();
   const [token, setToken] = useState('');
-  const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
     const value = token.trim();
     if (!value) {
-      setError('请输入管理令牌');
+      message.warning('请输入管理令牌');
       return;
     }
     setSubmitting(true);
-    setError(null);
     try {
       await api('/api/auth/login', { method: 'POST', body: { token: value } });
       onLoggedIn();
     } catch (err) {
-      setError(errorMessage(err));
+      message.error(errorMessage(err));
     } finally {
       setSubmitting(false);
     }
@@ -38,8 +37,6 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: () => void }) {
             <div className="wb-login-sub">个人微信机器人桥接控制台</div>
           </div>
         </div>
-
-        {error ? <Alert className="wb-login-error" type="error" showIcon message={error} /> : null}
 
         <label className="wb-login-label" htmlFor="admin-token">
           管理令牌

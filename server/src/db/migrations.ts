@@ -155,4 +155,17 @@ export const MIGRATIONS: string[] = [
     value TEXT NOT NULL
   );
   `,
+  `
+  -- 一次性规则（oncePerConversation）的永久命中标记：与可滚动清理的 rule_hits 分离
+  CREATE TABLE rule_once (
+    rule_id TEXT NOT NULL REFERENCES rules(id) ON DELETE CASCADE,
+    conversation_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (rule_id, conversation_id)
+  );
+
+  -- Webhook 重试调度持久化：进程重启后可恢复 pending 投递；next_attempt_at 为 NULL 表示已终态
+  ALTER TABLE webhook_deliveries ADD COLUMN next_attempt_at INTEGER;
+  CREATE INDEX idx_webhook_deliveries_due ON webhook_deliveries(status, next_attempt_at);
+  `,
 ];

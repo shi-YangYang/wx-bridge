@@ -112,6 +112,12 @@ export class SendScheduler {
       },
     );
 
+    if (outcome.action === 'cancel') {
+      // 账号被停用：待发任务作废为 cancelled（不是守卫拦截的 blocked）
+      this.outbox.markCancelled(job.id, outcome.reason, now);
+      this.emitOutbox(job.id);
+      return false;
+    }
     if (outcome.action === 'defer') {
       this.outbox.markDeferred(job.id, 'defer', outcome.reason, outcome.until!, now);
       this.emitOutbox(job.id);
@@ -151,10 +157,10 @@ export class SendScheduler {
         this.logger.error({ err: error, outboxId: job.id }, 'adapter send threw an unexpected error');
       }
       if (code === 'risk') {
-        // 风控熔断：账号进入 risk_paused，任务保留待恢复（达到最大尝试次数则失败）
+        // 风控熔断：账号进入 risk_paused，任务保留待恢复；risk 类失败不受普通重试次数上限约束
         const paused: Account = this.accounts.reportRisk(account.id, { type: 'rate_limited', message, source: 'send_error' });
-        if (attemptNo >= limits.retry.maxAttempts) this.outbox.markFailed(job.id, failAt, message);
-        else this.outbox.markRetry(job.id, failAt, message, paused.riskUntil ?? failAt + limits.retry.backoffMs, 'risk');
+        const until = Math.max(paused.riskUntil ?? failAt + limits.pause.baseMs, failAt + 1);
+        this.outbox.markRetry(job.id, failAt, message, until, 'risk');
       } else if (code === 'transient' || code === 'offline') {
         if (attemptNo >= limits.retry.maxAttempts) {
           this.outbox.markFailed(job.id, failAt, message);

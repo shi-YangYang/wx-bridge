@@ -95,7 +95,7 @@ export interface PolicyContext {
   counts: WindowCounts;
 }
 
-export type PolicyAction = 'send' | 'defer' | 'expire' | 'block';
+export type PolicyAction = 'send' | 'defer' | 'expire' | 'block' | 'cancel';
 
 export interface PolicyOutcome {
   action: PolicyAction;
@@ -122,8 +122,9 @@ export function evaluateSend(job: PolicyJob, ctx: PolicyContext): PolicyOutcome 
   const defer = (reason: string, until: number): PolicyOutcome => ({ action: 'defer', reason, until: Math.max(now + 1, Math.ceil(until)), isReply });
   const expire = (reason: string): PolicyOutcome => ({ action: 'expire', reason, isReply });
   const block = (reason: string): PolicyOutcome => ({ action: 'block', reason, isReply });
+  const cancel = (reason: string): PolicyOutcome => ({ action: 'cancel', reason, isReply });
 
-  if (!ctx.accountEnabled) return block('account_disabled');
+  if (!ctx.accountEnabled) return cancel('account_disabled');
   if (ctx.accountStatus === 'offline') return defer('adapter_offline', now + OFFLINE_RETRY_MS);
   if (ctx.accountStatus === 'paused') return defer('account_paused', now + PAUSED_RETRY_MS);
   if (ctx.accountStatus === 'risk_paused') {

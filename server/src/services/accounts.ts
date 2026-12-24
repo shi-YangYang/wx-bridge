@@ -135,7 +135,11 @@ export class AccountService {
     if (enabled) {
       this.db.prepare("UPDATE accounts SET enabled = 1, updated_at = ? WHERE id = ?").run(now, id);
     } else {
-      this.db.prepare("UPDATE accounts SET enabled = 0, status = 'offline', updated_at = ? WHERE id = ?").run(now, id);
+      // 停用时一并清理暂停/风控计时与节奏，避免残留旧 reason 或旧的 pace 约束
+      this.db.prepare(`
+        UPDATE accounts SET enabled = 0, status = 'offline', risk_until = NULL, risk_reason = NULL,
+               pace_until = 0, updated_at = ? WHERE id = ?
+      `).run(now, id);
     }
     const account = this.get(id);
     this.events.emit('account', { account: this.publicView(account) });
@@ -210,6 +214,11 @@ export class AccountService {
   reportRisk(id: string, input: RiskReportInput): Account {
     const account = this.get(id);
     const now = this.clock.now();
+    // 同一故障窗口内的重复信号去重：账号已处于风控暂停，且距上次计数不超过 10 秒
+    // （例如第三方 sidecar 同时通过 SSE risk 事件与发送错误返回 risk，或一次故障被重复上报）。
+    if (account.status === 'risk_paused' && account.lastRiskAt !== null && now >= account.lastRiskAt && now - account.lastRiskAt <= 10_000) {
+      return account;
+    }
     const limits = effectiveLimits(account, this.config.timezone);
     const { baseMs, factor, maxMs, resetAfterMs } = limits.pause;
     let strikes = account.riskStrikes;
@@ -245,16 +254,41 @@ export class AccountService {
     return updated;
   }
 
-  /** sidecar 报告会话失效：仅置离线并记录事件，等待重新登录后自动恢复在线。 */
+  /**
+   * sidecar 报告会话失效：
+   * - online / offline：置离线并记录 risk_reason=session_expired，等待重新登录后上线；
+   * - paused / risk_paused：保留暂停状态与风控计时（不能被随后的上线信号覆盖为 online），只记录事件。
+   */
   markSessionExpired(id: string, message?: string): Account | null {
     const account = this.find(id);
     if (!account) return null;
     const now = this.clock.now();
+    if (account.status === 'paused' || account.status === 'risk_paused') {
+      this.recordEvent(id, 'session_expired', 'warning', message ?? '微信会话已失效，需要重新登录 sidecar（保留当前暂停状态）', {
+        preservedStatus: account.status,
+      });
+      return account;
+    }
+    this.recordEvent(id, 'session_expired', 'warning', message ?? '微信会话已失效，需要重新登录 sidecar');
     this.db.prepare("UPDATE accounts SET status = 'offline', risk_reason = 'session_expired', updated_at = ? WHERE id = ?").run(now, id);
     const updated = this.get(id);
-    this.recordEvent(id, 'session_expired', 'warning', message ?? '微信会话已失效，需要重新登录 sidecar');
     this.events.emit('account', { account: this.publicView(updated) });
     return updated;
+  }
+
+  /**
+   * 删除账号并清理该账号在全局命中表中的会话记录（rule_hits 按会话，不随账号级联）。
+   * 联系人、消息、发送队列、风控事件由外键 ON DELETE CASCADE 清理；规则本身是全局的，保留。
+   */
+  delete(id: string): void {
+    const account = this.get(id);
+    const now = this.clock.now();
+    // rule_hits / rule_once 按会话记录且不随账号级联：先清理该账号涉及的会话，避免新账号继承旧的冷却/一次性标记
+    this.db.prepare('DELETE FROM rule_hits WHERE conversation_id IN (SELECT DISTINCT conversation_id FROM messages WHERE account_id = ?)').run(account.id);
+    this.db.prepare('DELETE FROM rule_once WHERE conversation_id IN (SELECT DISTINCT conversation_id FROM messages WHERE account_id = ?)').run(account.id);
+    const result = this.db.prepare('DELETE FROM accounts WHERE id = ?').run(account.id);
+    if (Number(result.changes) === 0) throw notFound('account_not_found', '账号不存在');
+    this.events.emit('account', { deletedId: account.id, at: now });
   }
 
   recordEvent(

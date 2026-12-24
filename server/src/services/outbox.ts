@@ -54,7 +54,13 @@ export class OutboxService {
     }
     if (idempotencyKey) {
       const existing = this.findByIdempotencyKey(account.id, idempotencyKey);
-      if (existing) return existing;
+      if (existing) {
+        if (existing.status === 'blocked') {
+          // 同一幂等键对应的请求此前已被守卫拦截：重放同样的 429，不新建第二条 blocked 记录
+          throw tooMany(existing.reason ?? 'blocked', '该幂等键对应的请求已被守卫拦截', { outboxId: existing.id, idempotent: true });
+        }
+        return existing;
+      }
     }
     if (!account.enabled) throw conflict('account_disabled', '账号已停用');
     if (account.status === 'paused' || account.status === 'risk_paused') {
@@ -139,10 +145,11 @@ export class OutboxService {
     meta: Record<string, unknown>,
   ): OutboxItem {
     const id = newId('out');
+    const idempotencyKey = input.idempotencyKey?.trim() || null;
     this.db.prepare(`
       INSERT INTO outbox (id, account_id, conversation_id, kind, content, source, priority, status, decision, reason,
-                         not_before, next_attempt_at, meta_json, created_at, updated_at)
-      VALUES (?, ?, ?, 'text', ?, ?, ?, 'blocked', 'block', ?, ?, ?, ?, ?, ?)
+                         not_before, next_attempt_at, idempotency_key, meta_json, created_at, updated_at)
+      VALUES (?, ?, ?, 'text', ?, ?, ?, 'blocked', 'block', ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       accountId,
@@ -153,6 +160,7 @@ export class OutboxService {
       reason,
       now,
       now,
+      idempotencyKey,
       JSON.stringify({ ...(input.meta ?? {}), guard: meta }),
       now,
       now,
@@ -278,6 +286,14 @@ export class OutboxService {
       UPDATE outbox SET status = ?, decision = ?, reason = ?, next_attempt_at = ?, updated_at = ?
       WHERE id = ? AND status = 'pending'
     `).run(status, action, reason, now, now, id);
+  }
+
+  /** 账号被停用后，策略返回 cancel：任务作废为 cancelled，原因 account_disabled。 */
+  markCancelled(id: string, reason: string, now: number): void {
+    this.db.prepare(`
+      UPDATE outbox SET status = 'cancelled', decision = 'cancel', reason = ?, next_attempt_at = ?, updated_at = ?
+      WHERE id = ? AND status = 'pending'
+    `).run(reason, now, now, id);
   }
 
   markRetry(id: string, now: number, error: string, until: number, kind: 'transient' | 'offline' | 'risk'): void {

@@ -459,6 +459,7 @@ function WebhooksPanel({ copy }: { copy: (text: string) => Promise<void> }) {
                         {delivery.lastStatusCode ? ` · HTTP ${delivery.lastStatusCode}` : ''}
                         {delivery.lastError ? ` · ${delivery.lastError}` : ''}
                         {delivery.deliveredAt ? ` · 送达于 ${formatShort(delivery.deliveredAt)}` : ''}
+                        {delivery.status === 'pending' && delivery.nextAttemptAt ? ` · 下次重试 ${formatShort(delivery.nextAttemptAt)}` : ''}
                       </div>
                       <pre className="wb-code" style={{ maxHeight: 190, overflow: 'auto', fontSize: 11.5 }}>
                         {JSON.stringify(delivery.payload, null, 2)}
@@ -497,7 +498,7 @@ function SidecarPanel({ copy }: { copy: (text: string) => Promise<void> }) {
           <div className="wb-step-num">2</div>
           <div className="wb-step-title">确认健康检查</div>
           <div className="wb-step-desc">
-            在核心服务所在机器访问 <span className="wb-mono">GET /health</span>，应返回 <span className="wb-mono">{'{"ok":true,"account":{…}}'}</span>。
+            在核心服务所在机器访问 <span className="wb-mono">GET /health</span>（若 sidecar 启用了 <span className="wb-mono">--api-key</span>，请求头带 <span className="wb-mono">Authorization: Bearer &lt;API Key&gt;</span>），应返回 <span className="wb-mono">{'{"ok":true,"account":{…}}'}</span>。
           </div>
         </div>
         <div className="wb-step">

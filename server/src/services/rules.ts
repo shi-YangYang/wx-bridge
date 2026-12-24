@@ -1,6 +1,6 @@
 import type { AppConfig } from '../config.js';
 import type { Clock } from '../domain/clock.js';
-import { AppError, notFound } from '../domain/errors.js';
+import { AppError, badRequest, notFound } from '../domain/errors.js';
 import { newId } from '../domain/ids.js';
 import { localHHMM } from '../domain/time.js';
 import type {
@@ -37,11 +37,15 @@ export interface RuleTestInput {
   conversationType: ConversationType;
   nickname?: string;
   conversationId?: string;
+  /** 试跑所用账号；有多个账号时必须指定，只有一个账号时可省略，无账号时按默认机器人名且不要求 @ */
+  accountId?: string;
 }
 
 export interface RuleTestResult {
   matched: Rule | null;
   reply: string | null;
+  /** 未命中时的说明（例如群聊消息未 @ 机器人） */
+  note?: string;
 }
 
 const DAY_MS = 86_400_000;
@@ -181,18 +185,44 @@ export class RuleService {
     this.events.emit('rule', { action: 'removed', ruleId: id });
   }
 
-  /** 试跑：只判断匹配并渲染回复，不检查冷却/上限，也不产生规则命中或发送。 */
+  /**
+   * 试跑：复用线上相同的 @ 提及处理（群聊默认需要 @ 机器人）、模板账号昵称与时区渲染，
+   * 并按会话限定范围匹配；不检查冷却/上限，也不产生规则命中或发送。
+   */
   test(input: RuleTestInput): RuleTestResult {
-    const text = input.text.trim();
-    const rules = this.list().filter((rule) => rule.enabled);
-    for (const rule of rules) {
+    let account: Account | null = null;
+    if (input.accountId) {
+      account = this.accounts.get(input.accountId);
+    } else {
+      const existing = this.accounts.list();
+      if (existing.length === 1) account = existing[0];
+      else if (existing.length > 1) throw badRequest('account_required', '存在多个账号，规则试跑请指定 accountId');
+    }
+    const limits = account ? effectiveLimits(account, this.config.timezone) : null;
+    const botName = account ? account.nickname ?? account.name : '微信桥';
+    const timezone = limits?.window.timezone ?? this.config.timezone;
+    const requireMention = limits ? limits.group.requireMention : false;
+
+    const extracted = extractTextForMatching(input.text, input.conversationType, requireMention, botName);
+    if (!extracted) {
+      return {
+        matched: null,
+        reply: null,
+        note: `群聊消息需要 @${botName} 后才会匹配（当前群聊策略要求回复时 @）`,
+      };
+    }
+    const contactNickname =
+      account && input.conversationType === 'private' && input.conversationId
+        ? this.accounts.contacts(account.id).find((contact) => contact.id === input.conversationId)?.name
+        : undefined;
+    const nickname = input.nickname?.trim() || contactNickname || '朋友';
+    const time = localHHMM(this.clock.now(), timezone);
+
+    for (const rule of this.list()) {
+      if (!rule.enabled) continue;
       if (!scopeApplies(rule, input.conversationType, input.conversationId)) continue;
-      if (!matchesText(rule, text)) continue;
-      const reply = renderReply(rule.replyText, {
-        nickname: input.nickname?.trim() || '朋友',
-        account: '微信桥',
-        time: localHHMM(this.clock.now(), this.config.timezone),
-      }).trim();
+      if (!matchesText(rule, extracted.text)) continue;
+      const reply = renderReply(rule.replyText, { nickname, account: botName, time }).trim();
       return { matched: rule, reply: reply || null };
     }
     return { matched: null, reply: null };
@@ -205,7 +235,8 @@ export class RuleService {
       if (row?.latest != null && now - row.latest < rule.cooldownSec * 1000) return true;
     }
     if (rule.oncePerConversation) {
-      const row = this.db.prepare('SELECT 1 AS hit FROM rule_hits WHERE rule_id = ? AND conversation_id = ? LIMIT 1')
+      // 一次性标记独立存于 rule_once；rule_hits 的 35 天滚动清理不影响它
+      const row = this.db.prepare('SELECT 1 AS hit FROM rule_once WHERE rule_id = ? AND conversation_id = ? LIMIT 1')
         .get(rule.id, conversationId);
       if (row) return true;
     }
@@ -268,6 +299,10 @@ export class RuleService {
       }
 
       this.db.prepare('INSERT INTO rule_hits (rule_id, conversation_id, hit_at) VALUES (?, ?, ?)').run(rule.id, message.conversationId, now);
+      if (rule.oncePerConversation) {
+        this.db.prepare('INSERT OR IGNORE INTO rule_once (rule_id, conversation_id, created_at) VALUES (?, ?, ?)')
+          .run(rule.id, message.conversationId, now);
+      }
       this.db.prepare('DELETE FROM rule_hits WHERE hit_at < ?').run(now - 35 * DAY_MS);
       return;
     }

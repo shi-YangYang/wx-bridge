@@ -130,6 +130,8 @@ export interface WebhookDelivery {
   lastError: string | null;
   createdAt: number;
   deliveredAt: number | null;
+  /** 下一次重试时间（Unix 毫秒）；已送达/失败时为 null */
+  nextAttemptAt: number | null;
 }
 
 export interface RiskEvent {

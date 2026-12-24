@@ -43,6 +43,12 @@ export function registerAccountRoutes(app: FastifyInstance, bridge: Bridge): voi
     return { account: view(account) };
   });
 
+  app.delete('/api/accounts/:id', async (request) => {
+    const { id } = request.params as { id: string };
+    await bridge.runtime.deleteAccount(id);
+    return { ok: true };
+  });
+
   app.post('/api/accounts/:id/enable', async (request) => {
     const { id } = request.params as { id: string };
     return { account: view(await bridge.runtime.setEnabled(id, true)) };

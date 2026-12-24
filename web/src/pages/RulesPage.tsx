@@ -48,7 +48,8 @@ export function RulesPage() {
   const [editing, setEditing] = useState<Rule | null>(null);
   const [tryText, setTryText] = useState('');
   const [tryScope, setTryScope] = useState<'private' | 'group'>('private');
-  const [tryResult, setTryResult] = useState<{ matched: Rule | null; reply: string | null } | null>(null);
+  const [tryConversationId, setTryConversationId] = useState<string | undefined>(undefined);
+  const [tryResult, setTryResult] = useState<{ matched: Rule | null; reply: string | null; note?: string } | null>(null);
 
   const rulesQuery = useQuery({ queryKey: ['rules'], queryFn: () => api<{ rules: Rule[] }>('/api/rules') });
   const conversationsQuery = useQuery({
@@ -83,8 +84,8 @@ export function RulesPage() {
     onError: (error) => toast.error(errorMessage(error)),
   });
   const testMutation = useMutation({
-    mutationFn: (body: { text: string; conversationType: 'private' | 'group' }) =>
-      api<{ matched: Rule | null; reply: string | null }>('/api/rules/test', { method: 'POST', body }),
+    mutationFn: (body: { text: string; conversationType: 'private' | 'group'; accountId: string; conversationId?: string }) =>
+      api<{ matched: Rule | null; reply: string | null; note?: string }>('/api/rules/test', { method: 'POST', body }),
     onSuccess: (data) => setTryResult(data),
     onError: (error) => {
       setTryResult(null);
@@ -100,9 +101,19 @@ export function RulesPage() {
     setEditing(rule);
     setModalOpen(true);
   };
+  // 账号切换后旧的试跑结果不再对应当前账号的昵称/策略，清空避免误读
+  useEffect(() => {
+    setTryResult(null);
+  }, [selectedId]);
+
   const runTest = () => {
-    if (!tryText.trim()) return;
-    testMutation.mutate({ text: tryText, conversationType: tryScope });
+    if (!tryText.trim() || !selectedId) return;
+    testMutation.mutate({
+      text: tryText,
+      conversationType: tryScope,
+      accountId: selectedId,
+      ...(tryConversationId ? { conversationId: tryConversationId } : {}),
+    });
   };
 
   const columns: ColumnsType<Rule> = [
@@ -226,31 +237,59 @@ export function RulesPage() {
           <div className="wb-card-head" style={{ marginBottom: 10 }}>
             <div>
               <div className="wb-card-title">规则试跑</div>
-              <div className="wb-card-hint">不发送、不计入冷却与上限；只按当前启用的规则匹配并渲染回复。群聊场景请输入去除 @ 后的正文。</div>
+              <div className="wb-card-hint">
+                复用当前账号的昵称、时区与策略模拟线上匹配：群聊默认需输入含 @机器人昵称 的完整消息，{'{{account}}'} 等模板变量按真实账号渲染；不发送、不计入冷却与上限。
+              </div>
             </div>
           </div>
           <div className="wb-tryout-row">
             <Input
               style={{ flex: '1 1 320px' }}
               value={tryText}
-              onChange={(event) => setTryText(event.target.value)}
-              placeholder="输入一条消息，例如：在吗"
+              onChange={(event) => {
+                setTryText(event.target.value);
+                setTryResult(null);
+              }}
+              placeholder="输入一条消息，例如：在吗 或 @小桥 在吗"
               allowClear
               onPressEnter={runTest}
             />
             <Select
               value={tryScope}
-              onChange={setTryScope}
-              style={{ width: 112 }}
+              onChange={(value) => {
+                setTryScope(value);
+                setTryConversationId(undefined);
+                setTryResult(null);
+              }}
+              style={{ width: 108 }}
               options={[
                 { value: 'private', label: '私聊' },
                 { value: 'group', label: '群聊' },
               ]}
             />
-            <Button onClick={runTest} loading={testMutation.isPending} disabled={!tryText.trim()}>
+            <Select
+              value={tryConversationId}
+              onChange={(value) => {
+                setTryConversationId(value);
+                setTryResult(null);
+              }}
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              placeholder="不限会话（可选）"
+              style={{ width: 208 }}
+              options={conversationOptions}
+              disabled={conversationOptions.length === 0}
+            />
+            <Button onClick={runTest} loading={testMutation.isPending} disabled={!tryText.trim() || !selectedId}>
               测试匹配
             </Button>
           </div>
+          {!selectedId ? (
+            <div className="wb-muted" style={{ fontSize: 12, marginTop: 8 }}>
+              请先在「账号」页接入账号，再使用规则试跑（试跑需要账号昵称与策略上下文）。
+            </div>
+          ) : null}
           {tryResult ? (
             <div className={`wb-tryout-result ${tryResult.matched ? 'hit' : ''}`}>
               {tryResult.matched ? (
@@ -259,7 +298,7 @@ export function RulesPage() {
                   <strong>{tryResult.reply ?? '（渲染结果为空，不会发送）'}</strong>
                 </>
               ) : (
-                '没有启用的规则命中这条消息。'
+                tryResult.note ?? '没有启用的规则命中这条消息。'
               )}
             </div>
           ) : null}

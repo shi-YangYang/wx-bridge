@@ -62,6 +62,7 @@ export const ruleTestSchema = z.object({
   conversationType: z.enum(['private', 'group']).optional().default('private'),
   nickname: z.string().max(80).optional(),
   conversationId: z.string().max(128).optional(),
+  accountId: z.string().trim().min(1).max(80).optional(),
 });
 
 export const sendMessageSchema = z.object({

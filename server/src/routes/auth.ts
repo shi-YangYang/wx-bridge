@@ -58,12 +58,16 @@ export function registerAuthRoutes(app: FastifyInstance, auth: AuthHelper): void
     return { authenticated: true };
   });
 
+  // 以下端点均需已认证（Cookie 会话或管理 Bearer）；匿名请求由全局钩子返回 401
   app.post('/api/auth/logout', async (_request, reply) => {
     auth.clearCookie(reply);
     return { ok: true };
   });
 
-  app.get('/api/auth/session', async (request) => ({ authenticated: auth.verifyAdmin(request) }));
+  app.get('/api/auth/session', async () => ({ authenticated: true }));
 
-  app.get('/api/healthz', async () => ({ ok: true, name: 'wx-bridge', version: VERSION }));
+  // 健康检查：Spec 口径为 /healthz（匿名）；/api/healthz 保留为兼容别名（容器健康检查等）
+  const health = async () => ({ ok: true, name: 'wx-bridge', version: VERSION });
+  app.get('/healthz', health);
+  app.get('/api/healthz', health);
 }

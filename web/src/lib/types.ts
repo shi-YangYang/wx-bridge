@@ -165,6 +165,7 @@ export interface WebhookDelivery {
   lastError: string | null;
   createdAt: number;
   deliveredAt: number | null;
+  nextAttemptAt: number | null;
   payload: unknown;
 }
 

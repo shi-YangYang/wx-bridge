@@ -121,6 +121,13 @@ export class AccountRuntime {
     return updated;
   }
 
+  /** 删除账号：先停止适配器与重连，再删除账号（外键级联清理消息/联系人/队列/风控事件）。 */
+  async deleteAccount(id: string): Promise<void> {
+    this.accounts.get(id);
+    await this.adapters.stop(id);
+    this.accounts.delete(id);
+  }
+
   pause(id: string): Account {
     return this.accounts.pause(id);
   }
@@ -163,6 +170,7 @@ export class AccountRuntime {
   }
 
   private handleRisk(accountId: string, signal: RiskSignal): void {
+    if (!this.accounts.find(accountId)) return;
     if (signal.type === 'session_expired') {
       this.accounts.markSessionExpired(accountId, signal.message);
       return;

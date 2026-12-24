@@ -36,6 +36,15 @@ export function AccountsPage() {
     onError: (error) => toast.error(errorMessage(error)),
   });
 
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => api(`/api/accounts/${id}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      toast.success('账号已删除');
+      void invalidate();
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
+
   if (loading) return <LoadingBlock rows={6} />;
 
   const openCreate = () => {
@@ -173,6 +182,23 @@ export function AccountsPage() {
                       启用
                     </Button>
                   )}
+                  <Popconfirm
+                    title="删除这个账号？"
+                    description="将同时删除该账号的消息、联系人、发送队列、风控事件与相关规则命中记录，且无法恢复；全局规则和其它账号不受影响。"
+                    okText="删除账号"
+                    cancelText="取消"
+                    okButtonProps={{ danger: true }}
+                    onConfirm={() => deleteMutation.mutate(account.id)}
+                  >
+                    <Button
+                      size="small"
+                      type="text"
+                      danger
+                      loading={deleteMutation.isPending && deleteMutation.variables === account.id}
+                    >
+                      删除
+                    </Button>
+                  </Popconfirm>
                   {selectedId !== account.id ? (
                     <button type="button" className="wb-link" style={{ marginLeft: 'auto' }} onClick={() => setSelectedId(account.id)}>
                       切换为当前账号

@@ -29,9 +29,15 @@ export interface WebhookUpdateInput {
   enabled?: boolean;
 }
 
-/** Webhook 订阅与异步投递：HMAC 签名、退避重试、投递记录持久化。 */
+/**
+ * Webhook 订阅与异步投递：HMAC 签名、退避重试、投递记录持久化。
+ *
+ * 重试索引与下次尝试时间落在 webhook_deliveries（attempts / next_attempt_at），
+ * 进程重启后由 recoverPending() 恢复 pending 投递。语义为 at-least-once。
+ */
 export class WebhookService {
-  private readonly timers = new Set<NodeJS.Timeout>();
+  private readonly timers = new Map<string, NodeJS.Timeout>();
+  private closed = false;
 
   constructor(
     private readonly db: Db,
@@ -103,35 +109,55 @@ export class WebhookService {
   /** 在消息/风控事件提交后调用：为每个订阅的启用 Webhook 建一条投递并开始异步尝试。 */
   publish(event: string, data: unknown): void {
     const hooks = this.list().filter((hook) => hook.enabled && hook.events.includes(event));
-    if (hooks.length === 0) return;
+    if (hooks.length === 0 || this.closed) return;
     const now = this.clock.now();
     const payload = JSON.stringify({ event, at: now, data });
     for (const hook of hooks) {
       const deliveryId = newId('whd');
       this.db.prepare(`
-        INSERT INTO webhook_deliveries (id, webhook_id, event, status, attempts, payload_json, created_at)
-        VALUES (?, ?, ?, 'pending', 0, ?, ?)
-      `).run(deliveryId, hook.id, event, payload, now);
+        INSERT INTO webhook_deliveries (id, webhook_id, event, status, attempts, payload_json, created_at, next_attempt_at)
+        VALUES (?, ?, ?, 'pending', 0, ?, ?, ?)
+      `).run(deliveryId, hook.id, event, payload, now, now);
       this.emitDelivery();
-      this.attempt(deliveryId, hook.id, 0);
+      this.scheduleAttempt(deliveryId, 0);
     }
+  }
+
+  /**
+   * 启动恢复：进程退出前未终态的 pending 投递按持久化的 next_attempt_at 重新调度。
+   * 已过期的 next_attempt_at 立即尝试；投递语义为 at-least-once（进程在请求已到达但结果未落库时退出会再投一次）。
+   */
+  recoverPending(): void {
+    if (this.closed) return;
+    const rows = this.db.prepare("SELECT id, next_attempt_at FROM webhook_deliveries WHERE status = 'pending' ORDER BY next_attempt_at ASC").all() as Row[];
+    if (rows.length === 0) return;
+    const now = this.clock.now();
+    for (const row of rows) {
+      const nextAt = row.next_attempt_at === null || row.next_attempt_at === undefined ? now : Number(row.next_attempt_at);
+      this.scheduleAttempt(row.id as string, Math.max(0, nextAt - now));
+    }
+    this.logger.info({ count: rows.length }, 'recovered pending webhook deliveries');
   }
 
   private emitDelivery(): void {
     this.events.emit('webhook', { action: 'delivery' });
   }
 
-  private schedule(delayMs: number, fn: () => void): void {
+  private scheduleAttempt(deliveryId: string, delayMs: number): void {
+    if (this.closed || this.timers.has(deliveryId)) return;
     const timer = setTimeout(() => {
-      this.timers.delete(timer);
-      fn();
-    }, delayMs);
-    this.timers.add(timer);
+      this.timers.delete(deliveryId);
+      if (!this.closed) void this.attempt(deliveryId);
+    }, Math.max(0, delayMs));
+    this.timers.set(deliveryId, timer);
   }
 
-  private attempt(deliveryId: string, webhookId: string, retryIndex: number): void {
+  private async attempt(deliveryId: string): Promise<void> {
+    if (this.closed) return;
     const delivery = this.db.prepare('SELECT * FROM webhook_deliveries WHERE id = ?').get(deliveryId) as Row | undefined;
-    if (!delivery) return;
+    if (!delivery || delivery.status !== 'pending') return;
+    const attempts = Number(delivery.attempts) + 1;
+    const webhookId = delivery.webhook_id as string;
     const hookRow = this.db.prepare('SELECT * FROM webhooks WHERE id = ?').get(webhookId) as Row | undefined;
     if (!hookRow) {
       this.finishFailure(deliveryId, Number(delivery.attempts), null, 'webhook_deleted', false);
@@ -146,53 +172,56 @@ export class WebhookService {
     const event = delivery.event as string;
     const timestamp = String(Math.floor(this.clock.now() / 1000));
     const signature = signWebhook(hook.secret, timestamp, payloadJson);
-    const attempts = Number(delivery.attempts) + 1;
 
-    void (async () => {
-      let statusCode: number | null = null;
-      let errorMessage: string | null = null;
-      try {
-        const response = await fetch(hook.url, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            'user-agent': 'wx-bridge/0.1',
-            'x-wxbridge-event': event,
-            'x-wxbridge-delivery': deliveryId,
-            'x-wxbridge-timestamp': timestamp,
-            'x-wxbridge-signature': signature,
-          },
-          body: payloadJson,
-          signal: AbortSignal.timeout(this.config.webhookTimeoutMs),
-          redirect: 'manual',
-        });
-        statusCode = response.status;
-        // 消费响应体，释放连接
-        await response.arrayBuffer().catch(() => undefined);
-        if (response.status >= 200 && response.status < 300) {
-          this.finishSuccess(deliveryId, attempts, response.status);
-          return;
-        }
-        errorMessage = `HTTP ${response.status}`;
-      } catch (error) {
-        errorMessage = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+    let statusCode: number | null = null;
+    let errorMessage: string | null = null;
+    try {
+      const response = await fetch(hook.url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'user-agent': 'wx-bridge/0.1',
+          'x-wxbridge-event': event,
+          'x-wxbridge-delivery': deliveryId,
+          'x-wxbridge-timestamp': timestamp,
+          'x-wxbridge-signature': signature,
+        },
+        body: payloadJson,
+        signal: AbortSignal.timeout(this.config.webhookTimeoutMs),
+        redirect: 'manual',
+      });
+      statusCode = response.status;
+      // 消费响应体，释放连接
+      await response.arrayBuffer().catch(() => undefined);
+      if (response.status >= 200 && response.status < 300) {
+        if (this.closed) return; // 关闭中：保持 pending，重启后按 at-least-once 恢复
+        this.finishSuccess(deliveryId, attempts, response.status);
+        return;
       }
-      const retryDelay = this.config.webhookRetryDelaysMs[retryIndex];
-      if (retryDelay !== undefined) {
-        this.db.prepare(`
-          UPDATE webhook_deliveries SET attempts = ?, last_status_code = ?, last_error = ? WHERE id = ?
-        `).run(attempts, statusCode, errorMessage, deliveryId);
-        this.emitDelivery();
-        this.schedule(retryDelay, () => this.attempt(deliveryId, webhookId, retryIndex + 1));
-      } else {
-        this.finishFailure(deliveryId, attempts, statusCode, errorMessage ?? 'delivery failed', true);
-      }
-    })();
+      errorMessage = `HTTP ${response.status}`;
+    } catch (error) {
+      errorMessage = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+    }
+    if (this.closed) return; // 关闭中：保持 pending，不写库，重启后恢复重试
+    // 第 n 次失败后使用 webhookRetryDelaysMs[n-1]；用尽延迟后不再重试（总尝试 = 1 + 重试次数）
+    const retryDelay = this.config.webhookRetryDelaysMs[attempts - 1];
+    if (retryDelay !== undefined) {
+      const nextAttemptAt = this.clock.now() + retryDelay;
+      this.db.prepare(`
+        UPDATE webhook_deliveries SET attempts = ?, last_status_code = ?, last_error = ?, next_attempt_at = ?
+        WHERE id = ? AND status = 'pending'
+      `).run(attempts, statusCode, errorMessage, nextAttemptAt, deliveryId);
+      this.emitDelivery();
+      this.scheduleAttempt(deliveryId, retryDelay);
+    } else {
+      this.finishFailure(deliveryId, attempts, statusCode, errorMessage ?? 'delivery failed', true);
+    }
   }
 
   private finishSuccess(deliveryId: string, attempts: number, statusCode: number): void {
     this.db.prepare(`
-      UPDATE webhook_deliveries SET status = 'delivered', attempts = ?, last_status_code = ?, last_error = NULL, delivered_at = ?
+      UPDATE webhook_deliveries SET status = 'delivered', attempts = ?, last_status_code = ?, last_error = NULL,
+             delivered_at = ?, next_attempt_at = NULL
       WHERE id = ?
     `).run(attempts, statusCode, this.clock.now(), deliveryId);
     this.emitDelivery();
@@ -200,7 +229,8 @@ export class WebhookService {
 
   private finishFailure(deliveryId: string, attempts: number, statusCode: number | null, error: string, countAttempt: boolean): void {
     this.db.prepare(`
-      UPDATE webhook_deliveries SET status = 'failed', attempts = ?, last_status_code = ?, last_error = ? WHERE id = ?
+      UPDATE webhook_deliveries SET status = 'failed', attempts = ?, last_status_code = ?, last_error = ?, next_attempt_at = NULL
+      WHERE id = ?
     `).run(attempts, statusCode, error, deliveryId);
     if (countAttempt) {
       this.logger.warn({ deliveryId, error }, 'webhook delivery failed');
@@ -208,8 +238,10 @@ export class WebhookService {
     this.emitDelivery();
   }
 
+  /** 关闭服务：只清理内存定时器；pending 投递与 next_attempt_at 保留在库中，等待下次启动恢复。 */
   close(): void {
-    for (const timer of this.timers) clearTimeout(timer);
+    this.closed = true;
+    for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
   }
 }

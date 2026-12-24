@@ -87,7 +87,8 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
   app.addHook('onRequest', async (request, reply) => {
     const path = request.url.split('?')[0];
     if (!path.startsWith('/api/')) return;
-    if (path === '/api/healthz' || path === '/api/auth/login' || path === '/api/auth/logout' || path === '/api/auth/session') return;
+    // 仅健康检查与登录允许匿名；session / logout 同样需要 Bearer 或会话 Cookie
+    if (path === '/api/healthz' || path === '/api/auth/login') return;
     if (auth.verifyAdmin(request)) {
       request.auth = { kind: 'admin' };
       return;

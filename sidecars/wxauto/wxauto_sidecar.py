@@ -125,9 +125,8 @@ class MockDriver:
         })
 
 
-def classify_exception(exc: Exception) -> str:
-    """把 wxauto 抛出的异常映射到协议错误分类（启发式，可在实际环境中调整）。"""
-    text = str(exc)
+def classify_text(text: str) -> str:
+    """把 wxauto 的错误文案映射到协议错误分类（启发式，可在实际环境中调整）。"""
     lower = text.lower()
     if any(key in text for key in ("频繁", "频率", "验证", "限制", "异常", "风控")):
         return "risk"
@@ -136,6 +135,11 @@ def classify_exception(exc: Exception) -> str:
     if any(key in text for key in ("未登录", "登录", "离线", "窗口")):
         return "offline"
     return "transient"
+
+
+def classify_exception(exc: Exception) -> str:
+    """把 wxauto 抛出的异常映射到协议错误分类（启发式，可在实际环境中调整）。"""
+    return classify_text(str(exc))
 
 
 def convert_message(msg, chat=None) -> dict:
@@ -256,6 +260,13 @@ class WxautoDriver:
             result["wxid"] = wxid
         return result
 
+    def report_risk(self, type_: str = "other", message: str = "") -> None:
+        """独立风险监测（如看门狗发现验证弹窗）才通过 SSE risk 上报。
+
+        发送失败统一只通过 /messages 的 error.code 返回，避免同一次失败在核心侧被计为两次风控。
+        """
+        self.hub.publish("risk", {"type": type_, "message": message})
+
     def send(self, conversation_id: str, content: str) -> dict:
         if self.wx is None:
             raise SidecarSendError("offline", "微信客户端尚未初始化")
@@ -263,18 +274,15 @@ class WxautoDriver:
             with self._lock:
                 result = self.wx.SendMsg(content, who=conversation_id)
         except Exception as exc:
-            code = classify_exception(exc)
-            text = str(exc)
-            if code == "risk":
-                self.hub.publish("risk", {"type": "rate_limited", "message": text})
-            raise SidecarSendError(code, text)
-        # WxResponse 的 is_success 为 False 时视为发送失败
+            # 仅通过发送结果上报，不再同时发布 SSE risk（一次失败只对应一个信号）
+            raise SidecarSendError(classify_exception(exc), str(exc))
+        # WxResponse 的 is_success 为 False 时视为发送失败，按原始文案分类（可能为 risk）
         if result is False:
             raise SidecarSendError("transient", "wxauto 返回发送失败")
         is_success = getattr(result, "is_success", None)
         if is_success is False:
             message = str(getattr(result, "message", "wxauto 发送失败"))
-            raise SidecarSendError("transient", message)
+            raise SidecarSendError(classify_text(message), message)
         return {"messageId": "wxauto_{}".format(uuid.uuid4().hex[:12])}
 
 

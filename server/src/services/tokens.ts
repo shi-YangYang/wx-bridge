@@ -26,7 +26,7 @@ export class TokenService {
     const secret = `wxbr_${randomToken(32)}`;
     const id = newId('tok');
     const now = this.clock.now();
-    const prefix = secret.slice(0, 12);
+    const prefix = secret.slice(0, 8);
     this.db.prepare('INSERT INTO api_tokens (id, name, prefix, token_hash, created_at) VALUES (?, ?, ?, ?, ?)')
       .run(id, name.trim(), prefix, sha256Hex(secret), now);
     return {
