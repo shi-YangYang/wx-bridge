@@ -13,7 +13,7 @@
 | 前端 | React 19 + Vite + TypeScript | 管理控制台 SPA |
 | 组件库 | Ant Design 6（数据密集界面）+ beUI（`animated-badge`、`number`，经 shadcn registry 源码引入）+ Motion | 见 `.ai/decisions/0004` |
 | 数据请求 | `@tanstack/react-query` | 缓存与 SSE 失效刷新 |
-| 样式 | CSS 变量主题 + Tailwind CSS v4（仅支撑 beUI 组件类名） | 主题令牌集中在 `web/src/styles/tokens.css` |
+| 样式 | CSS 变量主题 + Tailwind CSS v4（仅支撑 beUI 组件类名） | 主题令牌在 `web/src/theme.ts`（AntD）与 `web/src/styles/index.css`（CSS 变量与全局样式） |
 | 测试 | `node:test` + `tsx --test`（服务端）；`tsc --noEmit`（前端） | 使用 Fastify `inject` 与真实临时 SQLite |
 | sidecar | Python 3.9+ 标准库 + `wxauto`/`wxautox`（可选） | 参考实现位于 `sidecars/wxauto/`，通过 Sidecar Protocol v1 接入 |
 

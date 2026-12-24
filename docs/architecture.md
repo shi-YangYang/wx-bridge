@@ -37,7 +37,7 @@ wx-bridge 是一个单进程、自托管的 Node.js 服务，前端为同源托�
                        └──────────────────────────┘
 ```
 
-`server/src/db/` 使用 Node 24 内置 `node:sqlite`（`DatabaseSync`，WAL，外键开启）；迁移为 `PRAGMA user_version` 驱动的有序 SQL 列表（`migrations.ts`），每个迁移在事务中执行。数据库文件默认 `data/wx-bridge.sqlite`。
+`server/src/db/` 使用 Node 24 内置 `node:sqlite`（`DatabaseSync`，WAL，外键开启）；迁移为 `PRAGMA user_version` 驱动的有序 SQL 列表（`migrations.ts`），每个迁移在事务中执行。数据库文件默认 `data/wx-bridge.sqlite`。当前 schema 版本 2（v2 新增 `rule_once` 表与 `webhook_deliveries.next_attempt_at` 持久化重试计划）。
 
 ## 2. 关键数据流
 
@@ -90,7 +90,11 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 控制台「提前恢复」→ AccountRuntime.resume → completeResume(..., 'manual') → wakeAccount
 ```
 
-### 2.4 管理端实时更新
+### 2.4 Webhook 投递与重启恢复
+
+`WebhookService.publish` 在事件提交后为每个启用的订阅写入 `webhook_deliveries(status=pending, attempts=0, next_attempt_at=now)`，并调度即时尝试。每次失败按 `webhookRetryDelaysMs[attempts-1]`（默认 `[1000, 5000, 30000]`）更新 `attempts / last_status_code / last_error / next_attempt_at` 后再调度；第 4 次尝试仍失败则 `failed` 并清空 `next_attempt_at`，成功则 `delivered`。`next_attempt_at` 保留在 SQLite 中：服务启动时 `Bridge.init` 调用 `WebhookService.recoverPending()` 把 `status=pending` 的投递按（已到期的立即）重新调度。投递语义为 at-least-once——在请求已发出但结果未落库时进程退出，重启后会再次投递同一 `X-WxBridge-Delivery`，接收方应按该 header 幂等处理。`close()` 只清理内存定时器，不丢弃 pending 记录。
+
+### 2.5 管理端实时更新
 
 `EventBus` 事件类型：`message / account / rule / outbox / risk / webhook`。`GET /api/events` 以 SSE 推送给已认证的管理端；前端 `useBridgeEvents` 在收到任意事件后 120ms 防抖失效全部非会话查询（React Query 重新拉取），SSE 作为「失效信号」而非数据源。
 
@@ -107,6 +111,13 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 | 任意 | 停用（`enabled=false`） | offline，适配器断开；再启用后重连 → online |
 | 任意（enabled） | sidecar 上报 `session_expired` | offline，`risk_reason=session_expired`；重新上线后清除原因 |
 
+补充规则：
+
+- `enabled=false`（停用）会断开适配器、清除 `risk_until/risk_reason/pace_until`；调度时账号 `enabled=false` 的策略动作是 `cancel`（`account_disabled`），已入队待发任务变为 `cancelled`（与守卫拦截的 `blocked` 区分）。
+- `session_expired`：对 `online/offline` 置 `offline` 并记录 `risk_reason=session_expired`；对 `paused`/`risk_paused` 只记录事件，保留原状态、`risk_until` 与风控计数（随后适配器上线的 `online` 也不会覆盖暂停）。
+- 适配器离线事件只把 `online` 改为 `offline`，不会降级 `paused`/`risk_paused`。
+- 删除账号：`DELETE /api/accounts/:id` 先停止适配器（停止重连与 SSE），再删除账号行；联系人、消息、outbox、风控事件由外键级联删除，`rule_hits`/`rule_once` 中该账号涉及的会话记录被清理，规则本身（全局）保留。
+
 账号状态只由 `AccountService` 变更；适配器、调度器、路由均通过它写入状态。
 
 ## 4. 数据表
@@ -118,10 +129,11 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 | `messages` | 已发生的入站/出站消息（出站仅成功发送时写入） | 唯一 `(account_id, external_id)` 部分索引；`(account_id, conversation_id, created_at)`；`created_at` |
 | `rules` | 自动回复规则 | 主键 `id` |
 | `rule_hits` | 规则命中历史（冷却/日上限/一次性判定依据） | `(rule_id, conversation_id, hit_at)`、`(rule_id, hit_at)`，规则级联删除 |
-| `outbox` | 发送队列与审计 | 唯一 `(account_id, idempotency_key)` 部分索引；`(status, next_attempt_at)`；`(account_id, status, sent_at)`；`(account_id, conversation_id, created_at)`；`(account_id, created_at)` |
+| `rule_once` | 一次性规则（`oncePerConversation`）的永久命中标记，与滚动清理的 `rule_hits` 分离 | 主键 `(rule_id, conversation_id)`，`rule_id` 级联删除；删除账号时清理该账号会话的记录 |
+| `outbox` | 发送队列与审计 | 唯一 `(account_id, idempotency_key)` 部分索引（blocked 记录同样保留幂等键）；`(status, next_attempt_at)`；`(account_id, status, sent_at)`；`(account_id, conversation_id, created_at)`；`(account_id, created_at)` |
 | `api_tokens` | Bot API 令牌元数据与哈希 | 唯一 `token_hash` |
 | `webhooks` | Webhook 订阅（URL、密钥、事件、启用） | 主键 `id` |
-| `webhook_deliveries` | 投递记录（状态、尝试次数、状态码、错误、payload） | `(webhook_id, created_at)`，Webhook 级联删除 |
+| `webhook_deliveries` | 投递记录（状态、尝试次数、状态码、错误、payload、`next_attempt_at` 重试计划） | `(webhook_id, created_at)`、`(status, next_attempt_at)`，Webhook 级联删除 |
 | `risk_events` | 风控/恢复/暂停/拦截事件时间线 | `(account_id, created_at)`，账号级联删除 |
 | `settings` | 预留键值表（当前未使用） | 主键 `key` |
 
@@ -130,9 +142,9 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 ## 5. 认证与安全边界
 
 - **管理端**：`ADMIN_TOKEN`（环境变量或 `data/admin-token.txt`，权限 0600）。`POST /api/auth/login` 常量时间比较成功后下发 `wxbridge_session` HttpOnly + SameSite=Strict Cookie（7 天）；服务端用 `HMAC-SHA256(adminToken, "wxbridge-session:v1")` 校验，无状态；修改令牌即失效所有会话。同时接受 `Authorization: Bearer <ADMIN_TOKEN>` 便于脚本/测试。
-- **Bot API**：`/api/v1/*` 额外接受 `Authorization: Bearer wxbr_…`。令牌只在创建时返回明文，数据库保存 SHA-256 哈希与前 12 位前缀；删除立即失效；`last_used_at` 记录最近使用时间。管理会话同样可调用 `/api/v1/*`。
+- **Bot API**：`/api/v1/*` 额外接受 `Authorization: Bearer wxbr_…`。令牌只在创建时返回明文，数据库保存 SHA-256 哈希与前 8 位前缀（`wxbr_` + 3 位）；删除立即失效；`last_used_at` 记录最近使用时间。管理会话同样可调用 `/api/v1/*`。
 - **sidecar**：核心向 sidecar 出示账号配置里的 `apiKey`（Bearer）。核心不开放给 sidecar 的入站端口，攻击面只在本机/内网发起的出站连接。
-- **未认证可访问**：仅 `/api/healthz`、`/api/auth/login`、`/api/auth/logout`、`/api/auth/session`（返回是否已登录）以及静态资源。
+- **未认证可访问**：仅 `GET /healthz`（兼容别名 `GET /api/healthz`）、`POST /api/auth/login` 以及静态资源；`/api/auth/session` 与 `/api/auth/logout` 同样要求已认证（匿名返回 401，前端把 `session` 的 401 视为未登录）。
 - **凭证不落日志**：启动日志只打印 `admin-token.txt` 的路径；SSE 事件不含 Bot 令牌明文；Webhook 列表接口仅管理端可读（含签名密钥，用于复制与验签）。
 - **SSRF 说明**：Webhook URL 与 sidecar 地址由已认证的管理员配置，属于可信管理面；仍建议不要把管理令牌暴露到公网。
 
@@ -142,12 +154,12 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `POST /api/auth/login` `{token}` | 登录并设置会话 Cookie |
-| `POST /api/auth/logout` | 清除 Cookie |
-| `GET /api/auth/session` | `{authenticated}` |
-| `GET /api/healthz` | 健康检查（无需认证） |
+| `POST /api/auth/login` `{token}` | 登录并设置会话 Cookie（唯一匿名的 `/api/auth/*` 端点） |
+| `POST /api/auth/logout` | 清除 Cookie（需已认证） |
+| `GET /api/auth/session` | `{authenticated: true}`（需已认证；未认证 401） |
+| `GET /healthz`、`GET /api/healthz` | 健康检查（无需认证，互为别名） |
 | `GET /api/overview` | 全局概览、版本、时区、功能开关 |
-| `GET /api/accounts`、`POST /api/accounts`、`GET/PATCH /api/accounts/:id` | 账号列表/创建/详情/更新（名称、适配器配置、养号起始时间） |
+| `GET/POST /api/accounts`、`GET/PATCH/DELETE /api/accounts/:id` | 账号列表/创建/详情/更新（名称、适配器配置、养号起始时间）/删除（停止适配器并级联清理） |
 | `POST /api/accounts/:id/{enable,disable,pause,resume}` | 启停/暂停/恢复 |
 | `GET /api/accounts/:id/overview` | 账号概览（额度、趋势、最近消息、风控事件） |
 | `GET /api/accounts/:id/governor`、`PUT /api/accounts/:id/governor` | 策略与限额读取/更新（`{profile}` 或 `{profile:'custom', limits}`） |
@@ -158,7 +170,8 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 | `POST /api/messages/send` `{accountId?, conversationId, text, idempotencyKey?}` | 经队列发送（202）；支持 `Idempotency-Key` 头 |
 | `GET /api/outbox?accountId=&status=&limit=` | 发送队列与各状态计数 |
 | `GET /api/outbox/:id`、`POST /api/outbox/:id/{cancel,retry}` | 队列详情/取消 pending/重试 failed |
-| `GET/POST /api/rules`、`PUT/DELETE /api/rules/:id`、`POST /api/rules/test` | 规则 CRUD 与试跑 |
+| `GET/POST /api/rules`、`PUT/DELETE /api/rules/:id` | 规则 CRUD |
+| `POST /api/rules/test` `{text, conversationType, nickname?, conversationId?, accountId?}` | 规则试跑：与线上相同的 @ 提及处理、账号昵称/时区渲染与会话范围匹配；有多个账号时必须传 `accountId`；未 @ 时返回 `note` |
 | `GET/POST /api/tokens`、`DELETE /api/tokens/:id` | Bot 令牌管理（创建返回一次性明文） |
 | `GET/POST /api/webhooks`、`PATCH/DELETE /api/webhooks/:id`、`GET /api/webhooks/:id/deliveries` | Webhook 管理与投递记录 |
 | `GET /api/events` | 管理端 SSE 事件流 |

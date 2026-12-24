@@ -62,6 +62,8 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 
 #### `risk` 事件
 
+> **单一通道原则**：一次发送失败只需在 `POST /messages` 的响应里返回 `error.code=risk`（核心的发送处理会触发熔断）；**不要**同时再发布 SSE `risk` 事件。核心虽然对「已处于 `risk_paused` 且 10 秒内的重复 `risk` 信号」做了去重兜底，但 sidecar 只发一个信号能避免歧义，也避免独立故障被错误合并。SSE `risk` 仅用于无法通过发送结果表达的独立风险信号（例如看门狗检测到验证窗口）。
+
 ```json
 { "type": "rate_limited", "message": "操作频繁，请稍后再试" }
 ```
@@ -72,7 +74,7 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 | `verification_required` | 同上（原因记为“需要验证”） |
 | `environment_abnormal` | 同上 |
 | `other` / 未知值 | 同上（未知值按 `other` 处理） |
-| `session_expired` | 仅将账号置为离线并记录 `risk_reason=session_expired`；不增加风控次数。sidecar 重新登录后发送 `status online:true` 即可恢复 |
+| `session_expired` | 不增加风控次数。对 `online`/`offline` 账号置为离线并记录 `risk_reason=session_expired`，重新登录后发 `status online:true` 自动清除；若账号处于 `paused`/`risk_paused` 则保留原暂停状态与风控计时（只记录事件），之后上线也不会解除暂停，仍需人工恢复或等待风控到期 |
 
 #### `status` 事件
 
@@ -81,7 +83,7 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 ```
 
 - `online:false`：账号置为离线（不覆盖已处于暂停/风控暂停的账号）；待发送任务延迟。
-- `online:true`：若账号未被暂停则置为在线，并唤醒因离线而延迟的队列任务。
+- `online:true`：若账号未被暂停（`paused` / `risk_paused`）则置为在线，并唤醒因离线而延迟的队列任务；不会覆盖暂停状态。
 - 携带的 `wxid` / `nickname` 会更新到账号资料。
 
 ### `POST /messages`
@@ -110,9 +112,9 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 
 | `error.code` | 含义 | 核心处理 |
 | --- | --- | --- |
-| `risk` | 风控/频率/验证相关失败 | 立即触发风控熔断（同 `risk` 事件），任务保留待恢复；达到最大尝试次数后失败 |
-| `transient` | 暂时不可用（超时、繁忙、未知 5xx） | 指数退避重试（默认 5s、10s…，最多 3 次尝试） |
-| `offline` | sidecar 或微信不可用 | 延迟重试（同 transient 的退避），并等待状态恢复 |
+| `risk` | 风控/频率/验证相关失败 | 立即触发风控熔断（效果同 `risk` 事件），任务保留待恢复；**不受 `retry.maxAttempts` 约束**，`attempts` 仍累计，重复风控会继续按档推高暂停时长（上限 24h） |
+| `transient` | 暂时不可用（超时、繁忙、未知 5xx） | 指数退避重试（受 `retry.maxAttempts` 约束，默认 3 次尝试后 `failed`） |
+| `offline` | sidecar 或微信不可用 | 延迟重试（同 transient 的退避与重试上限），并等待状态恢复 |
 | `invalid` | 目标不存在、参数非法 | 直接失败，不重试 |
 | `unsupported` | 消息类型不支持 | 直接失败，不重试 |
 
@@ -144,7 +146,7 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 1. 三个端点 + 一个 SSE 流；JSON UTF-8；时间戳毫秒。
 2. 若使用 API Key，校验 `Authorization: Bearer <key>`；不匹配返回 401。
 3. `/events` 保持长连接，建议每 15 秒发送 `: ping` 注释；每条事件以空行结束，`data` 内不能有未转义的换行。
-4. 发送失败时给出最具体的 `error.code`：风控相关务必返回 `risk`，让核心及时熔断，而不是让 sidecar 自己无限重试。
+4. 发送失败时给出最具体的 `error.code`：风控相关务必返回 `risk`，让核心及时熔断，而不是让 sidecar 自己无限重试；同一失败不要再额外发布 SSE `risk`。
 5. 入站消息给出稳定的 `externalId`（例如消息 hash/ID），避免断线重连后重复触发自动回复。
 6. 用 `node scripts/smoke-sidecar.mjs --url http://HOST:PORT --api-key KEY` 做连通性冒烟；`python3 sidecars/wxauto/wxauto_sidecar.py --driver mock` 可在无微信环境验证协议。
 

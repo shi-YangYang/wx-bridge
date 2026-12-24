@@ -9,7 +9,7 @@
 - 使用 **React 19 + Vite + TypeScript**，数据层用 TanStack Query。
 - **beUI 作为动效组件来源**：通过 beUI registry（`https://beui.dev/r/{slug}`）引入 `animated-badge` 与 `number` 源码及其辅助文件（`lib/ease.ts`、`lib/utils.ts`、`components/motion/animated-number.tsx`），用于账号状态徽章与概览统计数字。为编译其 Tailwind 类名，引入 Tailwind CSS v4 并定义 shadcn 语义令牌映射到项目主题。
 - **Ant Design 6 承担数据密集控件**：表格、表单、Modal、Drawer、Select、InputNumber、日期/时间、Popconfirm、message 反馈。这是「beui 不兼容/不覆盖的部分选用其他兼容组件库」的落地：beUI 没有对应控件，AntD 是 React 生态成熟选择。
-- 主题：深松绿侧栏 + 米白内容底 + WeChat 绿强调色（`#07C160` 系），AntD `ConfigProvider` 令牌集中在 `web/src/theme.ts`，全局 CSS 变量在 `web/src/styles/tokens.css`，入口先加载全局样式再加载组件样式。
+- 主题：深松绿侧栏 + 米白内容底 + WeChat 绿强调色（`#07C160` 系），AntD `ConfigProvider` 令牌集中在 `web/src/theme.ts`，全局 CSS 变量与全部自定义样式在 `web/src/styles/index.css`（由 `main.tsx` 引入；Tailwind 仅生成 theme/utilities 支撑 beUI 类名，不引入 preflight）。
 - 禁止在正式界面放「模拟消息」「演示数据」面板；模拟能力只存在于服务端 dev 路由与脚本。
 
 ## Consequences

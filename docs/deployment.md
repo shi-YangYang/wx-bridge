@@ -36,7 +36,7 @@ export WX_BRIDGE_DATA_DIR=./data
 npm start            # node server/dist/index.js，托管 web/dist 与 /api
 ```
 
-首次启动会生成 `data/admin-token.txt`（权限 0600），日志会打印该文件路径。
+首次启动会生成 `data/admin-token.txt`（权限 0600），日志会打印该文件路径。健康检查为 `GET /healthz`（兼容别名 `GET /api/healthz`），匿名可用；`POST /api/auth/login` 是唯一匿名的 `/api/auth/*` 端点。
 
 ### systemd 单元示例（Linux）
 
@@ -77,7 +77,7 @@ npm run dev           # 服务端 tsx watch :8787 + Vite :5173（代理 /api 到
 - 演示环境：`npm run build && npm run demo`（默认使用 `.demo-data/`，会清空并重建，仅本地演示）。
 - 测试：
   ```bash
-  npm test                            # 服务端 node:test（36 项）
+  npm test                            # 服务端 node:test（44 项）
   npm run typecheck                   # server + web
   cd sidecars/wxauto && python3 -m unittest -v test_sidecar.py   # sidecar 单元测试
   ```
@@ -174,6 +174,7 @@ sidecar 的详细启动参数见 [`sidecars/wxauto/README.md`](../sidecars/wxaut
 | 现象 | 检查 |
 | --- | --- |
 | 登录提示令牌不正确 | 确认使用的是数据目录下 `admin-token.txt` 的内容（或环境变量值）；查看启动日志中的数据目录路径 |
+| 登出后刷新又显示已登录 | 正常流程下 `POST /api/auth/logout` 会清除 HttpOnly Cookie；若反向代理缓存了 `/api/auth/session`，请关闭对 `/api/*` 的缓存 |
 | 页面能开但接口 401 | Cookie 是否被清除/过期；反向代理是否改写了 Cookie；跨域访问时浏览器不会发送 Cookie，请通过同源域名访问 |
 | 添加 Sidecar 账号后一直离线 | 在核心主机执行 `node scripts/smoke-sidecar.mjs --url <baseUrl> --api-key <KEY>`；检查 sidecar 是否监听可达地址、防火墙、API Key 是否一致、sidecar 日志中的失败原因 |
 | 自动回复不入队 | 检查规则是否启用、优先级与范围、群聊是否 @ 机器人（@昵称需与账号昵称一致）、是否处于冷却或日上限、账号是否在线且未暂停；用「规则试跑」验证匹配 |
@@ -186,6 +187,7 @@ sidecar 的详细启动参数见 [`sidecars/wxauto/README.md`](../sidecars/wxaut
 
 ## 9. 上线安全检查清单
 
+- [ ] `curl -s http://127.0.0.1:8787/healthz` 返回 `{"ok":true,...}`；匿名访问 `/api/accounts`、`/api/auth/session` 返回 401。
 - [ ] 管理令牌为高强度随机值（未使用示例/默认值），仅通过安全渠道分发。
 - [ ] 核心服务默认只监听 `127.0.0.1` 或私有网络；公网访问经 HTTPS 反向代理并限制来源 IP。
 - [ ] sidecar 设置 `--api-key`，仅在可信网络可达；不用时关闭 sidecar。

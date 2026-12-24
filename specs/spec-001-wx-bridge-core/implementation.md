@@ -8,7 +8,7 @@
 
 - SDD：`AGENTS.md`、`constitution/`（mission / roadmap / tech-stack）、`specs/`（README、_template、spec-001）、`.ai/decisions/0001`–`0006`、`.ai/rules/`、`.ai/workflows/implementation.md`。
 - 服务端 `server/src/`：`config.ts`、`app.ts`、`index.ts`、`bridge.ts`、`db/`、`domain/`、`governor/{profiles,policy,scheduler}.ts`、`adapters/{types,registry,mock,sidecar}.ts`、`services/{accounts,messages,rules,outbox,tokens,webhooks,events,insights,runtime,mappers}.ts`、`routes/{auth,accounts,messages,rules,outbox,integrations,overview,bot-api,dev,events,helpers,schemas}.ts`。
-- 服务端测试 `server/test/`：`helpers.ts` 与 7 个测试文件（36 项）。
+- 服务端测试 `server/test/`：`helpers.ts` 与 8 个测试文件（返工后 44 项）。
 - 前端 `web/src/`：`App.tsx`、`main.tsx`、`theme.ts`、`styles/index.css`、`state/AppState.tsx`、`lib/{api,format,types,useBridgeEvents,ease,utils}.ts`、`components/{ui.tsx,motion/animated-badge.tsx,motion/animated-number.tsx}`（beUI 组件源码经 registry 引入）、`pages/{Login,Overview,Messages,Rules,Outbox,Risk,Accounts,Integrations}Page.tsx`。
 - sidecar：`sidecars/wxauto/{wxauto_sidecar.py,test_sidecar.py,README.md,requirements.txt}`。
 - 脚本：`scripts/demo.mjs`、`scripts/smoke-sidecar.mjs`。
@@ -46,8 +46,11 @@
 - 管理端单令牌、无 RBAC；适合个人/小团队自托管。
 - 单机 SQLite，单实例；不支持多实例共享数据目录。
 - 防封阈值为经验值，不保证不被限制或封禁。
-- Webhook 投递重试状态只保存在内存定时器中；进程崩溃时未完成的投递不会在重启后自动续投（记录仍保留为 pending），风险类 `risk.triggered` 依赖风控事件可达。
 - 前端打包体积偏大（AntD 全量引入，未做按需拆分），本地管理台可接受。
+
+## Rework 更新（首轮独立验收 FAIL 后）
+
+首轮独立验收见 `acceptance-round1.md`，9 项 Required Rework 已全部修复并补充回归测试，详见 `rework.md`。最终测试基线：服务端 **44 项**（`rework.test.ts` 新增 8 项组合/状态机/持久化测试）、Python **9 项**。原「Known Limitations」中 Webhook 重试不持久的条目已修复移除；其余限制（真实设备未实测、仅文本外发、单实例、阈值不保证等）保持不变。
 
 ## Remaining Questions
 

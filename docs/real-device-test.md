@@ -10,10 +10,12 @@
 | 桌面控制授权（Computer Use） | 未获得 | 对微信的 CUA 访问审批超时：`APP_ACCESS_TIMED_OUT`，按规则未重试 |
 | AppleScript 探测 | 无响应 | `osascript` 询问微信窗口的进程在 60 秒内没有返回，已终止；不再尝试系统级 UI 脚本 |
 | 协议层端到端（Node 核心 ⇄ Python sidecar，mock 驱动） | **已通过** | 见第 2 节 |
-| 协议层端到端（Node 核心 ⇄ 测试用假 sidecar，HTTP+SSE） | **已通过** | `server/test/sidecar.test.ts` 4 项 |
-| 核心业务端到端（mock 适配器 + 假时钟） | **已通过** | 36 项服务端测试 |
+| 协议层端到端（Node 核心 ⇄ 测试用假 sidecar，HTTP+SSE） | **已通过** | `server/test/sidecar.test.ts` 4 项 + `rework.test.ts` 风控双通道组合用例 |
+| 核心业务端到端（mock 适配器 + 假时钟） | **已通过** | 44 项服务端测试（含返工后 8 项新增回归测试） |
 | 管理控制台交互（无头 Chrome + Playwright） | **已通过** | 登录、发消息、建规则/试跑/删除、队列筛选、账号弹窗、暂停/恢复、模拟风控与恢复、限额抽屉、创建令牌、添加 Webhook 并验证投递抽屉；控制台 0 报错 |
-| Windows wxauto sidecar 真机 | **未执行** | 代码与单测已就绪（8 项 Python 单测），需在 Windows 上按第 4 节验证 |
+| Windows wxauto sidecar 真机 | **未执行** | 代码与单测已就绪（9 项 Python 单测），需在 Windows 上按第 4 节验证 |
+
+> 返工说明：首轮独立验收（见 `specs/spec-001-wx-bridge-core/acceptance-round1.md`）发现的协议/状态机缺陷已修复并通过新增回归测试，汇总见 `specs/spec-001-wx-bridge-core/rework.md`；真机未执行的结论不变。
 
 ### 探测到的事实
 

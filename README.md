@@ -94,10 +94,10 @@ Webhook requests carry `X-WxBridge-Signature: sha256=HMAC_SHA256(secret, timesta
 
 ```bash
 npm run dev          # server :8787 + Vite :5173
-npm test             # server test suite (node:test + tsx, 36 tests)
+npm test             # server test suite (node:test + tsx, 44 tests)
 npm run typecheck    # server + web
 npm run build        # build web and server
-cd sidecars/wxauto && python3 -m unittest -v test_sidecar.py   # sidecar tests (8 tests)
+cd sidecars/wxauto && python3 -m unittest -v test_sidecar.py   # sidecar tests (9 tests)
 ```
 
 The spec-driven structure (`constitution/`, `specs/`, `.ai/`) is described in [AGENTS.md](AGENTS.md); the current spec lives at [`specs/spec-001-wx-bridge-core/`](specs/spec-001-wx-bridge-core/spec.md).

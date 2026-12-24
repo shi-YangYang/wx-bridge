@@ -13,8 +13,8 @@
 
 1. 不在本机尝试绕过授权或改用非授权手段控制微信；本机不执行真实微信账号的收发测试。
 2. 用三类证据替代并如实记录：
-   - 服务端自动化测试 36 项（规则、队列、Governor、Bot API、Webhook、Sidecar 适配器、认证）；
-   - Python sidecar 单测 8 项 + **Node 核心 ⇄ Python sidecar（mock 驱动）跨进程联调**；
+   - 服务端自动化测试（首轮 36 项；返工后 44 项，含规则、队列、Governor、Bot API、Webhook 重启恢复、Sidecar 适配器、认证）；
+   - Python sidecar 单测（首轮 8 项；返工后 9 项）+ **Node 核心 ⇄ Python sidecar（mock 驱动）跨进程联调**；
    - 无头浏览器对生产构建的完整交互流程验证（各页面 CRUD、发送、风控暂停/恢复、Webhook 投递）。
 3. 交付 Windows wxauto 参考 sidecar（代码 + 单测 + 联调脚本 `scripts/smoke-sidecar.mjs`）与可执行的真机测试手册 `docs/real-device-test.md`，由用户在真实环境完成最终验证。
 4. 所有面向用户的文档（README、Spec 验收、最终交付）必须明确披露「真实微信链路未在本机验证」，不得暗示已实测。

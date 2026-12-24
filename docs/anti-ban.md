@@ -33,7 +33,9 @@ Bot API 发送 ─┼─▶ OutboxService.enqueue（静态守卫）─▶ outbox
 | 跨会话群发模式 | 相同文本在窗口内已发往的不同会话数达到阈值 | 5 个会话 / 10 分钟 | 立即拦截；`blocked/broadcast_pattern`；API 返回 429 |
 | 幂等键 | 同一账号相同 `idempotencyKey` 重复提交 | — | 返回已有 outbox 记录，不重复入队 |
 
-拦截记录 `status=blocked` 不参与后续的重复/群发计数，也不会被调度发送。
+拦截记录 `status=blocked` 不参与后续的重复/群发计数，也不会被调度发送；记录保留请求的 `idempotencyKey`，相同键重放被拦截的请求仍返回 429 并指向同一条 `blocked` 记录（不堆积重复审计行）。
+
+> 账号被停用（`enabled=false`）时，其已入队未发送的任务在调度时作废为 `cancelled`（原因 `account_disabled`）；这与被守卫拦截的 `blocked` 在队列筛选中分开显示。停用同时清除旧的 `risk_until/risk_reason/pace_until`，但保留连续风控次数供 7 天重置规则判断。
 
 ### 2.2 发送时动态策略（行为层面）
 
@@ -76,10 +78,12 @@ Bot API 发送 ─┼─▶ OutboxService.enqueue（静态守卫）─▶ outbox
 - 账号进入 `risk_paused`，记录 `riskStrikes`、`riskReason`、`riskUntil`；
 - 暂停时长 `min(baseMs × factor^(strikes-1), maxMs)`：默认 **1 小时 → 4 小时 → 16 小时 → 24 小时（上限）**；
 - 已入队任务保留，但全部延迟到暂停结束；自动回复因 TTL 会自然过期；触发熔断的那一条任务在恢复后重试；
+- `risk` 类失败不计入 `retry.maxAttempts`（普通 `transient/offline` 重试上限仍为 3 次），任务持续待恢复；同一任务再次触发风控会让 strikes 继续递增并按档推高暂停（上限 24 小时）；
 - 到期后调度器自动恢复（适配器在线则 `online`，否则 `offline`）并把该账号 pending 任务的 `nextAttemptAt` 提前到恢复时刻；
 - 可在控制台「提前恢复」（`POST /api/accounts/:id/resume`），**不会重置连续风控次数**；
 - 连续 7 天没有新的风控信号，下一次风控从第 1 级（1 小时）重新计算；
-- sidecar 报告 `session_expired` 只置离线并记录原因，不增加风控次数；重新登录并发送 `status online:true` 后自动恢复。
+- **信号去重**：账号已处于 `risk_paused` 且距上次风控计数不超过 10 秒时，重复的 `risk` 信号被合并——不增加 strikes、不延长暂停、不重复产生事件与 Webhook。这避免第三方 sidecar 同时通过 SSE `risk` 与发送错误 `risk` 上报导致「一次故障跳两级」。参考 sidecar 的发送失败只走发送结果单一通道；独立监测（如验证弹窗看门狗）再走 SSE `risk`；
+- sidecar 报告 `session_expired`：对 `online/offline` 账号只置离线并记录原因，不增加风控次数，重新登录并发送 `status online:true` 后自动恢复；若账号已处于 `paused`/`risk_paused`，则保留暂停状态、暂停到期时间与风控计数（只记录事件），随后的上线信号不会解除暂停，仍需恢复命令或等待风控到期。
 
 ## 3. 内置策略档案
 
