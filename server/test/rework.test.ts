@@ -419,9 +419,17 @@ test('返工二：群聊 @ 提及边界——仅完整 @机器人昵称 才算�
   assert.equal(extractTextForMatching('@小桥流水\u2005你好', 'group', true, '小桥'), null);
   assert.equal(extractTextForMatching('@小桥流水 你好', 'group', true, '小桥'), null);
   assert.equal(extractTextForMatching('@小桥2\u2005你好', 'group', true, '小桥'), null);
-  assert.equal(extractTextForMatching('x@小桥 你好', 'group', true, '小桥'), null);
-  assert.equal(extractTextForMatching('你好@小桥 呀', 'group', true, '小桥'), null);
   assert.equal(extractTextForMatching('任意内容', 'group', true, '小桥'), null);
+
+  // 左侧紧邻中文/标点是真实微信里常见的提及位置（如「请@小桥 看下」），应识别并去除提及
+  assert.deepEqual(extractTextForMatching('请@小桥 看下', 'group', true, '小桥'), { text: '请 看下', mentioned: true });
+  assert.deepEqual(extractTextForMatching('你好@小桥 呀', 'group', true, '小桥'), { text: '你好 呀', mentioned: true });
+  assert.deepEqual(extractTextForMatching('请@小桥\u2005看下', 'group', true, '小桥'), { text: '请 看下', mentioned: true });
+  // 左侧紧邻 ASCII 字母/数字/邮箱符号不算提及（避免把邮箱样式误判为 @ 机器人）
+  assert.equal(extractTextForMatching('x@小桥 你好', 'group', true, '小桥'), null);
+  assert.equal(extractTextForMatching('hello@小桥 你好', 'group', true, '小桥'), null);
+  assert.equal(extractTextForMatching('user.name@小桥 你好', 'group', true, '小桥'), null);
+  assert.equal(extractTextForMatching('123@小桥 你好', 'group', true, '小桥'), null);
 
   // 昵称含正则元字符时按字面量匹配
   assert.deepEqual(extractTextForMatching('@A.B(测试) 你好', 'group', true, 'A.B(测试)'), { text: '你好', mentioned: true });
@@ -443,6 +451,7 @@ test('返工二：@ 其他成员不触发自动回复，试跑与线上一致；
     const account = await createMockAccount(ctx, { name: '小桥', profile: 'balanced' });
     const ask = await createRule(ctx, { name: '问好', matchType: 'exact', pattern: '你好', replyText: '收到 {{nickname}}', priority: 10, cooldownSec: 0, maxPerDay: 0 });
     await createRule(ctx, { name: '群欢迎', matchType: 'exact', pattern: '欢迎', replyText: '欢迎 {{nickname}}', priority: 5, scope: 'group', cooldownSec: 0, maxPerDay: 0 });
+    await createRule(ctx, { name: '请示', matchType: 'contains', pattern: '看下', replyText: '收到，我看下', priority: 8, cooldownSec: 0, maxPerDay: 0 });
     await createRule(ctx, { name: '兜底', matchType: 'any', replyText: '兜底 {{nickname}}', priority: 100, cooldownSec: 0, maxPerDay: 0 });
 
     const pending = async () => (await listOutbox(ctx, `accountId=${account.id}&status=pending`)).items.filter((i: any) => i.source === 'rule');
@@ -485,6 +494,19 @@ test('返工二：@ 其他成员不触发自动回复，试跑与线上一致；
     const ok = await tryout('@小桥\u2005你好');
     assert.equal(ok.matched.id, ask.id);
     assert.equal(ok.reply, '收到 群友甲');
+
+    // 左侧紧跟中文正文的提及（请@小桥 看下）同样是真实 @：线上入队、试跑命中
+    await inbound(ctx, account.id, groupMessage('请@小桥 看下'));
+    const inline = await waitFor(async () => (await pending()).find((i: any) => i.content === '收到，我看下'));
+    assert.equal(inline.conversationId, 'room@chatroom');
+    const inlineTry = await tryout('请@小桥 看下', '群友戊');
+    assert.equal(inlineTry.matched.name, '请示');
+    assert.equal(inlineTry.reply, '收到，我看下');
+    // 但邮箱样式 x@小桥 不算提及（试跑给出未 @ 说明）
+    const emailLike = await tryout('hello@小桥 看下');
+    assert.equal(emailLike.matched, null);
+    assert.match(emailLike.note, /@小桥/);
+    assert.equal((await pending()).length, 2);
 
     // 句尾 @小桥 / 普通空格分隔的 @小桥 均能命中
     const tail = await tryout('欢迎 @小桥', '群友乙');
