@@ -89,9 +89,11 @@ const MENTION_BOUNDARY = '[\\s\\u2005\\u00a0]';
  * 群聊 @ 提及处理：需要 @ 时若未提及机器人返回 null；否则返回去除 @ 后的正文。
  * 私聊或无需 @ 时直接返回 trim 后的正文。
  *
- * 提及必须是完整昵称：`@昵称` 左侧为文本开头或空白、右侧为文本结尾或空白（含微信插入的 U+2005 / NBSP）。
- * 因此机器人昵称「小桥」时，`@小桥流水 你好` 是在 @ 其他成员，不会被当作 @ 机器人；
- * 同样不会把 `x@小桥 你好` 这种非开头提及误判为提及。昵称为空时无法匹配提及，直接不命中。
+ * 提及必须是完整昵称：`@昵称` 右侧为文本结尾或空白（含微信插入的 U+2005 / NBSP），
+ * 因此机器人昵称「小桥」时，`@小桥流水` 是在 @ 其他成员，不会被当作 @ 机器人。
+ * 左侧允许紧邻中文或标点（真实微信提及常紧跟正文，如「请@小桥 看下」），
+ * 但拒绝紧邻 ASCII 字母/数字/._%+- 的写法（如 `x@小桥 你好`，避免把邮箱样式误判为提及）。
+ * 昵称为空时无法匹配提及，直接不命中。
  */
 export function extractTextForMatching(
   content: string,
@@ -104,10 +106,11 @@ export function extractTextForMatching(
   const name = botName.trim();
   if (!name) return null;
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const mention = new RegExp(`(^|${MENTION_BOUNDARY})@${escaped}(?=$|${MENTION_BOUNDARY})`, 'gu');
-  const replaced = trimmed.replace(mention, ' ');
+  const mention = new RegExp(`(^|[^A-Za-z0-9._%+\\-])@${escaped}(?=$|${MENTION_BOUNDARY})`, 'gu');
+  const replaced = trimmed.replace(mention, '$1');
   if (replaced === trimmed) return null;
-  const stripped = replaced.replace(/[ \t]{2,}/g, ' ').trim();
+  // 微信的提及分隔符 U+2005/NBSP 归一为普通空格，便于规则文本匹配（如「请@小桥\u2005看下」→「请 看下」）
+  const stripped = replaced.replace(/[\u2005\u00a0]/g, ' ').replace(/[ \t]{2,}/g, ' ').trim();
   return { text: stripped, mentioned: true };
 }
 
