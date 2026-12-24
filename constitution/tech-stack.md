@@ -27,7 +27,7 @@ server/                     核心桥接服务（Fastify）
   src/db/                   SQLite 连接、迁移、表结构
   src/domain/               类型、错误、时间/时区工具
   src/governor/             发送治理：profiles、纯策略 evaluateSend、调度器
-  src/services/             业务服务：账号、消息、规则、outbox、Webhook、令牌、事件总线
+  src/services/             业务服务：账号、消息、规则、outbox、Webhook、令牌、事件总线、洞察聚合、账号运行时
   src/adapters/             Adapter 接口、Mock 适配器、Sidecar HTTP/SSE 适配器
   src/routes/               管理 API、Bot API v1、开发路由、SSE
   test/                     服务端测试

@@ -41,8 +41,8 @@
 
 ### 3. 自动回复规则
 - 规则字段：`name`、`enabled`、`priority`（小者优先）、`matchType`（`exact` | `contains` | `prefix` | `regex` | `any`）、`pattern`、`scope`（`all` | `private` | `group`）、`scopeIds`（限定会话，空=不限）、`replyText`、`cooldownSec`、`maxPerDay`、`oncePerConversation`。
-- 每条消息只取优先级最高（priority 升序，其次创建时间升序）的第一条命中规则；群聊默认必须 @ 机器人（`limits.group.requireMention=true`），匹配前去除 `@昵称` 提及。
-- 冷却（同规则同会话）、每日上限（同规则跨会话）、每会话仅一次（跨天生效）均在命中前检查。
+- 每条消息只取优先级最高（priority 升序，其次创建时间升序）的第一条**可回复**规则：文本匹配且在范围内，并且未触发冷却/每日上限/一次性限制；被节流的高优先级规则视为不命中，继续向后匹配（便于配置兜底规则）。群聊默认必须 @ 机器人（`limits.group.requireMention=true`），匹配前去除 `@昵称` 提及。
+- 冷却（同规则同会话，`cooldownSec=0` 关闭）、每日上限（同规则跨会话滚动 24 小时，`maxPerDay=0` 关闭）、每会话仅一次（跨天生效，`oncePerConversation`）均在命中前检查；被守卫拦截的回复不计入命中。
 - 回复模板变量：`{{nickname}}`（发送者昵称）、`{{account}}`（机器人昵称）、`{{time}}`（HH:mm）。
 - 试跑接口返回命中的规则与渲染后文本，不产生副作用。
 - 正则非法在创建/修改时返回 422。
@@ -78,14 +78,14 @@
 - 令牌：`POST /api/tokens` 创建（返回明文一次，形如 `wxbr_<随机>`，库内存 SHA-256 与前 8 位前缀）；`GET /api/tokens` 只返回前缀与元信息；`DELETE /api/tokens/:id`。令牌可调用 `/api/v1/*`；管理会话也可调用 `/api/v1/messages`。
 - `GET /api/v1/accounts`、`GET /api/v1/messages`（按 accountId / conversationId / since / limit 过滤）、`POST /api/v1/messages`（`accountId?`、`conversationId`、`text`、`idempotencyKey?`）、`GET /api/v1/outbox/:id`。
 - `POST /api/v1/messages` 返回 202 + outbox 记录；账号禁用 409、暂停 409、内容非法 422、守卫拦截 429。
-- Webhook：`POST /api/webhooks`（URL、事件数组默认 `["message.inbound"]`、可选 secret 否则生成）、`GET`、`PATCH`、`DELETE`、`GET /:id/deliveries`。投递在消息提交后异步发生：POST JSON，带 `X-WxBridge-Event`、`X-WxBridge-Timestamp`、`X-WxBridge-Signature: sha256=<hex(hmac_sha256(secret, timestamp + "." + rawBody))>`；2xx 视为成功；失败按 1s、5s、30s 重试，最多 3 次尝试；投递记录持久化。
+- Webhook：`POST /api/webhooks`（URL、事件数组默认 `["message.inbound"]`、可选 secret 否则生成）、`GET`、`PATCH`、`DELETE`、`GET /:id/deliveries`。投递在消息提交后异步发生：POST JSON，带 `X-WxBridge-Event`、`X-WxBridge-Timestamp`、`X-WxBridge-Signature: sha256=<hex(hmac_sha256(secret, timestamp + "." + rawBody))>`；2xx 视为成功；失败按 1s、5s、30s 退避重试（最多 3 次重试，加上首次共 4 次尝试），仍失败标记 `failed`；每次尝试的 `attempts`、状态码、错误与投递记录均持久化，供 `GET /api/webhooks/:id/deliveries` 查询。
 
 ### 7. Sidecar Protocol v1（核心为客户端）
 - `GET {baseUrl}/health` → `{ ok, account?: { wxid, nickname }, version? }`（带 `Authorization: Bearer apiKey`）。
 - `GET {baseUrl}/events` → SSE；事件 `message`、`risk`、`status`；注释心跳忽略。
 - `POST {baseUrl}/messages` `{ conversationId, kind: "text", content, requestId }` → 200 `{ ok: true, messageId? }`；失败 `{ ok:false, error:{ code: "risk"|"transient"|"invalid"|"offline"|"unsupported", message } }`（HTTP 4xx/5xx 同样解析该结构，无法解析时按 5xx 归类 transient、4xx 归类 invalid）。
 - 连接断开按 1s→30s 退避重连；断开时账号离线。
-- `risk` 事件：`{ type: "rate_limited"|"verification_required"|"environment_abnormal"|"session_expired"|"other", message? }`。`session_expired` 置离线并暂停；其余触发风控暂停。
+- `risk` 事件：`{ type: "rate_limited"|"verification_required"|"environment_abnormal"|"session_expired"|"other", message? }`。`session_expired` 仅置离线并记录 `risk_reason=session_expired`（不增加风控次数、不设暂停到期时间），等待 sidecar 重新上线后自动清除；其余类型（含 `other`）触发风控暂停。状态事件 `online:false/true` 来自 sidecar 时，同样通过账号状态机与发送唤醒流程生效。
 - `status` 事件：`{ online, wxid?, nickname? }`。
 
 ### 8. 管理端认证与实时
