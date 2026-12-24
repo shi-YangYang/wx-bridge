@@ -1,0 +1,154 @@
+# Sidecar Protocol v1
+
+wx-bridge 核心不直接实现微信协议。**sidecar** 是运行在微信所在环境中的小服务，负责登录、收消息、发消息；核心服务作为 HTTP 客户端主动连接 sidecar。本协议版本为 `v1`，参考实现见 [`sidecars/wxauto/`](../sidecars/wxauto/)。
+
+- 传输：HTTP/1.1 + Server-Sent Events（SSE）。
+- 认证：可选 Bearer。账号配置里的 `adapterConfig.apiKey` 会作为 `Authorization: Bearer <apiKey>` 发送到 sidecar 的三个端点。
+- 编码：JSON UTF-8；时间戳为 Unix 毫秒。
+- 核心侧实现：`server/src/adapters/sidecar.ts`；协议级测试：`server/test/sidecar.test.ts`、`sidecars/wxauto/test_sidecar.py`。
+
+## 1. 端点
+
+### `GET /health`
+
+核心在建立 SSE 连接前先调用；失败（非 2xx、5 秒超时、`ok !== true`）会退避重试，重试间隔 1s → 2s → 4s → … 上限 30s。
+
+响应示例：
+
+```json
+{
+  "ok": true,
+  "version": "1.0",
+  "driver": "wxauto",
+  "account": { "wxid": "wxid_xxx", "nickname": "小桥" }
+}
+```
+
+- `ok`（必填）：布尔，`true` 表示 sidecar 与微信均已就绪。
+- `account`（可选）：`{ "wxid"?: string, "nickname"?: string }`，核心用它更新账号的微信身份并展示在控制台。
+- 其余字段忽略。
+
+### `GET /events`
+
+SSE 长连接。每帧格式：
+
+```text
+event: message
+data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":"朋友","conversationType":"private","senderId":"wxid_friend","senderName":"朋友","kind":"text","content":"在吗","isSelf":false,"timestamp":1798080000000}
+
+```
+
+- 注释行（以 `:` 开头，例如 `: ping`）会被忽略，可用于心跳。
+- `data` 为单行 JSON；核心也支持多行 `data:` 拼接。
+- 事件类型：`message`、`risk`、`status`。未知事件类型、非法 JSON、缺少 `conversationId` 的消息会被忽略，不会中断连接。
+- 核心在连接建立后立即把账号置为在线；SSE 断开（包括服务端主动关闭连接）时账号离线，并进入重连循环（1s 起指数退避至 30s；成功连接后退避重置）。
+
+#### `message` 事件
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `conversationId` | string | 是 | 私聊为对方标识（wxid 或 sidecar 能用于发送的会话名），群聊为群标识 |
+| `conversationType` | `"private" \| "group"` | 否（默认 private） | 会话类型 |
+| `conversationName` | string | 否 | 会话显示名 |
+| `senderId` | string | 否（默认 = conversationId） | 发送者标识；群聊为群成员标识 |
+| `senderName` | string | 否 | 发送者显示名（用于规则模板 `{{nickname}}`） |
+| `kind` | `text \| image \| file \| voice \| video \| other` | 否（默认 other） | 仅 `text` 参与自动回复规则 |
+| `content` | string | 是（可为空串） | 文本内容；非文本可为空或描述 |
+| `isSelf` | boolean | 否（默认 false） | 自己账号发出的回声。`true` 时只入库，不触发规则与 Webhook |
+| `externalId` | string | 否 | 消息唯一标识，用于去重：`(accountId, externalId)` 重复时只处理一次 |
+| `timestamp` | number | 否 | Unix 毫秒；大于当前时间的值会被截断为当前时间 |
+
+> 群聊中的 @ 提及请保留在 `content` 里（例如 `@小桥 你好`）。核心按账号昵称去除 `@昵称` 后再做规则匹配。
+
+#### `risk` 事件
+
+```json
+{ "type": "rate_limited", "message": "操作频繁，请稍后再试" }
+```
+
+| `type` | 核心行为 |
+| --- | --- |
+| `rate_limited` | 触发风控熔断：账号 `risk_paused`，暂停 1h → 4h → 16h → 24h 逐级升级；到期自动恢复 |
+| `verification_required` | 同上（原因记为“需要验证”） |
+| `environment_abnormal` | 同上 |
+| `other` / 未知值 | 同上（未知值按 `other` 处理） |
+| `session_expired` | 仅将账号置为离线并记录 `risk_reason=session_expired`；不增加风控次数。sidecar 重新登录后发送 `status online:true` 即可恢复 |
+
+#### `status` 事件
+
+```json
+{ "online": true, "wxid": "wxid_xxx", "nickname": "小桥" }
+```
+
+- `online:false`：账号置为离线（不覆盖已处于暂停/风控暂停的账号）；待发送任务延迟。
+- `online:true`：若账号未被暂停则置为在线，并唤醒因离线而延迟的队列任务。
+- 携带的 `wxid` / `nickname` 会更新到账号资料。
+
+### `POST /messages`
+
+发送一条文本消息。核心不会并发调用同一账号（调度器串行发送）。
+
+请求：
+
+```json
+{ "conversationId": "wxid_friend", "kind": "text", "content": "你好", "requestId": "req_xxx" }
+```
+
+成功响应（HTTP 200）：
+
+```json
+{ "ok": true, "messageId": "wx_123" }
+```
+
+失败响应（HTTP 200 或非 2xx 均可，核心会解析同样的 JSON 结构）：
+
+```json
+{ "ok": false, "error": { "code": "risk", "message": "操作频繁，请稍后再试" } }
+```
+
+错误码与核心处理：
+
+| `error.code` | 含义 | 核心处理 |
+| --- | --- | --- |
+| `risk` | 风控/频率/验证相关失败 | 立即触发风控熔断（同 `risk` 事件），任务保留待恢复；达到最大尝试次数后失败 |
+| `transient` | 暂时不可用（超时、繁忙、未知 5xx） | 指数退避重试（默认 5s、10s…，最多 3 次尝试） |
+| `offline` | sidecar 或微信不可用 | 延迟重试（同 transient 的退避），并等待状态恢复 |
+| `invalid` | 目标不存在、参数非法 | 直接失败，不重试 |
+| `unsupported` | 消息类型不支持 | 直接失败，不重试 |
+
+兜底规则：响应无法解析出 `error.code` 时，HTTP 5xx 视为 `transient`，HTTP 4xx 视为 `invalid`；网络错误或 15 秒超时视为 `transient`。
+
+## 2. 连接生命周期
+
+```text
+核心启动/账号启用
+   │
+   ├─ GET /health（5s 超时）── 失败/非 ok ──▶ 等待 1s → 2s → 4s …（上限 30s）重试
+   │        │ ok
+   ├─ GET /events（SSE）── 失败 ──▶ 同上退避
+   │        │ 200 且流打开
+   ├─ 账号置为 online（除非处于 paused / risk_paused）并唤醒离线延迟的队列
+   │
+   └─ 读取事件；直到流结束 / 网络错误 / 主动停止
+            │
+            ▼
+       账号 offline；等待 1s 后重新 health + events
+```
+
+- 主动停止（停用账号、修改 sidecar 配置、进程退出）：核心中止 SSE 并在账号停用时置离线。
+- 更新 sidecar 地址或 API Key 会断开旧连接后按新配置重连。
+- sidecar 不需要回调核心；所有入站事件走核心到 sidecar 的 SSE 连接。
+
+## 3. 实现清单（自建 sidecar）
+
+1. 三个端点 + 一个 SSE 流；JSON UTF-8；时间戳毫秒。
+2. 若使用 API Key，校验 `Authorization: Bearer <key>`；不匹配返回 401。
+3. `/events` 保持长连接，建议每 15 秒发送 `: ping` 注释；每条事件以空行结束，`data` 内不能有未转义的换行。
+4. 发送失败时给出最具体的 `error.code`：风控相关务必返回 `risk`，让核心及时熔断，而不是让 sidecar 自己无限重试。
+5. 入站消息给出稳定的 `externalId`（例如消息 hash/ID），避免断线重连后重复触发自动回复。
+6. 用 `node scripts/smoke-sidecar.mjs --url http://HOST:PORT --api-key KEY` 做连通性冒烟；`python3 sidecars/wxauto/wxauto_sidecar.py --driver mock` 可在无微信环境验证协议。
+
+## 4. 版本与兼容
+
+- 当前仅有 `v1`；字段新增保持向后兼容（核心忽略未知字段）。破坏性变更将使用 `/v2` 前缀或新的协议版本号并在 `CHANGELOG` 记录。
+- 参考实现 `sidecars/wxauto` 已在协议层通过单元测试与 Node 核心的跨进程联调（mock 驱动）；真实 Windows + 微信链路的验证步骤见 [real-device-test.md](real-device-test.md)。

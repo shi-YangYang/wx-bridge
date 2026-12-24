@@ -477,7 +477,7 @@ function WebhooksPanel({ copy }: { copy: (text: string) => Promise<void> }) {
 
 function SidecarPanel({ copy }: { copy: (text: string) => Promise<void> }) {
   const install = 'cd sidecars/wxauto\npip install -r requirements.txt';
-  const run = 'python wxauto_sidecar.py --wxauto-module wxauto --port 8790 --api-key <你的密钥>';
+  const run = 'python wxauto_sidecar.py --wxauto-module wxautox --chats "文件传输助手" --port 8790 --api-key <你的密钥>';
   return (
     <div>
       <div className="wb-card-title" style={{ marginBottom: 6 }}>
@@ -491,7 +491,7 @@ function SidecarPanel({ copy }: { copy: (text: string) => Promise<void> }) {
         <div className="wb-step">
           <div className="wb-step-num">1</div>
           <div className="wb-step-title">安装并启动 sidecar</div>
-          <div className="wb-step-desc">在 Windows 机器上登录微信桌面客户端，然后运行右侧命令。需要有效的 wxauto 授权（或已安装 wxautox）。</div>
+          <div className="wb-step-desc">在 Windows 机器上登录微信桌面客户端。安装并激活 wxauto（或 wxautox）后，在 <span className="wb-mono">sidecars/wxauto</span> 目录运行下方命令。</div>
         </div>
         <div className="wb-step">
           <div className="wb-step-num">2</div>

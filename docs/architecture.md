@@ -1,0 +1,192 @@
+# 架构说明
+
+wx-bridge 是一个单进程、自托管的 Node.js 服务，前端为同源托管的 React 单页应用，数据落在本地 SQLite 文件。微信传输通过 sidecar 解耦（见 [sidecar-protocol.md](sidecar-protocol.md)）。
+
+## 1. 组件总览
+
+```text
+┌──────────────────────────── 浏览器（管理控制台）────────────────────────────┐
+│ React 19 + Vite + Ant Design 6 + beUI 动效组件 + TanStack Query             │
+│ 登录 Cookie 会话 · SSE /api/events 失效刷新 · 管理 API                        │
+└───────────────────────────────────┬──────────────────────────────────────────┘
+                                    │ HTTP（同源）
+┌───────────────────────────────────▼──────────────────────────────────────────┐
+│ Fastify 5（server/src/app.ts）                                                │
+│  认证钩子：管理 Cookie/Bearer、Bot Token（/api/v1/*）                          │
+│  路由：auth · accounts · messages · rules · outbox · integrations · overview  │
+│        bot-api · events(SSE) · dev(仅开发路由开关)                             │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ Bridge 组合根（server/src/bridge.ts）                                          │
+│  AccountService   账号状态机 / 风控熔断 / 风险事件                              │
+│  MessageService   入站去重入库 / 出站记录 / 联系人缓存 / 会话与搜索              │
+│  RuleService      自动回复匹配 / 试跑 / 冷却与上限                              │
+│  OutboxService    入队静态守卫 / outbox 状态机 / 幂等                           │
+│  SendScheduler    调度循环 / 调用策略 / 失败分类 / 设置节奏                      │
+│  TokenService     Bot 令牌（SHA-256 哈希存储）                                  │
+│  WebhookService   订阅 / HMAC 签名投递 / 指数退避重试 / 投递记录                 │
+│  InsightsService  额度快照 / 24h 趋势 / 概览聚合                                │
+│  AccountRuntime   适配器启停 / 入站分发 / 恢复唤醒                              │
+│  EventBus         进程内事件 → SSE 与风控 Webhook                               │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ AdapterRegistry                                                                │
+│   MockAdapter（开发测试）    SidecarAdapter（HTTP + SSE 客户端，自动重连）        │
+└───────────────────────────────────┬──────────────────────────────────────────┘
+                                    │ HTTP + SSE（Bearer apiKey）
+                       ┌────────────▼─────────────┐
+                       │ sidecar（Windows/wxauto） │── UI Automation ──▶ 微信桌面客户端
+                       └──────────────────────────┘
+```
+
+`server/src/db/` 使用 Node 24 内置 `node:sqlite`（`DatabaseSync`，WAL，外键开启）；迁移为 `PRAGMA user_version` 驱动的有序 SQL 列表（`migrations.ts`），每个迁移在事务中执行。数据库文件默认 `data/wx-bridge.sqlite`。
+
+## 2. 关键数据流
+
+### 2.1 入站消息
+
+```text
+adapter 回调 / SSE message
+  → AccountRuntime.handleInbound(accountId, inbound)
+      → MessageService.ingest：externalId 去重 → 写 messages → upsert contacts → emit "message"
+      → isSelf ? 结束 : RuleService.onInbound(account, message)
+            → 群聊 @ 检查 → 规则按优先级遍历 → 冷却/日上限/一次性检查 → 渲染模板
+            → OutboxService.enqueue(source=rule, priority=10, humanDelay=true)
+      → WebhookService.publish("message.inbound", {accountId, message})
+```
+
+重复的 `externalId` 直接返回已有消息，不触发规则或 Webhook。
+
+### 2.2 外发消息
+
+```text
+规则 / Bot API / 控制台
+  → OutboxService.enqueue：账号存在且启用、非暂停；内容规范与长度；幂等键；重复内容；群发模式
+      → outbox(pending, notBefore, nextAttemptAt)
+SendScheduler.tick（setInterval tickMs，单飞互斥）
+  → AccountRuntime.autoResumeDue()：到期 risk_paused → online/offline 并唤醒队列
+  → OutboxService.duePending(now)：pending 且 nextAttemptAt<=now，按 priority DESC, created_at ASC
+  → policy.evaluateSend（纯函数）：
+        defer   → outbox 保持 pending，写 decision/reason，nextAttemptAt=until
+        expire  → status=expired
+        block   → status=blocked
+        send    → markSending（attempts+1，status=sending，条件更新防并发）
+  → Adapter.send（Mock 或 Sidecar POST /messages）
+        成功 → MessageService.recordOutbound + outbox=sent/sent_at/sent_as_reply/policy reason
+               + accounts.paceUntil = sentAt + minGapMs + jitter
+        risk → AccountService.reportRisk（暂停 + 事件）→ 任务待恢复重试或失败
+        transient/offline → 指数退避重试或 failed
+        invalid/unsupported → failed
+```
+
+一次 tick 成功发送一条后即结束本轮，等待全局节奏到期后的下一轮；失败/延迟的任务继续处理后续到期任务。
+
+### 2.3 风控与恢复
+
+```text
+sidecar risk 事件 / 发送返回 risk
+  → AccountService.reportRisk：strikes 计算（7 天无风控重置）、pauseUntil = now + min(base×factor^(strikes-1), max)
+  → status=risk_paused、risk 事件写入 risk_events、EventBus 广播
+  → EventBus "risk"(action=triggered) → WebhookService.publish("risk.triggered")
+SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wakeAccount（pending.nextAttemptAt=now）
+控制台「提前恢复」→ AccountRuntime.resume → completeResume(..., 'manual') → wakeAccount
+```
+
+### 2.4 管理端实时更新
+
+`EventBus` 事件类型：`message / account / rule / outbox / risk / webhook`。`GET /api/events` 以 SSE 推送给已认证的管理端；前端 `useBridgeEvents` 在收到任意事件后 120ms 防抖失效全部非会话查询（React Query 重新拉取），SSE 作为「失效信号」而非数据源。
+
+## 3. 账号状态机
+
+| 当前状态 | 事件 | 新状态 |
+| --- | --- | --- |
+| offline（新建/初始） | 适配器上线 | online（enabled 且非暂停） |
+| online | 适配器离线 | offline |
+| online / offline | 手动暂停 | paused |
+| paused | 手动恢复 | 适配器已连接 → online，否则 offline |
+| online / offline / paused | 风控信号或发送返回 risk | risk_paused |
+| risk_paused | 到达 pauseUntil（自动）或人工恢复 | 适配器已连接且 enabled → online，否则 offline（风控次数保留） |
+| 任意 | 停用（`enabled=false`） | offline，适配器断开；再启用后重连 → online |
+| 任意（enabled） | sidecar 上报 `session_expired` | offline，`risk_reason=session_expired`；重新上线后清除原因 |
+
+账号状态只由 `AccountService` 变更；适配器、调度器、路由均通过它写入状态。
+
+## 4. 数据表
+
+| 表 | 用途 | 关键约束 / 索引 |
+| --- | --- | --- |
+| `accounts` | 账号、适配器配置、状态、策略档案、自定义限额、风控字段、发送节奏 | 主键 `id` |
+| `contacts` | 每个账号的联系人/群缓存（名称、备注、类型、成员数） | 主键 `(account_id, id)`，账号级联删除 |
+| `messages` | 已发生的入站/出站消息（出站仅成功发送时写入） | 唯一 `(account_id, external_id)` 部分索引；`(account_id, conversation_id, created_at)`；`created_at` |
+| `rules` | 自动回复规则 | 主键 `id` |
+| `rule_hits` | 规则命中历史（冷却/日上限/一次性判定依据） | `(rule_id, conversation_id, hit_at)`、`(rule_id, hit_at)`，规则级联删除 |
+| `outbox` | 发送队列与审计 | 唯一 `(account_id, idempotency_key)` 部分索引；`(status, next_attempt_at)`；`(account_id, status, sent_at)`；`(account_id, conversation_id, created_at)`；`(account_id, created_at)` |
+| `api_tokens` | Bot API 令牌元数据与哈希 | 唯一 `token_hash` |
+| `webhooks` | Webhook 订阅（URL、密钥、事件、启用） | 主键 `id` |
+| `webhook_deliveries` | 投递记录（状态、尝试次数、状态码、错误、payload） | `(webhook_id, created_at)`，Webhook 级联删除 |
+| `risk_events` | 风控/恢复/暂停/拦截事件时间线 | `(account_id, created_at)`，账号级联删除 |
+| `settings` | 预留键值表（当前未使用） | 主键 `key` |
+
+所有 SQL 均参数化；`outbox.meta_json` 保存规则 id、回复目标消息 id 等上下文；`webhook_deliveries.payload_json` 保存完整投递体。
+
+## 5. 认证与安全边界
+
+- **管理端**：`ADMIN_TOKEN`（环境变量或 `data/admin-token.txt`，权限 0600）。`POST /api/auth/login` 常量时间比较成功后下发 `wxbridge_session` HttpOnly + SameSite=Strict Cookie（7 天）；服务端用 `HMAC-SHA256(adminToken, "wxbridge-session:v1")` 校验，无状态；修改令牌即失效所有会话。同时接受 `Authorization: Bearer <ADMIN_TOKEN>` 便于脚本/测试。
+- **Bot API**：`/api/v1/*` 额外接受 `Authorization: Bearer wxbr_…`。令牌只在创建时返回明文，数据库保存 SHA-256 哈希与前 12 位前缀；删除立即失效；`last_used_at` 记录最近使用时间。管理会话同样可调用 `/api/v1/*`。
+- **sidecar**：核心向 sidecar 出示账号配置里的 `apiKey`（Bearer）。核心不开放给 sidecar 的入站端口，攻击面只在本机/内网发起的出站连接。
+- **未认证可访问**：仅 `/api/healthz`、`/api/auth/login`、`/api/auth/logout`、`/api/auth/session`（返回是否已登录）以及静态资源。
+- **凭证不落日志**：启动日志只打印 `admin-token.txt` 的路径；SSE 事件不含 Bot 令牌明文；Webhook 列表接口仅管理端可读（含签名密钥，用于复制与验签）。
+- **SSRF 说明**：Webhook URL 与 sidecar 地址由已认证的管理员配置，属于可信管理面；仍建议不要把管理令牌暴露到公网。
+
+## 6. HTTP 接口一览
+
+管理端（Cookie 或 Bearer 管理令牌）：
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `POST /api/auth/login` `{token}` | 登录并设置会话 Cookie |
+| `POST /api/auth/logout` | 清除 Cookie |
+| `GET /api/auth/session` | `{authenticated}` |
+| `GET /api/healthz` | 健康检查（无需认证） |
+| `GET /api/overview` | 全局概览、版本、时区、功能开关 |
+| `GET /api/accounts`、`POST /api/accounts`、`GET/PATCH /api/accounts/:id` | 账号列表/创建/详情/更新（名称、适配器配置、养号起始时间） |
+| `POST /api/accounts/:id/{enable,disable,pause,resume}` | 启停/暂停/恢复 |
+| `GET /api/accounts/:id/overview` | 账号概览（额度、趋势、最近消息、风控事件） |
+| `GET /api/accounts/:id/governor`、`PUT /api/accounts/:id/governor` | 策略与限额读取/更新（`{profile}` 或 `{profile:'custom', limits}`） |
+| `GET /api/governor/defaults` | 内置档案默认限额 |
+| `GET /api/accounts/:id/risk-events?limit=` | 风控事件 |
+| `GET /api/conversations?accountId=&limit=` | 会话列表（最后一条消息） |
+| `GET /api/messages?accountId=&conversationId=&direction=&search=&since=&before=&limit=` | 消息记录（时间升序） |
+| `POST /api/messages/send` `{accountId?, conversationId, text, idempotencyKey?}` | 经队列发送（202）；支持 `Idempotency-Key` 头 |
+| `GET /api/outbox?accountId=&status=&limit=` | 发送队列与各状态计数 |
+| `GET /api/outbox/:id`、`POST /api/outbox/:id/{cancel,retry}` | 队列详情/取消 pending/重试 failed |
+| `GET/POST /api/rules`、`PUT/DELETE /api/rules/:id`、`POST /api/rules/test` | 规则 CRUD 与试跑 |
+| `GET/POST /api/tokens`、`DELETE /api/tokens/:id` | Bot 令牌管理（创建返回一次性明文） |
+| `GET/POST /api/webhooks`、`PATCH/DELETE /api/webhooks/:id`、`GET /api/webhooks/:id/deliveries` | Webhook 管理与投递记录 |
+| `GET /api/events` | 管理端 SSE 事件流 |
+
+Bot API v1（Bot 令牌或管理会话）：
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /api/v1/accounts` | 账号摘要 |
+| `POST /api/v1/messages` `{accountId?, conversationId, text, idempotencyKey?}` | 入队发送；单账号时 `accountId` 可省略；返回 202 `{outbox}` |
+| `GET /api/v1/messages?accountId=&conversationId=&direction=&since=&limit=` | 查询消息 |
+| `GET /api/v1/outbox/:id` | 查询发送状态 |
+
+错误统一格式：`{ "error": { "code": "机器可读码", "message": "中文说明", "details"?: … } }`。常见状态码：400 缺少参数、401 未认证、404 不存在、409 账号暂停/停用或队列状态不允许、422 校验失败（zod）、429 守卫拦截（`details.outboxId` 指向被拦截的 outbox 记录）。
+
+开发路由（仅 `WX_BRIDGE_ENABLE_DEV_ROUTES=1`，仅对 mock 账号生效）：`POST /api/dev/accounts/:id/{inbound,fault,risk,disconnect,connect}`。
+
+## 7. 可扩展点
+
+- **新传输**：实现 Sidecar Protocol v1 的 sidecar 即可，无需修改核心。若需要新的入站事件类型或消息种类，在协议中扩展字段并同步 `SidecarAdapter` 与 `MessageKind`。
+- **新规则能力**：`RuleService` 的 `matchesText / scopeApplies / renderReply` 均为纯函数，可独立扩展匹配器或模板变量并补单测。
+- **新策略维度**：`evaluateSend` 为纯函数；新增判定时同步扩展 `PolicyContext`、`buildWindowCounts`、`InsightsService` 与测试。
+- **插件化前端**：页面按路由拆分；共享逻辑在 `components/ui.tsx` 与 `state/AppState.tsx`。
+
+## 8. 已知设计取舍
+
+- SQLite 单写者模型满足个人/小团队单实例；不支持多实例共享数据目录或水平扩展。
+- 仅支持文本外发；富媒体需要新的协议字段、限额维度与模板，未纳入当前 Spec。
+- 管理端没有多用户/RBAC；管理员令牌即最高权限，适合自托管个人使用。
+- 调度器使用轮询（默认 300ms）而非事件定时器，牺牲毫秒级精度换取简单性与可持久化重启恢复。
+- mock 适配器仅用于开发/测试；生产构建默认关闭（`NODE_ENV=production` 时 `WX_BRIDGE_ENABLE_MOCK` 未显式开启则拒绝创建）。
