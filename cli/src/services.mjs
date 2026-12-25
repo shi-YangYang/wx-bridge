@@ -135,6 +135,13 @@ export async function ensureCore(config) {
     throw new Error('未找到 server/dist/index.js，请先在仓库根目录运行 npm run build。');
   }
   const adminToken = readSecret(config.core.adminTokenFile);
+  const onebotConfig = config.onebot || {};
+  const onebotEnabled = onebotConfig.enabled !== false;
+  const onebotTokenFile = onebotConfig.tokenFile || path.join(path.dirname(config.core.adminTokenFile), 'onebot.token');
+  const onebotToken = process.env.WX_BRIDGE_ONEBOT_TOKEN
+    || (fs.existsSync(onebotTokenFile) ? readSecret(onebotTokenFile) : '');
+  const reverseWs = process.env.WX_BRIDGE_ONEBOT_REVERSE_WS
+    ?? (Array.isArray(onebotConfig.reverseWs) ? onebotConfig.reverseWs.join(',') : '');
   fs.mkdirSync(config.core.dataDir, { recursive: true, mode: 0o700 });
   const pid = spawnDetached(process.execPath, [entry], {
     logFile: config.core.logFile,
@@ -146,6 +153,9 @@ export async function ensureCore(config) {
       WX_BRIDGE_DATA_DIR: config.core.dataDir,
       WX_BRIDGE_ADMIN_TOKEN: adminToken,
       WX_BRIDGE_ENABLE_MOCK: '0',
+      WX_BRIDGE_ONEBOT_ENABLED: onebotEnabled ? '1' : '0',
+      WX_BRIDGE_ONEBOT_TOKEN: onebotToken,
+      ...(reverseWs ? { WX_BRIDGE_ONEBOT_REVERSE_WS: reverseWs } : {}),
       WX_BRIDGE_LOG_LEVEL: process.env.WX_BRIDGE_LOG_LEVEL || 'warn',
       NODE_ENV: 'production',
       WX_BRIDGE_TZ: process.env.WX_BRIDGE_TZ || 'Asia/Shanghai',

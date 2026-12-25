@@ -37,7 +37,7 @@ wx-bridge 是一个单进程、自托管的 Node.js 服务，前端为同源托�
                        └──────────────────────────┘
 ```
 
-`server/src/db/` 使用 Node 24 内置 `node:sqlite`（`DatabaseSync`，WAL，外键开启）；迁移为 `PRAGMA user_version` 驱动的有序 SQL 列表（`migrations.ts`），每个迁移在事务中执行。数据库文件默认 `data/wx-bridge.sqlite`（CLI 管理时为 `~/.local/share/wx-bridge/core/wx-bridge.sqlite`）。当前 schema 版本 4（v2 新增 `rule_once` 表与 `webhook_deliveries.next_attempt_at` 持久化重试计划；v3 新增以 `(account_id, wxid)` 为主键的 `users` 用户目录、旧消息回填与消息插入触发器；v4 新增 `users` 的 `note/tags_json/profile_json` 与 `user_memories` 用户记忆表）。
+`server/src/db/` 使用 Node 24 内置 `node:sqlite`（`DatabaseSync`，WAL，外键开启）；迁移为 `PRAGMA user_version` 驱动的有序 SQL 列表（`migrations.ts`），每个迁移在事务中执行。数据库文件默认 `data/wx-bridge.sqlite`（CLI 管理时为 `~/.local/share/wx-bridge/core/wx-bridge.sqlite`）。当前 schema 版本 5（v2 新增 `rule_once` 表与 `webhook_deliveries.next_attempt_at` 持久化重试计划；v3 新增以 `(account_id, wxid)` 为主键的 `users` 用户目录、旧消息回填与消息插入触发器；v4 新增 `users` 的 `note/tags_json/profile_json` 与 `user_memories` 用户记忆表；v5 新增 `onebot_entities` OneBot v11 数字 ID 映射表）。
 
 ## 2. 关键数据流
 
@@ -126,6 +126,9 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 | --- | --- | --- |
 | `accounts` | 账号、适配器配置、状态、策略档案、自定义限额、风控字段、发送节奏 | 主键 `id` |
 | `contacts` | 每个账号的联系人/群缓存（名称、备注、类型、成员数） | 主键 `(account_id, id)`，账号级联删除 |
+| `users` | 自有用户目录与画像（wxid 主键、昵称缓存、首末出现时间、消息数、备注、标签、扩展画像 JSON） | 主键 `(account_id, wxid)`，账号级联删除；消息插入触发器自动维护统计 |
+| `user_memories` | 用户级记忆（可选 key、内容、来源 command/api/cli/system） | 主键 `id`；`(account_id, wxid, key)` 部分唯一索引；按 `(account_id, wxid, updated_at)` 查询；用户删除级联 |
+| `onebot_entities` | OneBot v11 数字 ID ↔ wxid / 群会话 ID 映射 | 主键 `onebot_id`；唯一 `(account_id, entity_type, entity_id)`；账号级联删除 |
 | `messages` | 已发生的入站/出站消息（出站仅成功发送时写入） | 唯一 `(account_id, external_id)` 部分索引；`(account_id, conversation_id, created_at)`；`created_at` |
 | `rules` | 自动回复规则 | 主键 `id` |
 | `rule_hits` | 规则命中历史（冷却/日上限/一次性判定依据） | `(rule_id, conversation_id, hit_at)`、`(rule_id, hit_at)`，规则级联删除 |
@@ -143,6 +146,7 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 
 - **管理端**：`ADMIN_TOKEN`（环境变量或 `data/admin-token.txt`，权限 0600）。`POST /api/auth/login` 常量时间比较成功后下发 `wxbridge_session` HttpOnly + SameSite=Strict Cookie（7 天）；服务端用 `HMAC-SHA256(adminToken, "wxbridge-session:v1")` 校验，无状态；修改令牌即失效所有会话。同时接受 `Authorization: Bearer <ADMIN_TOKEN>` 便于脚本/测试。
 - **Bot API**：`/api/v1/*` 额外接受 `Authorization: Bearer wxbr_…`。令牌只在创建时返回明文，数据库保存 SHA-256 哈希与前 8 位前缀（`wxbr_` + 3 位）；删除立即失效；`last_used_at` 记录最近使用时间。管理会话同样可调用 `/api/v1/*`。
+- **OneBot v11**：`/onebot/v11/*`、`/<action>` 与 `/onebot/v11/ws` 独立使用 OneBot Access Token（`WX_BRIDGE_ONEBOT_TOKEN`；CLI 自动生成 `onebot.token`，未配置时回退 `ADMIN_TOKEN`），支持 `Authorization: Bearer/Token`、`X-Access-Token`、`?access_token=`。动作仍调用 `OutboxService.enqueue`，没有新的发送旁路。
 - **sidecar**：核心向 sidecar 出示账号配置里的 `apiKey`（Bearer）。核心不开放给 sidecar 的入站端口，攻击面只在本机/内网发起的出站连接。
 - **未认证可访问**：仅 `GET /healthz`（兼容别名 `GET /api/healthz`）、`POST /api/auth/login` 以及静态资源；`/api/auth/session` 与 `/api/auth/logout` 同样要求已认证（匿名返回 401，前端把 `session` 的 401 视为未登录）。
 - **凭证不落日志**：启动日志只打印 `admin-token.txt` 的路径；SSE 事件不含 Bot 令牌明文；Webhook 列表接口仅管理端可读（含签名密钥，用于复制与验签）。
@@ -184,6 +188,17 @@ Bot API v1（Bot 令牌或管理会话）：
 | `POST /api/v1/messages` `{accountId?, conversationId, text, idempotencyKey?}` | 入队发送；单账号时 `accountId` 可省略；返回 202 `{outbox}` |
 | `GET /api/v1/messages?accountId=&conversationId=&direction=&since=&limit=` | 查询消息 |
 | `GET /api/v1/outbox/:id` | 查询发送状态 |
+
+OneBot v11（OneBot Access Token；详见 [onebot.md](onebot.md)）：
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `POST /onebot/v11/:action`、`POST /<action>`、`POST /onebot/v11` | HTTP 动作调用，返回 `{status, retcode, data, message, wording}` |
+| `GET /onebot/v11/ws` | 正向 WebSocket：推送事件、接收动作（带 `echo`） |
+| `WX_BRIDGE_ONEBOT_REVERSE_WS` | 反向 WebSocket：核心主动连接，携带 `Authorization`、`X-Self-ID`、`X-Client-Role: Universal` |
+
+OneBot 事件由 `EventBus` 的入站 `message` 事件转换（`message.private` / `message.group`）；动作包括
+`send_private_msg` / `send_group_msg` / `send_msg`、查询类动作与已读 `get_msg`，详见专用文档。
 
 错误统一格式：`{ "error": { "code": "机器可读码", "message": "中文说明", "details"?: … } }`。常见状态码：400 缺少参数、401 未认证、404 不存在、409 账号暂停/停用或队列状态不允许、422 校验失败（zod）、429 守卫拦截（`details.outboxId` 指向被拦截的 outbox 记录）。
 

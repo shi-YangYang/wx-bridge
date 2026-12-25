@@ -17,6 +17,11 @@ services:
       WX_BRIDGE_LOG_LEVEL: ${WX_BRIDGE_LOG_LEVEL:-info}
       # 建议在项目根目录 .env 中设置固定管理令牌（至少 16 个字符）；未设置或留空时首次启动自动生成到 /data/admin-token.txt。
       WX_BRIDGE_ADMIN_TOKEN: ${WX_BRIDGE_ADMIN_TOKEN:-}
+      WX_BRIDGE_ONEBOT_ENABLED: ${WX_BRIDGE_ONEBOT_ENABLED:-1}
+      WX_BRIDGE_ONEBOT_TOKEN: ${WX_BRIDGE_ONEBOT_TOKEN:-}
+      WX_BRIDGE_ONEBOT_ACCOUNT_ID: ${WX_BRIDGE_ONEBOT_ACCOUNT_ID:-}
+      WX_BRIDGE_ONEBOT_REVERSE_WS: ${WX_BRIDGE_ONEBOT_REVERSE_WS:-}
+      WX_BRIDGE_ONEBOT_HEARTBEAT_MS: ${WX_BRIDGE_ONEBOT_HEARTBEAT_MS:-30000}
     volumes:
       - wxbridge-data:/data
     extra_hosts:

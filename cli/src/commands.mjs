@@ -410,11 +410,46 @@ async function cmdStatus(config) {
   const account = await findBridgeAccount(config);
   const accountOk = Boolean(account && account.status === 'online' && account.connected);
   printStatus({ coreOk, agentOk, online, status, sidecarOk, account });
+  if (config.onebot?.enabled !== false) {
+    const wsBase = config.core.url.replace(/^http/i, 'ws');
+    out(`OneBot     HTTP ${config.core.url}/onebot/v11  WS ${wsBase}/onebot/v11/ws`);
+  }
   if (!coreOk || !agentOk || !online || !sidecarOk) {
     out('提示：`wx-bridge up` 启动本地服务；`wx-bridge login` 扫码登录（已有登录态时会自动复用）。');
     return 1;
   }
   return accountOk ? 0 : 1;
+}
+
+async function cmdOnebot(config, flags) {
+  const enabled = config.onebot?.enabled !== false;
+  const base = config.core.url.replace(/\/+$/, '');
+  const wsBase = base.replace(/^http/i, 'ws');
+  const tokenFile = config.onebot?.tokenFile || path.join(path.dirname(config.core.adminTokenFile), 'onebot.token');
+  const token = process.env.WX_BRIDGE_ONEBOT_TOKEN || (fs.existsSync(tokenFile) ? readSecret(tokenFile) : '');
+  const reverseWs = process.env.WX_BRIDGE_ONEBOT_REVERSE_WS !== undefined
+    ? process.env.WX_BRIDGE_ONEBOT_REVERSE_WS.split(',').map((item) => item.trim()).filter(Boolean)
+    : (config.onebot?.reverseWs || []);
+  const info = {
+    enabled,
+    httpApi: `${base}/onebot/v11`,
+    forwardWs: `${wsBase}/onebot/v11/ws`,
+    reverseWs,
+    tokenFile,
+    ...(flags['show-token'] || flags.json ? { accessToken: token } : {}),
+  };
+  if (flags.json) {
+    out(JSON.stringify(info, null, 2));
+    return 0;
+  }
+  out(`OneBot v11   ${enabled ? '已启用' : '已禁用'}`);
+  out(`HTTP API     ${info.httpApi}  （也支持 POST /<action>）`);
+  out(`正向 WS      ${info.forwardWs}`);
+  out(`反向 WS      ${reverseWs.length ? reverseWs.join(', ') : '未配置（WX_BRIDGE_ONEBOT_REVERSE_WS）'}`);
+  out(`Access Token 文件  ${tokenFile}`);
+  if (flags['show-token'] && token) out(`Access Token  ${token}`);
+  else out('Access Token  已隐藏（加 --show-token 或 --json 显示）');
+  return 0;
 }
 
 async function cmdDown(config) {
@@ -740,6 +775,7 @@ function printHelp() {
   login                 扫码登录（已有设备信任时自动复用），并初始化 sidecar + 核心 + 账号
   up                    启动本地原生协议 daemon / sidecar / 核心，不需要重新扫码
   status                查看核心、原生协议、sidecar 与微信账号在线状态
+  onebot                OneBot v11 接入地址与 Access Token（--show-token / --json）
   down                  停止由 CLI 启动的 sidecar / 核心 / daemon
   send <会话ID> <文本>  经 outbox + Governor 发送文本并等待结果
   messages              查看消息（--to <会话ID> --limit <数量> --json）
@@ -761,6 +797,7 @@ function printHelp() {
 示例：
   wx-bridge login
   wx-bridge status
+  wx-bridge onebot --show-token
   wx-bridge chats
   wx-bridge users --no-self
   wx-bridge db info
@@ -792,6 +829,8 @@ export async function run(argv) {
       return cmdUp(config);
     case 'status':
       return cmdStatus(config);
+    case 'onebot':
+      return cmdOnebot(config, flags);
     case 'down':
     case 'stop':
       return cmdDown(config);

@@ -291,3 +291,21 @@ test('CLI users：profile 展示 wxid 主身份，remember 走管理 API 写入 
     await new Promise((resolve) => fake.server.close(resolve));
   }
 });
+
+test('CLI onebot：离线输出 OneBot v11 地址与独立 access token', () => {
+  const { env, root } = tempEnv();
+  const loaded = loadConfig({ env, home: root, create: true });
+  saveConfig(loaded.config, loaded.paths);
+  const result = spawnSync(process.execPath, [cliBin, 'onebot', '--json'], {
+    env: { ...process.env, ...env },
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const info = JSON.parse(result.stdout);
+  assert.equal(info.enabled, true);
+  assert.match(info.httpApi, /\/onebot\/v11$/);
+  assert.match(info.forwardWs, /^ws:\/\/.+\/onebot\/v11\/ws$/);
+  assert.match(info.accessToken, /^ob_/);
+  assert.equal(info.tokenFile, `${env.WX_BRIDGE_CLI_CONFIG_DIR}/secrets/onebot.token`);
+});

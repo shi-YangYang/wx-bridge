@@ -239,4 +239,16 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX idx_user_memories_user ON user_memories(account_id, wxid, updated_at DESC);
   CREATE UNIQUE INDEX idx_user_memories_key ON user_memories(account_id, wxid, key) WHERE key IS NOT NULL;
   `,
+  `
+  -- v5：OneBot v11 数字 ID（QQ 号/群号）映射；wxid / 群 ID 仍是业务主键。
+  CREATE TABLE onebot_entities (
+    onebot_id INTEGER PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    entity_type TEXT NOT NULL CHECK (entity_type IN ('user', 'group')),
+    entity_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE (account_id, entity_type, entity_id)
+  );
+  CREATE INDEX idx_onebot_entities_lookup ON onebot_entities(account_id, entity_type, onebot_id);
+  `,
 ];

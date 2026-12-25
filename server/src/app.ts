@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import path from 'node:path';
 import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
+import websocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { ZodError } from 'zod';
 import { Bridge } from './bridge.js';
@@ -18,10 +19,12 @@ import { registerDevRoutes } from './routes/dev.js';
 import { registerEventRoutes } from './routes/events.js';
 import { registerIntegrationRoutes } from './routes/integrations.js';
 import { registerMessageRoutes } from './routes/messages.js';
+import { registerOneBotRoutes } from './routes/onebot.js';
 import { registerOutboxRoutes } from './routes/outbox.js';
 import { registerOverviewRoutes } from './routes/overview.js';
 import { registerRuleRoutes } from './routes/rules.js';
 import { registerUserRoutes } from './routes/users.js';
+import { OneBotService } from './services/onebot.js';
 
 /** 读取或生成管理令牌（自动生成时写入 <dataDir>/admin-token.txt，权限 0600）。 */
 export function ensureAdminToken(config: AppConfig): string {
@@ -61,6 +64,7 @@ export interface BuiltApp {
   config: AppConfig;
   auth: AuthHelper;
   db: Db;
+  onebot: OneBotService;
 }
 
 export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
@@ -73,17 +77,31 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
   });
   const db = options.db ?? openDatabase(path.join(config.dataDir, 'wx-bridge.sqlite'));
   const logger: LoggerLike = options.logger ?? (config.logLevel === 'silent' ? silentLogger : (app.log as unknown as LoggerLike));
+  const clock = options.clock ?? systemClock;
   const bridge = new Bridge({
     config,
     db,
-    clock: options.clock ?? systemClock,
+    clock,
     rng: options.rng ?? Math.random,
     logger,
   });
   const auth = createAuth(config);
 
   await app.register(cookie);
+  if (config.onebotEnabled) await app.register(websocket);
   app.decorateRequest('auth', null);
+
+  const onebot = new OneBotService({
+    db,
+    clock,
+    config,
+    accounts: bridge.accounts,
+    messages: bridge.messages,
+    users: bridge.users,
+    outbox: bridge.outbox,
+    events: bridge.events,
+    logger,
+  });
 
   app.addHook('onRequest', async (request, reply) => {
     const path = request.url.split('?')[0];
@@ -166,12 +184,14 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
   registerOverviewRoutes(app, bridge);
   registerBotApiRoutes(app, bridge);
   registerEventRoutes(app, bridge);
+  if (config.onebotEnabled) registerOneBotRoutes(app, onebot);
   if (config.enableDevRoutes) registerDevRoutes(app, bridge);
 
   await bridge.init();
   if (options.startScheduler !== false) bridge.startScheduler();
 
   app.addHook('onClose', async () => {
+    onebot.close();
     await bridge.close();
     try {
       db.close();
@@ -180,5 +200,5 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
     }
   });
 
-  return { app, bridge, config, auth, db };
+  return { app, bridge, config, auth, db, onebot };
 }

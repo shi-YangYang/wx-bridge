@@ -77,6 +77,14 @@ export function defaultConfig(paths, env = process.env) {
       pidFile: path.join(paths.runDir, 'core.pid'),
       logFile: path.join(paths.logsDir, 'core.log'),
     },
+    onebot: {
+      enabled: envValue(env, 'WX_BRIDGE_ONEBOT_ENABLED', '1') !== '0',
+      tokenFile: path.join(paths.secretsDir, 'onebot.token'),
+      reverseWs: envValue(env, 'WX_BRIDGE_ONEBOT_REVERSE_WS', '')
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean),
+    },
     login: {
       host: '127.0.0.1',
       port: loginPort,
@@ -117,6 +125,7 @@ export function ensureSecrets(config) {
     agentToken: { file: config.agent.tokenFile, prefix: 'aw' },
     adminToken: { file: config.core.adminTokenFile, prefix: 'br' },
     sidecarKey: { file: config.sidecar.apiKeyFile, prefix: 'sc' },
+    onebotToken: { file: config.onebot?.tokenFile || path.join(path.dirname(config.core.adminTokenFile), 'onebot.token'), prefix: 'ob' },
   };
   const out = {};
   for (const [name, spec] of Object.entries(files)) {
@@ -162,6 +171,16 @@ export function loadConfig({ env = process.env, create = true, home = os.homedir
     config.core.url = `http://127.0.0.1:${config.core.port}`;
   }
   if (env.WX_BRIDGE_LOGIN_PORT) config.login.port = positivePort(env, 'WX_BRIDGE_LOGIN_PORT', config.login.port);
+  if (!config.onebot || typeof config.onebot !== 'object') config.onebot = {};
+  if (config.onebot.enabled === undefined) config.onebot.enabled = true;
+  if (!config.onebot.tokenFile) config.onebot.tokenFile = path.join(paths.secretsDir, 'onebot.token');
+  if (!Array.isArray(config.onebot.reverseWs)) config.onebot.reverseWs = [];
+  if (env.WX_BRIDGE_ONEBOT_ENABLED !== undefined) {
+    config.onebot.enabled = !['0', 'false'].includes(String(env.WX_BRIDGE_ONEBOT_ENABLED).toLowerCase());
+  }
+  if (env.WX_BRIDGE_ONEBOT_REVERSE_WS !== undefined) {
+    config.onebot.reverseWs = String(env.WX_BRIDGE_ONEBOT_REVERSE_WS).split(',').map((item) => item.trim()).filter(Boolean);
+  }
   let secrets = null;
   if (create) {
     ensureDir(paths.configDir);

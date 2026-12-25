@@ -21,7 +21,8 @@
 | 自有 SQLite `users` 用户目录 | **已通过** | 迁移 v3 已在真实核心库执行（当时 `schema_version=3`，现为 4）；从现有消息回填并按 `(account_id, wxid)` 归并出 4 个身份（含自己）；`wx-bridge users` 与 `db info` 可用；昵称改名/同名不拆分 wxid |
 | 用户画像与记忆（v4） | **迁移已实测，API/命令由自动化覆盖** | 真实核心库已执行 v4 迁移（`schema_version=4`）；CLI `users profile` 可读真实用户画像；画像/记忆 API（备注、标签、扩展属性、key upsert、删除）与用户隔离由服务端测试覆盖，真实微信内的命令触发待验收 |
 | 命令系统（`/help`、`/whoami`、`/profile`、`/bio`、`/remember`、`/memories`、`/forget`） | **自动化已通过；真实微信命令待验收** | 通过 dev inbound 集成测试覆盖：命令优先于规则、未识别命令回落规则、群聊需 @、隐私命令仅私聊且群内拒绝、按 wxid 隔离记忆、回复经 outbox；真实微信账号尚未发送斜杠命令 |
-| 服务端自动化测试 | **已通过（基线）** | 50 项服务端测试（users 迁移/触发器/API、画像记忆 API、命令系统）；CLI 9 项测试；`npm run typecheck` 通过（见根目录 README） |
+| OneBot v11 网关（HTTP / 正向 WS / 反向 WS） | **只读真实核心检查已通过；OneBot 外发动作由自动化覆盖** | 真实核心 `schema_version=5`；HTTP 动作 `get_version_info`/`get_login_info`/`get_status`/`get_friend_list`/`get_group_list` 与正向 WS lifecycle、`get_status` 实测成功；HTTP API、正向/反向 WS 事件与动作、消息段、用户/群 ID 映射、`get_msg` 由 3 项服务端测试覆盖；未通过 OneBot 向真实联系人外发测试 |
+| 服务端自动化测试 | **已通过（基线）** | 53 项服务端测试（users 迁移/触发器/API、画像记忆 API、命令系统、OneBot HTTP+正向/反向 WebSocket）；CLI 10 项测试；`npm run typecheck` 通过（见根目录 README） |
 | Agent WeChat sidecar 单元测试 | **已通过** | 13 项：假 `wx` CLI 调用契约、消息/回声映射、群 @ 补全、群名称回退、错误分类、SSE、HTTP 鉴权与 503、发送校验 |
 
 ### 本轮真机测试环境

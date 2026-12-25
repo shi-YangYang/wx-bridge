@@ -58,7 +58,8 @@ npm run cli -- down    # 停止由 CLI 启动的服务
 | --- | --- |
 | `wx-bridge login [--force-qr] [--timeout 900]` | 恢复或扫码登录，并确保 sidecar、核心、账号在线；`--force-qr` 强制重新扫码。 |
 | `wx-bridge up` / `start` | 启动 Agent WeChat daemon、sidecar、核心，并创建/更新 sidecar 账号（不重新扫码）。 |
-| `wx-bridge status` | 检查核心、原生协议、sidecar 与微信账号的在线状态；全部正常退出码 0。 |
+| `wx-bridge status` | 检查核心、原生协议、sidecar 与微信账号的在线状态，并打印 OneBot v11 HTTP/WS 地址；全部正常退出码 0。 |
+| `wx-bridge onebot [--show-token] [--json]` | 查看 OneBot v11 的 HTTP API、正向 WS 地址与 Access Token 文件；`--show-token` 或 `--json` 输出 token 明文。 |
 | `wx-bridge down` / `stop` | 停止由 CLI 启动的 sidecar、核心、daemon（清理 pid 文件）。 |
 | `wx-bridge send <会话ID> <文本...>` | 经 Bot API 入队，轮询 outbox 到终态并打印结果；支持 `--no-wait`、`--timeout <秒>`、`--idempotency-key <key>`。 |
 | `wx-bridge messages [--to <会话ID>] [--limit 20] [--json]` | 查看消息记录（时间、方向、会话、发送者、isSelf、类型、内容）。 |
@@ -83,6 +84,7 @@ npm run cli -- down    # 停止由 CLI 启动的服务
 npm run cli -- chats
 npm run cli -- users --no-self
 npm run cli -- db info
+npm run cli -- onebot --show-token
 npm run cli -- send filehelper "你好，这是 CLI 发出的消息"
 npm run cli -- messages --to filehelper --limit 5
 npm run cli -- rules add ping ping "pong from wx-bridge（{{time}}）" --scope private
@@ -144,6 +146,24 @@ npm run cli -- users forget wxid_friend drink
 - 命令回复的 outbox `meta` 带 `{ "command": "...", "replyToMessageId": "..." }`，可在队列里审计；
 - 被 Governor 的重复/群发守卫拦截时不会直接失败，`command` 事件会记录 `enqueue_failed`。
 
+## OneBot v11 接入
+
+核心内置 OneBot v11 兼容网关，可接入 NoneBot、Koishi 等框架：
+
+- HTTP API：`http://127.0.0.1:<core-port>/onebot/v11/<action>`（也支持 `POST /<action>`）；
+- 正向 WebSocket：`ws://127.0.0.1:<core-port>/onebot/v11/ws`；
+- 反向 WebSocket：`WX_BRIDGE_ONEBOT_REVERSE_WS=ws://<框架地址>/onebot/v11/ws`；
+- 鉴权：`Authorization: Bearer <token>`、`Authorization: Token <token>`、`X-Access-Token` 或 `?access_token=`；
+- Access Token：CLI 自动生成并保存在 `~/.config/wx-bridge/secrets/onebot.token`（600），启动核心时通过 `WX_BRIDGE_ONEBOT_TOKEN` 传入。
+
+```bash
+npm run cli -- onebot --show-token
+curl -s http://127.0.0.1:8789/onebot/v11/get_login_info \
+  -H "Authorization: Bearer <onebot-token>" -H "Content-Type: application/json" -d '{}'
+```
+
+详细事件字段、数字 ID 映射、支持的动作/消息段与限制见 [docs/onebot.md](../docs/onebot.md)。
+
 ## 自有 SQLite 数据库
 
 wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
@@ -151,14 +171,15 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 启用了外键与 `busy_timeout=5000`）；Agent WeChat 自己的 profile/数据库只作为协议端数据，
 不用于我们的业务查询或用户识别。
 
-- schema 由 `PRAGMA user_version` 驱动迁移，当前版本为 **4**；
+- schema 由 `PRAGMA user_version` 驱动迁移，当前版本为 **5**；
 - 核心表：`accounts`、`users`、`contacts`、`messages`、`rules`、`rule_hits`、`rule_once`、
-  `user_memories`、`outbox`、`api_tokens`、`webhooks`、`webhook_deliveries`、`risk_events`、`settings`；
+  `user_memories`、`onebot_entities`、`outbox`、`api_tokens`、`webhooks`、`webhook_deliveries`、`risk_events`、`settings`；
 - `users` 是自有用户目录，主键 `(account_id, wxid)`：`nickname` 是可变的显示缓存，
   `is_self`、`first_seen_at`、`last_seen_at`、`last_message_at`、`message_count` 均由消息自动维护；
 - 迁移 v3 会从已有 `messages` 回填 `users`，并创建 `AFTER INSERT ON messages` 触发器；
   后续无论入站、回声还是出站写入，都会按 wxid 归并，不会按昵称拆分用户；
 - 迁移 v4 增加 `users` 的 `note/tags_json/profile_json/updated_at` 列与 `user_memories` 表；
+- 迁移 v5 增加 `onebot_entities` 表，持久化 `(account_id, entity_type, entity_id)` 与 OneBot 数字 ID 的映射；
 - `wx-bridge users` 查看用户目录，`wx-bridge db info` 查看 schema 版本与表行数，
   `wx-bridge db path` 打印数据库文件路径；备份时请同时保留 `-wal`/`-shm` 文件。
 
@@ -169,7 +190,7 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 | 用途 | 默认路径 | 权限 |
 | --- | --- | --- |
 | CLI 配置 | `~/.config/wx-bridge/config.json` | 600 |
-| API/密钥 | `~/.config/wx-bridge/secrets/{agent.token,admin.token,sidecar.key}` | 600 |
+| API/密钥 | `~/.config/wx-bridge/secrets/{agent.token,admin.token,sidecar.key,onebot.token}` | 600 |
 | Agent WeChat 登录数据（设备信任、账号） | `~/.local/share/wx-bridge/agent-wechat/data` | 700 |
 | Agent WeChat `wx` 可执行文件 | `~/.local/share/wx-bridge/agent-wechat/wx` | 755 |
 | wx-bridge 核心数据库（消息、规则、队列） | `~/.local/share/wx-bridge/core` | 700 |
@@ -203,9 +224,9 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 ## 测试
 
 ```bash
-npm run test:cli     # 9 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置、fake 核心发送、db path、users profile/remember、help/version）
+npm run test:cli     # 10 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置、fake 核心发送、db path、users、onebot、help/version）
 cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py   # 13 项 sidecar 测试
-npm test             # 50 项服务端测试（新增 users 迁移/触发器/API、画像记忆 API、命令系统测试）
+npm test             # 53 项服务端测试（新增 users/画像/命令系统/OneBot HTTP+正向+反向 WebSocket 测试）
 npm run typecheck
 ```
 

@@ -17,10 +17,11 @@ wx-bridge is a self-hosted personal WeChat bot bridge. It keeps WeChat transport
 - **Core (`server/`)** — Fastify 5 + TypeScript on Node.js 24 with built-in `node:sqlite`; owns accounts, contacts, messages, rules, user profiles/memories, commands, outbox, send governance, risk events, Bot tokens and webhooks.
 - **Management console (`web/`)** — React 19 + Ant Design console for overview, messages, rules, outbox, risk center, accounts and integrations.
 - **CLI (`cli/`)** — `wx-bridge` terminal entry for saved login, local service start/stop, sending, messages, users, rules and logs; it calls the core admin API.
+- **OneBot v11 gateway** — standard OneBot v11 HTTP API plus forward and reverse WebSocket transports, numeric user/group ID mapping, message events and governed send actions; suitable for NoneBot, Koishi or custom bot frameworks.
 - **Sidecars (`sidecars/`)** — WeChat transport adapters. `sidecars/agent_wechat/` is a Python standard-library sidecar for the pinned MIT Agent WeChat `wx` v4.15.0 native protocol daemon; the core speaks Sidecar Protocol v1 (HTTP + SSE) to it and contains no WeChat protocol implementation.
 - **Scripts (`scripts/`)** — demo and Sidecar Protocol smoke scripts.
 
-> **Before you start**: this is v0.1.0. Automated tests cover the core (50 tests), CLI (9) and native sidecar (13). On 2026-12-25 the native Agent WeChat path was verified on macOS arm64 for QR login, account online, governed outbound through outbox → Governor → sidecar → WeChat, echo ingestion, a real private inbound message triggering an auto-reply, CLI send, and CLI `down → up` without re-scanning. **Not yet verified on a real WeChat account**: group @ mention/command triggers, offline/reconnect/risk circuit-breaker/session-expiry drills, and in-chat slash commands (covered by automated tests only). The exact status, steps and recording template are in [docs/real-device-test.md](docs/real-device-test.md). Anti-ban rules are heuristics and **cannot guarantee** that an account will not be restricted; see [docs/anti-ban.md](docs/anti-ban.md).
+> **Before you start**: this is v0.1.0. Automated tests cover the core (53 tests), CLI (10) and native sidecar (13). On 2026-12-25 the native Agent WeChat path was verified on macOS arm64 for QR login, account online, governed outbound through outbox → Governor → sidecar → WeChat, echo ingestion, a real private inbound message triggering an auto-reply, CLI send, CLI `down → up` without re-scanning, and read-only OneBot v11 HTTP/WebSocket calls against the live core (`get_version_info`, `get_login_info`, `get_status`, list queries, lifecycle/heartbeat). **Not yet verified on a real WeChat account**: group @ mention/command triggers, offline/reconnect/risk circuit-breaker/session-expiry drills, in-chat slash commands (automated tests only), and OneBot-triggered outbound sends to a real contact (outbox/governor integration covered by automated tests). The exact status, steps and recording template are in [docs/real-device-test.md](docs/real-device-test.md). Anti-ban rules are heuristics and **cannot guarantee** that an account will not be restricted; see [docs/anti-ban.md](docs/anti-ban.md).
 
 ## Features
 
@@ -30,18 +31,20 @@ wx-bridge is a self-hosted personal WeChat bot bridge. It keeps WeChat transport
 - **Built-in command system**: `/help`, `/whoami`, `/profile`, `/bio`, `/remember`, `/memories`, `/forget`; commands run before rules, replies still go through outbox/Governor, group commands require @mention, and private-data commands are private-chat-only.
 - **Send governance**: every outbound message goes through outbox → Governor — rate limits, per-conversation intervals and reply windows, human-like typing delays, quiet hours, warm-up ramp, duplicate/broadcast blocking, a risk circuit breaker (1h → 4h → 16h → 24h) and manual pause.
 - **Bot integration**: `/api/v1` Bot API (bearer tokens, idempotency keys) plus `message.inbound` / `risk.triggered` webhooks (HMAC-SHA256, retry with backoff, persistent delivery records).
+- **OneBot v11 compatibility**: HTTP API, forward WebSocket and reverse WebSocket; standard `message.private` / `message.group` events, lifecycle/heartbeat, `send_private_msg` / `send_group_msg` / `send_msg` and standard query actions; persistent wxid/group ↔ numeric OneBot ID mapping; sends still pass through outbox/Governor.
 - **Interfaces**: Chinese web management console and terminal CLI.
 - **Auditable**: every outbound keeps its state and reason; messages, rules, queue, risk events, webhook deliveries and user data are stored in local SQLite.
 
 ## Architecture and constraints
 
 ```text
-CLI (cli/) / console (web/) / Bot API
+CLI (cli/) / console (web/) / Bot API / OneBot v11
                      │
                      ▼
             Fastify core (server/)
                      │
    MessageService ──▶ RuleService / CommandService
+                     │        OneBot v11 gateway (HTTP / WS)
                      │
                      ▼
              OutboxService.enqueue
@@ -99,7 +102,22 @@ npm run cli -- status                  # core + Agent WeChat + sidecar + account
 npm run cli -- down && npm run cli -- up   # subsequent restarts reuse saved login
 ```
 
-CLI configuration, secrets, Agent WeChat login data and runtime state use the XDG private directories `~/.config/wx-bridge`, `~/.local/share/wx-bridge` and `~/.local/state/wx-bridge`. See [cli/README.md](cli/README.md) for all commands (`login`, `up`, `down`, `status`, `send`, `messages`, `chats`, `users`, `rules`, `logs`, `db`). The optional web console remains available through `npm start` or Docker.
+CLI configuration, secrets, Agent WeChat login data and runtime state use the XDG private directories `~/.config/wx-bridge`, `~/.local/share/wx-bridge` and `~/.local/state/wx-bridge`. See [cli/README.md](cli/README.md) for all commands (`login`, `up`, `down`, `status`, `send`, `messages`, `chats`, `users`, `rules`, `logs`, `db`, `onebot`). The optional web console remains available through `npm start` or Docker.
+
+### OneBot v11
+
+The core exposes a OneBot v11-compatible gateway:
+
+```bash
+npm run cli -- onebot --show-token   # print HTTP/WS endpoints and the dedicated access token
+```
+
+- HTTP API: `POST http://127.0.0.1:8789/onebot/v11/<action>` (root aliases such as `POST /send_private_msg` are also supported)
+- Forward WebSocket: `ws://127.0.0.1:8789/onebot/v11/ws?access_token=<token>`
+- Reverse WebSocket: set `WX_BRIDGE_ONEBOT_REVERSE_WS=ws://<framework-host>/onebot/v11/ws`
+- Access token: `Authorization: Bearer <token>` / `Authorization: Token <token>` / `X-Access-Token` / `?access_token=`
+
+Send actions (`send_private_msg`, `send_group_msg`, `send_msg`) only enqueue through the governed outbox; rich media and group-management actions are not supported. See [OneBot v11 guide](docs/onebot.md) for events, ID ranges, supported actions and limitations.
 
 ### Docker
 
@@ -135,6 +153,7 @@ Webhook requests carry `X-WxBridge-Signature: sha256=HMAC_SHA256(secret, timesta
 - [Research & technology choices](docs/research.md) — the 2026 personal-WeChat bot landscape and why wx-bridge is adapter-based
 - [wx-bridge CLI](cli/README.md) — terminal workflow: saved login, up/down, send, messages, users, rules, logs
 - [Architecture](docs/architecture.md) — components, data flow, state machines, schema, API reference
+- [OneBot v11 guide](docs/onebot.md) — HTTP/WebSocket endpoints, events, actions, ID mapping and framework integration
 - [Anti-ban & send governance](docs/anti-ban.md) — policy values, decision order, circuit breaker, best practices and limits
 - [Sidecar Protocol v1](docs/sidecar-protocol.md) — build or attach your own sidecar
 - [Deployment & operations](docs/deployment.md) — Docker, systemd, reverse proxy, backups, troubleshooting
@@ -159,12 +178,12 @@ Additional checks and entry points:
 
 ```bash
 npm run cli -- help    # CLI entry; see cli/README.md
-npm run test:cli       # CLI tests (9 tests)
+npm run test:cli       # CLI tests (10 tests)
 npm run smoke:sidecar  # Sidecar Protocol smoke script
 cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py  # native sidecar tests (13 tests)
 ```
 
-Current automated baseline: 50 server tests + 9 CLI tests + 13 sidecar tests, with `npm run typecheck` and `npm run build` passing. Real WeChat checks are tracked separately in [docs/real-device-test.md](docs/real-device-test.md); automated coverage is not a claim of real-device verification.
+Current automated baseline: 53 server tests + 10 CLI tests + 13 sidecar tests, with `npm run typecheck` and `npm run build` passing. Real WeChat checks are tracked separately in [docs/real-device-test.md](docs/real-device-test.md); automated coverage is not a claim of real-device verification.
 
 The default development branch is `dev`; `main` is the main branch and `origin` is the remote. Local commits use `<type>: <中文说明>` and are not pushed without authorization.
 

@@ -20,6 +20,11 @@ export interface AppConfig {
   tickMs: number;
   webDist: string;
   isProduction: boolean;
+  onebotEnabled: boolean;
+  onebotToken?: string;
+  onebotAccountId?: string;
+  onebotReverseWsUrls: string[];
+  onebotHeartbeatMs: number;
 }
 
 function bool(value: string | undefined, fallback: boolean): boolean {
@@ -34,6 +39,20 @@ function positiveInt(value: string | undefined, fallback: number, name: string):
     throw new Error(`${name} must be a positive integer, got "${value}"`);
   }
   return parsed;
+}
+
+function wsUrls(value: string | undefined): string[] {
+  if (value === undefined || value.trim() === '') return [];
+  const urls = value.split(',').map((item) => item.trim()).filter(Boolean);
+  for (const raw of urls) {
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') throw new Error('protocol');
+    } catch {
+      throw new Error(`WX_BRIDGE_ONEBOT_REVERSE_WS contains an invalid ws(s) URL: "${raw}"`);
+    }
+  }
+  return urls;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Partial<AppConfig> = {}): AppConfig {
@@ -53,6 +72,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
   if (adminToken !== undefined && adminToken.length < 16) {
     throw new Error('WX_BRIDGE_ADMIN_TOKEN must be at least 16 characters');
   }
+  const onebotToken = env.WX_BRIDGE_ONEBOT_TOKEN?.trim() || undefined;
+  if (onebotToken !== undefined && onebotToken.length < 8) {
+    throw new Error('WX_BRIDGE_ONEBOT_TOKEN must be at least 8 characters');
+  }
   const config: AppConfig = {
     port: positiveInt(env.WX_BRIDGE_PORT, 8787, 'WX_BRIDGE_PORT'),
     host: env.WX_BRIDGE_HOST || '127.0.0.1',
@@ -67,6 +90,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     tickMs: positiveInt(env.WX_BRIDGE_TICK_MS, 300, 'WX_BRIDGE_TICK_MS'),
     webDist: path.join(REPO_ROOT, 'web', 'dist'),
     isProduction,
+    onebotEnabled: bool(env.WX_BRIDGE_ONEBOT_ENABLED, true),
+    onebotToken,
+    onebotAccountId: env.WX_BRIDGE_ONEBOT_ACCOUNT_ID?.trim() || undefined,
+    onebotReverseWsUrls: wsUrls(env.WX_BRIDGE_ONEBOT_REVERSE_WS),
+    onebotHeartbeatMs: positiveInt(env.WX_BRIDGE_ONEBOT_HEARTBEAT_MS, 30000, 'WX_BRIDGE_ONEBOT_HEARTBEAT_MS'),
     ...overrides,
   };
   if (overrides.adminToken !== undefined) config.adminToken = overrides.adminToken;
