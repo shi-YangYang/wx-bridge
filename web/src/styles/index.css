@@ -1135,6 +1135,55 @@ button, input, textarea, select {
   color: #3b5f51;
 }
 
+/* 图片消息直接展示图片本身，不包裹气泡背景、边框或内边距 */
+.wb-media-message {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+}
+
+.wb-bubble-row.out .wb-media-message {
+  align-items: flex-end;
+}
+
+.wb-media-link {
+  display: block;
+  max-width: 100%;
+  line-height: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+
+.wb-media-image {
+  display: block;
+  max-width: 100%;
+  max-height: 260px;
+  border-radius: 12px;
+  object-fit: contain;
+  background: #e9efeb;
+  transition: opacity 0.15s ease;
+}
+
+.wb-media-link:hover .wb-media-image {
+  opacity: 0.93;
+}
+
+.wb-media-caption {
+  max-width: 100%;
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--wb-ink-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .wb-bubble-meta {
   display: flex;
   align-items: center;

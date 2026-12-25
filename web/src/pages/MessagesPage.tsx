@@ -24,12 +24,13 @@ function MessageImage({ message }: { message: Message }) {
   if (failed) return <div>[图片]</div>;
   const url = `/api/messages/${encodeURIComponent(message.id)}/media`;
   return (
-    <a href={url} target="_blank" rel="noreferrer" title="查看原图" style={{ display: 'block', lineHeight: 0 }}>
+    <a href={url} target="_blank" rel="noreferrer" title="查看原图" className="wb-media-link">
       <img
         src={url}
         alt="图片消息"
         loading="lazy"
-        style={{ maxWidth: '100%', maxHeight: 260, borderRadius: 10, display: 'block' }}
+        draggable={false}
+        className="wb-media-image"
         onError={() => setFailed(true)}
       />
     </a>
@@ -326,6 +327,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                       const isGroupInbound = !outgoing && currentConversation.conversationType === 'group';
                       const body = item.kind === 'text' ? item.content : `[${KIND_LABEL[item.kind] ?? '消息'}]`;
                       const hasImagePreview = item.kind === 'image' && Boolean(item.externalId || item.mediaPath);
+                      const imageCaption = hasImagePreview && !/^\[图片\](?:\s|$)/.test(item.content.trim()) ? item.content : '';
                       return (
                         <div className={`wb-bubble-row ${outgoing ? 'out' : 'in'}${isGroupInbound ? ' has-sender' : ''}`} key={item.id}>
                           {outgoing ? (
@@ -337,9 +339,15 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                           )}
                           <div className="wb-bubble-wrap">
                             {isGroupInbound ? <div className="wb-sender">{item.senderName || item.senderId}</div> : null}
-                            <div className="wb-bubble">
-                              {hasImagePreview ? <MessageImage message={item} /> : <div>{body}</div>}
-                              {hasImagePreview && item.content ? <div style={{ marginTop: 4 }}>{item.content}</div> : null}
+                            <div className={hasImagePreview ? 'wb-media-message' : 'wb-bubble'}>
+                              {hasImagePreview ? (
+                                <>
+                                  <MessageImage message={item} />
+                                  {imageCaption ? <div className="wb-media-caption">{imageCaption}</div> : null}
+                                </>
+                              ) : (
+                                <div>{body}</div>
+                              )}
                             </div>
                             <div className="wb-bubble-meta">
                               <span>{formatClock(item.createdAt)}</span>
