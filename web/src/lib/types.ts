@@ -62,7 +62,8 @@ export interface AccountView extends Account {
   connected: boolean;
 }
 
-export type MessageKind = 'text' | 'image' | 'file' | 'voice' | 'video' | 'sticker' | 'other';
+export type MessageKind = 'text' | 'image' | 'file' | 'voice' | 'video' | 'sticker' | 'chat_history' | 'other';
+export type MessageRole = 'user' | 'agent' | 'system';
 
 export interface Message {
   id: string;
@@ -78,6 +79,8 @@ export interface Message {
   mediaPath: string | null;
   externalId: string | null;
   isSelf: boolean;
+  role: MessageRole;
+  meta: Record<string, unknown>;
   createdAt: number;
 }
 

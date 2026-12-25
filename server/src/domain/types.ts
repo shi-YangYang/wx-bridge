@@ -1,6 +1,7 @@
 export type AdapterType = 'mock' | 'sidecar';
 export type AccountStatus = 'online' | 'offline' | 'paused' | 'risk_paused';
-export type MessageKind = 'text' | 'image' | 'file' | 'voice' | 'video' | 'sticker' | 'other';
+export type MessageKind = 'text' | 'image' | 'file' | 'voice' | 'video' | 'sticker' | 'chat_history' | 'other';
+export type MessageRole = 'user' | 'agent' | 'system';
 export type MessageDirection = 'in' | 'out';
 export type ConversationType = 'private' | 'group';
 export type RuleMatchType = 'exact' | 'contains' | 'prefix' | 'regex' | 'any';
@@ -83,6 +84,8 @@ export interface Message {
   mediaPath: string | null;
   externalId: string | null;
   isSelf: boolean;
+  role: MessageRole;
+  meta: Record<string, unknown>;
   createdAt: number;
 }
 
@@ -185,6 +188,7 @@ export interface InboundMessage {
   content: string;
   isSelf?: boolean;
   timestamp?: number;
+  meta?: Record<string, unknown>;
 }
 
 export interface AdapterAccountInfo {

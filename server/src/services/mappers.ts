@@ -99,6 +99,8 @@ export function mapMessage(row: Row): Message {
     mediaPath: (row.media_path as string | null) ?? null,
     externalId: (row.external_id as string | null) ?? null,
     isSelf: Boolean(row.is_self),
+    role: row.role === 'agent' || row.role === 'system' ? row.role : 'user',
+    meta: (() => { const value = parseJson<unknown>(row.meta_json, {}); return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}; })(),
     createdAt: Number(row.created_at),
   };
 }
@@ -141,7 +143,7 @@ export function mapOutbox(row: Row): OutboxItem {
     lastError: (row.last_error as string | null) ?? null,
     messageId: (row.message_id as string | null) ?? null,
     idempotencyKey: (row.idempotency_key as string | null) ?? null,
-    meta: parseJson<Record<string, unknown>>(row.meta_json, {}),
+    meta: (() => { const value = parseJson<unknown>(row.meta_json, {}); return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}; })(),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
     sentAt: (row.sent_at as number | null) ?? null,
@@ -192,7 +194,7 @@ export function mapRiskEvent(row: Row): RiskEvent {
     type: row.type as string,
     level: row.level as RiskEvent['level'],
     message: (row.message as string | null) ?? null,
-    meta: parseJson<Record<string, unknown>>(row.meta_json, {}),
+    meta: (() => { const value = parseJson<unknown>(row.meta_json, {}); return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}; })(),
     createdAt: Number(row.created_at),
   };
 }

@@ -230,6 +230,43 @@ class ConversionTest(unittest.TestCase):
         self.assertEqual(sticker["kind"], "sticker")
         self.assertEqual(sticker["content"], "[表情]")
 
+    def test_quote_file_and_chat_history_conversion(self):
+        quote = sc.convert_message({
+            "id": "q1", "threadId": "room@chatroom", "senderId": "wxid_a", "direction": "incoming",
+            "type": 49, "appMessageType": 57, "body": "我也觉得",
+            "quote": {"senderName": "阿明", "embeddedImage": True, "embeddedText": None, "state": "embedded", "type": 3},
+        })
+        self.assertEqual(quote["kind"], "text")
+        self.assertEqual(quote["content"], "我也觉得")
+        self.assertEqual(quote["meta"]["quote"]["senderName"], "阿明")
+        self.assertEqual(quote["meta"]["quote"]["text"], "[图片]")
+
+        file_event = sc.convert_message({
+            "id": "f1", "threadId": "filehelper", "senderId": "filehelper", "direction": "incoming",
+            "type": 49, "appMessageType": 6, "body": None,
+        })
+        self.assertEqual(file_event["kind"], "file")
+        self.assertEqual(file_event["content"], "[文件]")
+
+        history = sc.convert_message({
+            "id": "h1", "threadId": "room@chatroom", "senderId": "wxid_a", "direction": "incoming",
+            "type": 49, "appMessageType": 19, "body": None,
+            "chatHistory": {
+                "title": "群聊记录", "truncated": False,
+                "items": [
+                    {"kind": "text", "senderName": "阿明", "text": "你好", "sentAtText": "18:00"},
+                    {"kind": "image", "senderName": "小红"},
+                    {"kind": "file", "senderName": "小刚", "title": "资料.pdf"},
+                ],
+            },
+        })
+        self.assertEqual(history["kind"], "chat_history")
+        self.assertIn("群聊记录", history["content"])
+        self.assertEqual(history["meta"]["chatHistory"]["title"], "群聊记录")
+        self.assertEqual(history["meta"]["chatHistory"]["items"][0]["text"], "你好")
+        self.assertEqual(history["meta"]["chatHistory"]["items"][1]["text"], "[图片]")
+        self.assertEqual(history["meta"]["chatHistory"]["items"][2]["text"], "资料.pdf")
+
     def test_classify_error(self):
         self.assertEqual(sc.classify_error("rate_limited", "操作频繁"), "risk")
         self.assertEqual(sc.classify_error("", "请完成验证"), "risk")

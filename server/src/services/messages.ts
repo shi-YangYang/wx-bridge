@@ -9,13 +9,14 @@ import type {
   Message,
   MessageDirection,
   MessageKind,
+  MessageRole,
   UserIdentity,
 } from '../domain/types.js';
 import type { Db } from '../db/index.js';
 import type { EventBus } from './events.js';
 import { mapContact, mapMessage, mapUserIdentity, type Row } from './mappers.js';
 
-const MESSAGE_KINDS: readonly MessageKind[] = ['text', 'image', 'file', 'voice', 'video', 'sticker', 'other'];
+const MESSAGE_KINDS: readonly MessageKind[] = ['text', 'image', 'file', 'voice', 'video', 'sticker', 'chat_history', 'other'];
 
 export interface IngestResult {
   message: Message;
@@ -51,6 +52,10 @@ export interface ListUsersOptions {
 /** 微信自身回声可能晚到/秒级取整；用于与已发送记录匹配并去重的时间窗口。 */
 const ECHO_MATCH_WINDOW_MS = 30_000;
 
+function normalizeMessageMeta(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
 /** 入站/出站消息的唯一写入方，负责 externalId 去重与联系人缓存更新。 */
 export class MessageService {
   constructor(
@@ -69,6 +74,7 @@ export class MessageService {
     const content = String(inbound.content ?? '');
     const externalId = inbound.externalId ? String(inbound.externalId) : null;
     const isSelf = Boolean(inbound.isSelf);
+    const meta = normalizeMessageMeta(inbound.meta);
 
     if (externalId) {
       const existing = this.db.prepare('SELECT * FROM messages WHERE account_id = ? AND external_id = ?')
@@ -93,12 +99,14 @@ export class MessageService {
         ORDER BY ABS(created_at - ?), rowid DESC LIMIT 1
       `).get(accountId, conversationId, kind, content, createdAt, ECHO_MATCH_WINDOW_MS, createdAt) as Row | undefined;
       if (matched) {
+        const existingMeta = normalizeMessageMeta((matched as Record<string, unknown>).meta_json ? JSON.parse(String((matched as Record<string, unknown>).meta_json || '{}')) : {});
+        const mergedMeta = Object.keys(normalizeMessageMeta(inbound.meta)).length > 0 && Object.keys(existingMeta).length === 0 ? meta : existingMeta;
         this.db.prepare(`
           UPDATE messages
           SET external_id = ?, sender_id = ?, sender_name = COALESCE(?, sender_name),
-              conversation_name = COALESCE(conversation_name, ?)
+              conversation_name = COALESCE(conversation_name, ?), meta_json = ?
           WHERE id = ?
-        `).run(externalId, senderId, inbound.senderName ?? null, inbound.conversationName ?? null, String(matched.id));
+        `).run(externalId, senderId, inbound.senderName ?? null, inbound.conversationName ?? null, JSON.stringify(mergedMeta), String(matched.id));
         const merged = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(String(matched.id)) as Row;
         const message = mapMessage(merged);
         this.events.emit('message', { message });
@@ -109,8 +117,8 @@ export class MessageService {
     const id = newId('msg');
     this.db.prepare(`
       INSERT INTO messages (id, account_id, conversation_id, conversation_name, conversation_type, sender_id, sender_name,
-                            direction, kind, content, external_id, is_self, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'in', ?, ?, ?, ?, ?)
+                            direction, kind, content, external_id, is_self, role, meta_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'in', ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       accountId,
@@ -123,6 +131,8 @@ export class MessageService {
       content,
       externalId,
       isSelf ? 1 : 0,
+      'user',
+      JSON.stringify(meta),
       createdAt,
     );
 
@@ -160,6 +170,8 @@ export class MessageService {
       mediaPath: null,
       externalId,
       isSelf,
+      role: 'user',
+      meta,
       createdAt,
     };
     this.events.emit('message', { message });
@@ -174,11 +186,15 @@ export class MessageService {
     kind?: MessageKind;
     mediaPath?: string | null;
     timestamp?: number;
+    role?: MessageRole;
+    meta?: Record<string, unknown>;
   }): Message {
     const now = input.timestamp ?? this.clock.now();
     const senderId = account.wxid ?? 'self';
     const senderName = account.nickname ?? account.name;
     const kind: MessageKind = input.kind ?? 'text';
+    const role: MessageRole = input.role === 'agent' || input.role === 'system' ? input.role : 'user';
+    const meta = normalizeMessageMeta(input.meta);
     // 若微信回声先于调度器写入出站记录到达，则直接接管该回声记录，避免同一消息出现入站/出站两条。
     const existingEcho = this.db.prepare(`
       SELECT * FROM messages
@@ -192,9 +208,9 @@ export class MessageService {
         UPDATE messages
         SET direction = 'out', conversation_type = ?, conversation_name = COALESCE(?, conversation_name),
             sender_id = ?, sender_name = ?, kind = ?, content = ?, media_path = COALESCE(?, media_path),
-            is_self = 1, created_at = ?
+            is_self = 1, created_at = ?, role = ?, meta_json = CASE WHEN ? <> '{}' THEN ? ELSE meta_json END
         WHERE id = ?
-      `).run(input.conversationType, input.conversationName ?? null, senderId, senderName, kind, input.content, input.mediaPath ?? null, now, String(existingEcho.id));
+      `).run(input.conversationType, input.conversationName ?? null, senderId, senderName, kind, input.content, input.mediaPath ?? null, now, role, JSON.stringify(meta), JSON.stringify(meta), String(existingEcho.id));
       const adopted = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(String(existingEcho.id)) as Row;
       const message = mapMessage(adopted);
       this.events.emit('message', { message });
@@ -203,9 +219,9 @@ export class MessageService {
     const id = newId('msg');
     this.db.prepare(`
       INSERT INTO messages (id, account_id, conversation_id, conversation_name, conversation_type, sender_id, sender_name,
-                            direction, kind, content, media_path, external_id, is_self, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'out', ?, ?, ?, NULL, 1, ?)
-    `).run(id, account.id, input.conversationId, input.conversationName ?? null, input.conversationType, senderId, senderName, kind, input.content, input.mediaPath ?? null, now);
+                            direction, kind, content, media_path, external_id, is_self, role, meta_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'out', ?, ?, ?, NULL, 1, ?, ?, ?)
+    `).run(id, account.id, input.conversationId, input.conversationName ?? null, input.conversationType, senderId, senderName, kind, input.content, input.mediaPath ?? null, role, JSON.stringify(meta), now);
     const message: Message = {
       id,
       accountId: account.id,
@@ -220,6 +236,8 @@ export class MessageService {
       mediaPath: input.mediaPath ?? null,
       externalId: null,
       isSelf: true,
+      role,
+      meta,
       createdAt: now,
     };
     this.events.emit('message', { message });
@@ -272,6 +290,24 @@ export class MessageService {
   findById(id: string): Message | null {
     const row = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as Row | undefined;
     return row ? mapMessage(row) : null;
+  }
+
+  /** 合并消息结构元数据（如首次下载文件时缓存文件名/大小/类型），不改正文与角色。 */
+  patchMeta(id: string, patch: Record<string, unknown>): Message | null {
+    const row = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as Row | undefined;
+    if (!row) return null;
+    let existing: Record<string, unknown> = {};
+    try {
+      existing = normalizeMessageMeta(JSON.parse(String(row.meta_json || '{}')));
+    } catch {
+      existing = {};
+    }
+    const meta = { ...existing, ...patch };
+    this.db.prepare('UPDATE messages SET meta_json = ? WHERE id = ?').run(JSON.stringify(meta), id);
+    const updated = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as Row;
+    const message = mapMessage(updated);
+    this.events.emit('message', { message });
+    return message;
   }
 
   list(options: ListMessagesOptions): Message[] {

@@ -155,7 +155,7 @@ curl -s -X POST http://127.0.0.1:8789/api/agent/chat \
 
 所有发送（最终回答、`wx_send_message`/`wx_reply_message`、`wx_send_sticker` 以及 `wx_send_image`/`wx_send_file`/`wx_send_voice`/`wx_send_video`）都只调用 `OutboxService.enqueue(source="api")`，不会绕过 `SendScheduler` / `SendGovernor`。outbox 的 `meta_json.agent` 记录 `runId / sessionId / replyToMessageId` 等上下文，便于审计。若账号暂停、重复/群发守卫拦截等导致入队失败，运行记录仍为 completed，但 `delivery_error` 保存原因，不会重试直发。
 
-默认工具集（`WX_BRIDGE_AGENT_TOOLS` 为空，共 25 个；`all` 加 `bash` 后共 26 个）：
+默认工具集（`WX_BRIDGE_AGENT_TOOLS` 为空，共 25 个；`all` 加上 `bash` 后共 26 个）：
 
 ```text
 read, write, edit, apply_patch, glob, grep, web_fetch,
@@ -180,14 +180,14 @@ WX_BRIDGE_AGENT_TOOLS='all' \
 
 **长文本分段**：发送前按账号有效策略的 `content.maxChars`（默认 1800）切分，优先在段落/换行/句末/空格断开，不拆开 emoji 代理对；默认最多 4 段，超出部分在最后一段附 `…（内容较长，已截断）`。每段独立入队，outbox `meta.format = {"part":1,"parts":N,"source":"agent-text"}`，通过按序号递减的优先级保持顺序，仍受 Governor 的会话间隔/配额约束。`wx_send_message` 同样走格式化与分段。
 
-**媒体/表情外发**：图片/文件/语音/视频经 `OutboxService.enqueue({kind:"image"|"file"|"voice"|"video", mediaPath, content:caption})`；表情包经 `outbox.enqueue({kind:"sticker", content:caption})` 且必须在 `meta.sticker.id` 提供稳定 ID（`meta.sticker.pack` 可选），不携带 mediaPath，同样经过防重/群发守卫、Governor 与 outbox。 进入统一治理（图片/文件由 Agent 工具、CLI、API 与 OneBot 使用；语音/视频由 OneBot record/video 段使用）：
+**媒体/表情外发与角色**：图片/文件/语音/视频经 `OutboxService.enqueue({kind:"image"|"file"|"voice"|"video", mediaPath, content:caption})`；表情包经 `outbox.enqueue({kind:"sticker", content:caption})` 且必须在 `meta.sticker.id` 提供稳定 ID（`meta.sticker.pack` 可选），不携带 mediaPath，同样经过防重/群发守卫、Governor 与 outbox。 进入统一治理（图片/文件由 Agent 工具、CLI、API 与 OneBot 使用；语音/视频由 OneBot record/video 段使用）：
 
 - 只允许 Agent 工作目录或 `WX_BRIDGE_MEDIA_DIR` 内存在的普通文件（realpath 后校验，拒绝路径穿越与 symlink 越界）；
 - 大小必须为 1..`WX_BRIDGE_MEDIA_MAX_BYTES`；图片仅 jpg/jpeg/png/gif/webp 且校验文件头魔数（伪装成图片的文本会被拒绝）；文件拒绝 `.exe/.bat/.cmd/.msi/.ps1/.sh/.js/.py/.app/.dmg/.apk/.jar` 等可执行/脚本扩展名，并拦截 MZ/ELF/Mach-O 二进制与 `#!` 脚本签名；语音仅 silk/amr/mp3/wav/m4a/ogg；视频仅 mp4；
 - `sha256` 写入 outbox `meta.media`；同一会话窗口内相同哈希 → `duplicate_content`；相同哈希跨会话达到群发阈值 → `broadcast_pattern`（修改 caption 不能绕过）；
 - 媒体项 `content` 保存占位文本（如 `[图片] 文件名`），供 outbox/messages 展示与侧车协议参数；**提供 caption 时，caption 会作为独立文本消息由 `OutboxService.enqueue` 同时入队**（优先级比媒体低 1，独立经过全部静态守卫与 Governor 限流），其 ID 写入媒体项 `meta.captionOutboxId`；caption 被拦截时撤销刚入队的媒体项并返回错误；媒体行 `meta.caption` 保留原说明；
 - 媒体和文本共用账号/会话额度、免打扰、风控熔断；带 `humanDelay` 的媒体在文本打字延迟外再加 1.5 秒（图片）/ 3 秒（文件、语音）/ 4 秒（视频）；
-- sidecar 通过 `POST /messages` 收到 `kind=image|file|voice|video` 与 `mediaPath`（表情包为 `kind=sticker` + `stickerId`，走 `wx stickers send --to <thread> <id>`）（表情包为 `kind=sticker` + `stickerId`，走 `wx stickers send --to <thread> <id>`）（表情包为 `kind=sticker` + `stickerId`，走 `wx stickers send --to <thread> <id>`），调用 Agent WeChat `wx messages send <thread> --image <path>` / `--file <path>` / `--voice <path>` / `--video <path>`（带幂等键）；媒体请求超时放宽到 45 秒。caption 由独立的文本 outbox 项投递，不随媒体请求发送。
+- sidecar 通过 `POST /messages` 收到 `kind=image|file|voice|video` 与 `mediaPath`（表情包为 `kind=sticker` + `stickerId`，走 `wx stickers send --to <thread> <id>`）（表情包为 `kind=sticker` + `stickerId`，走 `wx stickers send --to <thread> <id>`）（表情包为 `kind=sticker` + `stickerId`，走 `wx stickers send --to <thread> <id>`），调用 Agent WeChat `wx messages send <thread> --image <path>` / `--file <path>` / `--voice <path>` / `--video <path>`（带幂等键）；媒体请求超时放宽到 45 秒。caption 由独立的文本 outbox 项投递，不随媒体请求发送。调度器在 `MessageService.recordOutbound` 时检查 outbox `meta.agent`：Agent 运行产生的最终回答与主动工具外发在本地 `messages.role` 写入 `agent`（人工发送/CLI/规则为 `user`）；消息页用同一个时间线展示真实消息与 Agent 消息，并用 Agent 标签区分。迁移 v13 为既有消息回填 `role=agent`（依据历史 outbox `meta.agent`），并新增 `meta_json` 保存引用块、文件元数据、聊天记录预览等结构化信息。
 
 CLI 发送本地媒体：
 
@@ -215,7 +215,7 @@ CLI 会把本地文件复制到 `<coreDataDir>/media/`（0600）再交给核心�
 WX_BRIDGE_AGENT_ENABLED=1 WX_BRIDGE_AGENT_PROVIDER=mock WX_BRIDGE_ENABLE_DEV_ROUTES=1 npm run dev
 ```
 
-自动化测试覆盖：表情包入站/预览/列表/外发（sticker kind 与 v12 迁移）、引用/提及、会话状态、群成员、撤回及对应工具；工具 schema/路径安全/文件/apply_patch/bash/web_fetch、mock provider 端到端（入站→工具→outbox→持久化）、wx_* 工具、wx_send_image/wx_send_file/wx_send_voice/wx_send_video/wx_get_media、OpenAI-compatible HTTP 请求形状与两步工具回传、5xx 自动重试、命令优先于 Agent、Agent 优先于规则、群聊无 @ 默认接入、全局自动回复开关（默认开启/关闭后 Agent 与规则都不回复/手动控制台对话不受影响）、白名单；媒体测试覆盖路径越界、扩展名/大小/魔数、哈希去重与群发拦截、caption 独立文本入队与失败回滚、mock/sidecar 发送、wx_get_media 经假 sidecar 下载并再发送、Agent 文本格式化/分段；多模态测试覆盖入站图片/文件自动触发、sidecar `/media` 下载、`image_url` 请求体、非图片附件保存 inbox、多轮历史图片重放、`WX_BRIDGE_AGENT_HEADERS` 占位符替换与 `imageMessageIds`；远程媒体测试覆盖 SSRF 拦截、重定向、大小上限与成功下载。LLM 请求遇到网络错误、429 或 5xx 时默认重试 `WX_BRIDGE_AGENT_MAX_RETRIES=2` 次（200ms、400ms 退避），400/401/403 等参数或认证错误不重试。**真实链路已用 OpenCode Go 多模态模型 `deepseek-v4.1-flash` 实测文本问答、图片识别与多轮纯文本追问（绿色图片在无新附件的追问中被重放并回答“绿色”，经 outbox 投递到文件传输助手）；真实凭证未写入仓库。另已用 CLI/API 实测图片、文件、媒体 caption 发送**。另一真实微信账号入站触发 Agent 的真实设备验证仍需测试账号参与。
+自动化测试覆盖：表情包入站/预览/列表/外发（sticker kind、v12→v13 迁移）、引用回复/文件/聊天记录元数据与文件下载缓存、Agent role 标记、引用/提及、会话状态、群成员、撤回及对应工具；工具 schema/路径安全/文件/apply_patch/bash/web_fetch、mock provider 端到端（入站→工具→outbox→持久化）、wx_* 工具、wx_send_image/wx_send_file/wx_send_voice/wx_send_video/wx_get_media、OpenAI-compatible HTTP 请求形状与两步工具回传、5xx 自动重试、命令优先于 Agent、Agent 优先于规则、群聊无 @ 默认接入、全局自动回复开关（默认开启/关闭后 Agent 与规则都不回复/手动控制台对话不受影响）、白名单；媒体测试覆盖路径越界、扩展名/大小/魔数、哈希去重与群发拦截、caption 独立文本入队与失败回滚、mock/sidecar 发送、wx_get_media 经假 sidecar 下载并再发送、Agent 文本格式化/分段；多模态测试覆盖入站图片/文件自动触发、sidecar `/media` 下载、`image_url` 请求体、非图片附件保存 inbox、多轮历史图片重放、`WX_BRIDGE_AGENT_HEADERS` 占位符替换与 `imageMessageIds`；远程媒体测试覆盖 SSRF 拦截、重定向、大小上限与成功下载。LLM 请求遇到网络错误、429 或 5xx 时默认重试 `WX_BRIDGE_AGENT_MAX_RETRIES=2` 次（200ms、400ms 退避），400/401/403 等参数或认证错误不重试。**真实链路已用 OpenCode Go 多模态模型 `deepseek-v4.1-flash` 实测文本问答、图片识别与多轮纯文本追问（绿色图片在无新附件的追问中被重放并回答“绿色”，经 outbox 投递到文件传输助手）；真实凭证未写入仓库。另已用 CLI/API 实测图片、文件、媒体 caption 发送**。另一真实微信账号入站触发 Agent 的真实设备验证仍需测试账号参与。
 
 ## 7. CLI 快捷操作
 

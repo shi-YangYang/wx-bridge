@@ -440,7 +440,7 @@ export class AgentService {
       video: '[视频]',
       sticker: '[表情]',
     };
-    const isText = message.kind === 'text';
+    const isText = message.kind === 'text' || message.kind === 'chat_history';
     const isMedia = !isText && Object.prototype.hasOwnProperty.call(mediaPlaceholders, message.kind);
     if (!isText && !isMedia) return false;
     if (this.deps.config.agentAllowedWxids.length > 0 && !this.deps.config.agentAllowedWxids.includes(message.senderId)) {

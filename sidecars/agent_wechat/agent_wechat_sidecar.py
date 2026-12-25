@@ -209,6 +209,110 @@ def parse_timestamp(value) -> int:
     return int(time.time() * 1000)
 
 
+def _clip_text(value, limit: int = 500) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def normalize_quote(message: dict):
+    """把 wx 引用回复的引用块归一为展示/存档用的最小结构。"""
+    quote = message.get("quote")
+    if not isinstance(quote, dict):
+        return None
+    text = quote.get("embeddedText") or quote.get("embeddedSummary") or quote.get("text") or quote.get("summary")
+    if not isinstance(text, str) or not text.strip():
+        if quote.get("embeddedImage") is True:
+            text = "[图片]"
+        elif quote.get("embeddedSticker") is True:
+            text = "[表情]"
+        elif quote.get("embeddedVideo") is True:
+            text = "[视频]"
+        elif quote.get("embeddedVoice") is True:
+            text = "[语音]"
+        elif quote.get("embeddedLink"):
+            text = "[链接]"
+        elif quote.get("embeddedFile"):
+            text = "[文件]"
+        else:
+            text = "[引用消息]"
+    result = {
+        "senderName": _clip_text(str(quote.get("senderName") or ""), 120),
+        "text": _clip_text(str(text), 500),
+        "state": _clip_text(str(quote.get("state") or ""), 40),
+    }
+    if isinstance(quote.get("type"), int):
+        result["type"] = quote["type"]
+    if isinstance(quote.get("appMessageType"), int):
+        result["appMessageType"] = quote["appMessageType"]
+    return result
+
+
+def extract_chat_history(message: dict):
+    """读取合并转发聊天记录（appMessageType=19）；字段缺失时保留可展示的标题与正文。"""
+    raw = message.get("chatHistory")
+    if raw is None:
+        raw = message.get("chat_history")
+    if raw is None:
+        raw = message.get("chatHistoryContent")
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+            raw = parsed if isinstance(parsed, dict) else None
+        except Exception:
+            raw = None
+    if not isinstance(raw, dict):
+        raw = {}
+    title = _clip_text(str(raw.get("title") or message.get("title") or "聊天记录"), 200) or "聊天记录"
+    items = raw.get("items") or raw.get("messages") or []
+    normalized = []
+    if isinstance(items, list):
+        for item in items[:80]:
+            if not isinstance(item, dict):
+                continue
+            kind = _clip_text(str(item.get("kind") or item.get("type") or "text"), 30) or "text"
+            sender = _clip_text(str(item.get("senderName") or item.get("sender") or ""), 120)
+            sent_at = _clip_text(str(item.get("sentAtText") or item.get("sentAt") or ""), 80)
+            body = item.get("text")
+            if not isinstance(body, str) or not body.strip():
+                body = item.get("title")
+            if not isinstance(body, str) or not body.strip():
+                body = item.get("summary")
+            if not isinstance(body, str) or not body.strip():
+                fallback = {
+                    "image": "[图片]",
+                    "voice": "[语音]",
+                    "video": "[视频]",
+                    "file": "[文件]",
+                    "link": "[链接]",
+                    "sticker": "[表情]",
+                }.get(kind)
+                body = fallback or ""
+            entry = {
+                "kind": kind,
+                "senderName": sender,
+                "text": _clip_text(str(body or ""), 400),
+            }
+            if sent_at:
+                entry["sentAt"] = sent_at
+            if isinstance(item.get("fileExtension"), str) and item.get("fileExtension"):
+                entry["fileExtension"] = _clip_text(item["fileExtension"], 20)
+            if isinstance(item.get("durationSeconds"), (int, float)):
+                entry["durationSeconds"] = item["durationSeconds"]
+            normalized.append(entry)
+    result = {
+        "title": title,
+        "items": normalized,
+        "truncated": bool(raw.get("truncated")) or len(items) > len(normalized) if isinstance(items, list) else False,
+    }
+    if isinstance(raw.get("count"), int):
+        result["count"] = raw["count"]
+    elif isinstance(raw.get("itemCount"), int):
+        result["count"] = raw["itemCount"]
+    return result
+
+
 def convert_message(
     message: dict,
     account_nickname: str = "",
@@ -224,8 +328,37 @@ def convert_message(
     if not isinstance(content, str):
         content = str(content)
     kind = MESSAGE_TYPE_KIND.get(message.get("type"), "other")
+    meta = {}
     if kind == "sticker" and not content.strip():
         content = "[表情]"
+    if message.get("type") == 49:
+        try:
+            app_type = int(message.get("appMessageType")) if message.get("appMessageType") is not None else None
+        except (TypeError, ValueError):
+            app_type = None
+        if app_type == 57:
+            kind = "text"
+            quote = normalize_quote(message)
+            if quote:
+                meta["quote"] = quote
+            if not content.strip():
+                content = "[引用消息]"
+        elif app_type == 6:
+            kind = "file"
+            if not content.strip():
+                content = "[文件]"
+            link = message.get("link")
+            if isinstance(link, dict) and isinstance(link.get("title"), str) and link.get("title").strip():
+                meta["file"] = {"name": _clip_text(link.get("title"), 200)}
+        elif app_type == 19:
+            kind = "chat_history"
+            history = extract_chat_history(message)
+            meta["chatHistory"] = history
+            content = "[聊天记录] " + history.get("title", "聊天记录")
+        else:
+            kind = "other"
+            if not content.strip():
+                content = _clip_text(str(message.get("title") or message.get("body") or ""), 300)
     mentions = message.get("mentions")
     mentions = mentions if isinstance(mentions, dict) else {}
     # Agent WeChat 用 mentions.self 表示是否 @ 了账号本人。Sidecar Protocol v1
@@ -239,7 +372,7 @@ def convert_message(
     ):
         content = "@" + account_nickname + " " + content
     external_id = str(message.get("id") or message.get("serverId") or "")
-    return {
+    event = {
         "externalId": external_id or None,
         "conversationId": thread_id,
         "conversationName": conversation_name or thread_id,
@@ -251,6 +384,9 @@ def convert_message(
         "isSelf": direction == "outgoing",
         "timestamp": parse_timestamp(message.get("createdAt")),
     }
+    if meta:
+        event["meta"] = meta
+    return event
 
 
 class AgentWechatDriver:

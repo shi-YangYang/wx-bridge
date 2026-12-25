@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation } from 're
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { App as AntdApp, Button, Select } from 'antd';
 import {
+  ControlOutlined,
   DashboardOutlined,
   MessageOutlined,
   ReloadOutlined,
@@ -22,6 +23,7 @@ import { MessagesPage } from '@/pages/MessagesPage';
 import { OutboxPage } from '@/pages/OutboxPage';
 import { RiskPage } from '@/pages/RiskPage';
 import { AccountsPage } from '@/pages/AccountsPage';
+import { AgentSettingsPage } from '@/pages/AgentSettingsPage';
 
 const NAV_ITEMS = [
   { to: '/', label: '概览', icon: <DashboardOutlined />, end: true },
@@ -31,6 +33,7 @@ const NAV_ITEMS = [
 
 const SETTINGS_ITEMS = [
   { to: '/accounts', label: '账号', icon: <RobotOutlined /> },
+  { to: '/agent-settings', label: 'Agent 设置', icon: <ControlOutlined /> },
   { to: '/risk', label: '风控中心', icon: <SafetyCertificateOutlined /> },
 ];
 
@@ -158,6 +161,7 @@ function Shell() {
             <Route path="/messages" element={<MessagesPage />} />
             <Route path="/rules" element={<Navigate to="/messages" replace />} />
             <Route path="/agent" element={<Navigate to="/messages" replace />} />
+            <Route path="/agent-settings" element={<AgentSettingsPage />} />
             <Route path="/outbox" element={<OutboxPage />} />
             <Route path="/risk" element={<RiskPage />} />
             <Route path="/accounts" element={<AccountsPage />} />

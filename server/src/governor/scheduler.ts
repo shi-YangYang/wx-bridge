@@ -146,6 +146,8 @@ export class SendScheduler {
         kind: job.kind,
         mediaPath: job.mediaPath,
         timestamp: sentAt,
+        // 由 Agent 运行（最终回答或工具主动外发）产生的消息在本地 SQLite 单独标记 role=agent。
+        role: job.meta?.agent && typeof job.meta.agent === 'object' ? 'agent' : 'user',
       });
       this.outbox.markSent(job.id, sentAt, message.id, outcome.isReply);
       this.accounts.setPaceUntil(account.id, computePaceUntil(limits, sentAt, this.rng));

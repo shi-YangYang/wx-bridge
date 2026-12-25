@@ -52,8 +52,9 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 | `conversationName` | string | 否 | 会话显示名 |
 | `senderId` | string | 否（默认 = conversationId） | 发送者标识；群聊为群成员标识 |
 | `senderName` | string | 否 | 发送者显示名（用于规则模板 `{{nickname}}`） |
-| `kind` | `text \| image \| file \| voice \| video \| sticker \| other` | 否（默认 other） | `sticker` 为表情包（type 47，content 可为 `[表情]`）；仅 `text` 参与自动回复规则 |
-| `content` | string | 是（可为空串） | 文本内容；非文本可为空或描述 |
+| `kind` | `text \| image \| file \| voice \| video \| sticker \| chat_history \| other` | 否（默认 other） | `sticker` 为表情包（type 47，content 可为 `[表情]`）；`chat_history` 为合并转发的聊天记录（appMessageType 19） |
+| `meta` | object | 否 | 结构化展示元数据，核心原样存入 `messages.meta_json` 并随 `/api/messages` 返回：`quote`（引用回复）、`file`（文件名/大小/类型缓存）、`chatHistory`（标题、条目预览、truncated）等 |
+| `content` | string | 是（可为空串） | 文本内容；非文本可为空或描述。引用回复为正文文本；文件可为 `[文件]`；聊天记录为 `[聊天记录] <标题>` |
 | `isSelf` | boolean | 否（默认 false） | 自己账号发出的回声。`true` 时只入库，不触发规则与 Webhook |
 | `externalId` | string | 否 | 消息唯一标识，用于去重：`(accountId, externalId)` 重复时只处理一次 |
 | `timestamp` | number | 否 | Unix 毫秒；大于当前时间的值会被截断为当前时间 |
@@ -109,6 +110,8 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 - `voice`（record）：调用 `--voice <mediaPath>`；支持 silk/amr/mp3/wav/m4a/ogg。
 - `video`：调用 `--video <mediaPath>`；仅 mp4。
 - 非空 caption 由核心作为独立文本 outbox 项另行发送并经过 Governor；媒体请求的 `content` 只是占位/说明，不在此请求中发送。
+
+**原生适配器消息映射（type 49 appMessageType）**：`57`（引用回复）→ `kind=text`，正文在 `content`，引用发送者与引用内容在 `meta.quote`；`6`（文件）→ `kind=file`，`content=[文件]`，下载时经 `/media` 返回真实文件名与类型并缓存到 `meta.file`；`19`（合并转发的聊天记录）→ `kind=chat_history`，`meta.chatHistory={title,items:[{kind,senderName,text,sentAt?}],truncated,count?}`。type 47 表情包 → `kind=sticker`，`content=[表情]`。其他未知 type 49 归为 `other`。
 - 其他 `kind`（如 `other`）返回 `unsupported`。
 - 媒体发送超时：核心对媒体请求的 fetch 超时 45 秒，sidecar 对媒体的 `wx` 子进程超时最少 30 秒（`--command-timeout` 更大时取其值，最大 45 秒）。
 - `requestId` 复用：核心使用 outbox 记录 ID 作为同一条任务的 `requestId`，重试时保持不变；sidecar 将它作为 `wx --idempotency-key`。因此网络超时/5xx 重试不会在 Agent WeChat daemon 侧产生重复消息；新的独立消息使用新的 outbox ID。
@@ -211,4 +214,4 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 ## 4. 版本与兼容
 
 - 当前仅有 `v1`；字段新增保持向后兼容（核心忽略未知字段）。破坏性变更将使用 `/v2` 前缀或新的协议版本号并在 `CHANGELOG` 记录。
-- 当前适配器 `sidecars/agent_wechat` 已通过 17 项单元测试，并在 macOS arm64 上通过真实 Agent WeChat 账号联调（健康检查、SSE 入站/回声、经 outbox 发送文本/图片/视频，以及表情包列表/PNG 预览/GIF 表情外发与回显）；完整验证记录见 [real-device-test.md](real-device-test.md)。
+- 当前适配器 `sidecars/agent_wechat` 已通过 18 项单元测试，并在 macOS arm64 上通过真实 Agent WeChat 账号联调（健康检查、SSE 入站/回声、经 outbox 发送文本/图片/视频，以及表情包列表/PNG 预览/GIF 表情外发与回显）；完整验证记录见 [real-device-test.md](real-device-test.md)。

@@ -67,7 +67,7 @@ const RISK_TYPES: readonly RiskSignalType[] = [
   'session_expired',
   'other',
 ];
-const MESSAGE_KINDS: readonly MessageKind[] = ['text', 'image', 'file', 'voice', 'video', 'sticker', 'other'];
+const MESSAGE_KINDS: readonly MessageKind[] = ['text', 'image', 'file', 'voice', 'video', 'sticker', 'chat_history', 'other'];
 
 function toInbound(payload: unknown): InboundMessage | null {
   if (!payload || typeof payload !== 'object') return null;
@@ -88,6 +88,7 @@ function toInbound(payload: unknown): InboundMessage | null {
     content: typeof raw.content === 'string' ? raw.content : String(raw.content ?? ''),
     isSelf: raw.isSelf === true,
     timestamp: typeof raw.timestamp === 'number' && Number.isFinite(raw.timestamp) ? raw.timestamp : undefined,
+    ...(raw.meta && typeof raw.meta === 'object' && !Array.isArray(raw.meta) ? { meta: raw.meta as Record<string, unknown> } : {}),
   };
 }
 

@@ -84,10 +84,52 @@ export function registerMediaRoutes(app: FastifyInstance, bridge: Bridge): void 
   app.get('/api/messages/:id/media', async (request, reply) => {
     const { id } = request.params as { id: string };
     const message = bridge.messages.findById(id);
-    if (!message || (message.kind !== 'image' && message.kind !== 'video' && message.kind !== 'sticker')) {
+    if (!message || !['image', 'video', 'sticker', 'file', 'other'].includes(message.kind)) {
       throw notFound('message_media_not_found', '该消息没有可预览的媒体附件');
     }
-    if (message.kind === 'sticker') {
+    if (message.kind === 'file') {
+      if (message.mediaPath) {
+        const media = resolveSendableMedia(
+          message.mediaPath,
+          'file',
+          [bridge.config.agentWorkspace, bridge.config.mediaDir],
+          bridge.config.mediaMaxBytes,
+        );
+        reply.header('Cache-Control', 'private, no-store');
+        reply.header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(media.name)}`);
+        reply.type('application/octet-stream');
+        return reply.send(fs.createReadStream(media.path));
+      }
+      if (!message.externalId) throw notFound('message_media_not_found', '该文件消息没有可下载的附件');
+      const account = bridge.accounts.get(message.accountId);
+      const adapter = bridge.adapters.get(account.adapter);
+      if (typeof adapter.fetchMedia !== 'function') {
+        throw unprocessable('media_download_unsupported', '当前适配器不支持媒体下载');
+      }
+      try {
+        const downloaded = await adapter.fetchMedia(account, {
+          conversationId: message.conversationId,
+          messageId: message.externalId,
+          maxBytes: bridge.config.mediaMaxBytes,
+        });
+        const contentType = downloaded.contentType && downloaded.contentType !== 'application/octet-stream'
+          ? downloaded.contentType.split(';')[0].trim().toLowerCase()
+          : 'application/octet-stream';
+        const fileName = downloaded.filename || `file-${message.id}`;
+        const existingFile = message.meta.file && typeof message.meta.file === 'object' ? message.meta.file as Record<string, unknown> : {};
+        if (!existingFile.name) {
+          bridge.messages.patchMeta(message.id, { file: { name: fileName, size: downloaded.size, contentType } });
+        }
+        reply.header('Cache-Control', 'private, no-store');
+        reply.header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(fileName.replace(/[\r\n"\\/]/g, '_').slice(0, 180))}`);
+        reply.type(contentType);
+        return reply.send(downloaded.bytes);
+      } catch (error) {
+        if (error instanceof AdapterSendError) throw unprocessable('media_download_failed', error.message);
+        throw error;
+      }
+    }
+    if (message.kind === 'sticker' || message.kind === 'other') {
       if (message.mediaPath) {
         const media = resolveSendableMedia(
           message.mediaPath,

@@ -6,9 +6,16 @@ test('表情包与扩展协议：sticker 入站/预览、列表/预览/发送、
   const sidecar = await FakeSidecar.start();
   const stickerBytes = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('fake-sticker-jpeg')]);
   const previewBytes = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('preview')]);
+  const fileBytes = Buffer.from('%PDF-1.4 fake-protocol-file');
   const protocolCalls: Array<{ method: string; path: string; body: any }> = [];
   sidecar.mediaHandler = (body) => {
-    assert.ok(body.messageId === 'sc_sticker_1' || body.messageId === 'sc_sticker_2');
+    assert.ok(['sc_sticker_1', 'sc_sticker_2', 'sc_file_1'].includes(body.messageId));
+    if (body.messageId === 'sc_file_1') {
+      return {
+        status: 200,
+        body: { ok: true, media: { contentBase64: fileBytes.toString('base64'), contentType: 'application/pdf', filename: 'report.pdf', size: fileBytes.length, sha256: 'd'.repeat(64) } },
+      };
+    }
     return {
       status: 200,
       body: {
@@ -74,6 +81,48 @@ test('表情包与扩展协议：sticker 入站/预览、列表/预览/发送、
     assert.equal(preview.statusCode, 200, preview.body);
     assert.equal(preview.headers['content-type'], 'image/jpeg');
     assert.deepEqual(preview.rawPayload, stickerBytes);
+
+    // 引用回复：正文作为 text 入库，引用块保存在 meta_json；文件与合并聊天记录分别类型化并保留结构
+    sidecar.emit('message', {
+      conversationId: 'wxid_sticker_in', conversationName: '表情好友', conversationType: 'private',
+      senderId: 'wxid_sticker_in', senderName: '表情好友', kind: 'text', content: '我也觉得',
+      externalId: 'sc_quote_1', meta: { quote: { senderName: '阿明', text: '[图片]', state: 'embedded' } },
+    });
+    sidecar.emit('message', {
+      conversationId: 'wxid_sticker_in', conversationName: '表情好友', conversationType: 'private',
+      senderId: 'wxid_sticker_in', senderName: '表情好友', kind: 'file', content: '[文件]',
+      externalId: 'sc_file_1',
+    });
+    sidecar.emit('message', {
+      conversationId: 'wxid_sticker_in', conversationName: '表情好友', conversationType: 'private',
+      senderId: 'wxid_sticker_in', senderName: '表情好友', kind: 'chat_history', content: '[聊天记录] 群聊记录',
+      externalId: 'sc_history_1',
+      meta: { chatHistory: { title: '群聊记录', items: [{ kind: 'text', senderName: '阿明', text: '你好' }, { kind: 'image', senderName: '小红', text: '[图片]' }], truncated: false } },
+    });
+    let quoteRow: ReturnType<typeof ctx.bridge.messages.list>[number] | undefined;
+    let fileRow: ReturnType<typeof ctx.bridge.messages.list>[number] | undefined;
+    let historyRow: ReturnType<typeof ctx.bridge.messages.list>[number] | undefined;
+    await waitFor(() => {
+      const listMessages = ctx.bridge.messages.list({ accountId, conversationId: 'wxid_sticker_in', limit: 20 });
+      quoteRow = listMessages.find((message) => message.externalId === 'sc_quote_1');
+      fileRow = listMessages.find((message) => message.externalId === 'sc_file_1');
+      historyRow = listMessages.find((message) => message.externalId === 'sc_history_1');
+      return Boolean(quoteRow && fileRow && historyRow);
+    });
+    assert.equal(quoteRow!.kind, 'text');
+    assert.equal(quoteRow!.role, 'user');
+    assert.deepEqual(quoteRow!.meta.quote, { senderName: '阿明', text: '[图片]', state: 'embedded' });
+    assert.equal(fileRow!.kind, 'file');
+    assert.equal(historyRow!.kind, 'chat_history');
+    assert.deepEqual(historyRow!.meta.chatHistory, { title: '群聊记录', items: [{ kind: 'text', senderName: '阿明', text: '你好' }, { kind: 'image', senderName: '小红', text: '[图片]' }], truncated: false });
+    const fileDownload = await ctx.api('GET', `/api/messages/${fileRow!.id}/media`);
+    assert.equal(fileDownload.statusCode, 200, fileDownload.body);
+    assert.equal(fileDownload.headers['content-type'], 'application/pdf');
+    assert.match(String(fileDownload.headers['content-disposition']), /attachment; filename\*=UTF-8''report\.pdf/);
+    assert.deepEqual(fileDownload.rawPayload, fileBytes);
+    const refreshedFile = ctx.bridge.messages.findById(fileRow!.id)!;
+    assert.equal((refreshedFile.meta.file as Record<string, unknown>).name, 'report.pdf');
+    assert.equal((refreshedFile.meta.file as Record<string, unknown>).size, fileBytes.length);
 
     // 已保存表情列表 / PNG 预览
     const list = await ctx.api('GET', `/api/stickers?accountId=${accountId}`);
@@ -216,6 +265,12 @@ test('表情包与扩展协议：sticker 入站/预览、列表/预览/发送、
     assert.ok(autoReply);
     assert.equal(JSON.parse(String(autoReply.meta_json)).agent !== undefined, true);
     assert.ok(sidecar.requests.some((req) => req.path === '/media' && req.json?.messageId === 'sc_sticker_2'));
+    ctx.clock.advance(120_000);
+    await tick(ctx);
+    const autoReplyMessage = ctx.bridge.messages.list({ accountId, conversationId: 'wxid_sticker_auto', limit: 10 })
+      .find((message) => message.direction === 'out' && message.content.includes('收到：[表情]'));
+    assert.ok(autoReplyMessage, 'Agent 回复应写入统一消息时间线');
+    assert.equal(autoReplyMessage!.role, 'agent');
   } finally {
     await ctx.close();
     await sidecar.close();

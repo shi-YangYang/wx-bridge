@@ -37,7 +37,7 @@ wx-bridge 是一个单进程、自托管的 Node.js 服务，前端为同源托�
                        └──────────────────────────┘
 ```
 
-`server/src/db/` 使用 Node 24 内置 `node:sqlite`（`DatabaseSync`，WAL，外键开启）；迁移为 `PRAGMA user_version` 驱动的有序 SQL 列表（`migrations.ts`），每个迁移在事务中执行。数据库文件默认 `data/wx-bridge.sqlite`（CLI 管理时为 `~/.local/share/wx-bridge/core/wx-bridge.sqlite`）。当前 schema 版本 12（v2 新增 `rule_once` 表与 `webhook_deliveries.next_attempt_at` 持久化重试计划；v3 新增以 `(account_id, wxid)` 为主键的 `users` 用户目录、旧消息回填与消息插入触发器；v4 新增 `users` 的 `note/tags_json/profile_json` 与 `user_memories` 用户记忆表；v5 新增 `onebot_entities` OneBot v11 数字 ID 映射表；v6 新增 `agent_sessions`、`agent_messages`、`agent_runs`；v7 重建 `outbox`，扩展 `kind` 为 `text/image/file` 并增加 `media_path`；v8 为 `messages` 增加 `media_path` 供出站图片预览；v9 扩展 `outbox.kind` 支持 `voice/video`；v10 为 `agent_runs` 增加 `attachment_message_ids` 保存运行附件 ID 以支持多轮图片上下文；v11 合并历史出站消息与自身回声重复并回填 external_id；v12 重建 outbox 扩展 `kind=sticker` 并保留外键级联删除）。
+`server/src/db/` 使用 Node 24 内置 `node:sqlite`（`DatabaseSync`，WAL，外键开启）；迁移为 `PRAGMA user_version` 驱动的有序 SQL 列表（`migrations.ts`），每个迁移在事务中执行。数据库文件默认 `data/wx-bridge.sqlite`（CLI 管理时为 `~/.local/share/wx-bridge/core/wx-bridge.sqlite`）。当前 schema 版本 13（v2 新增 `rule_once` 表与 `webhook_deliveries.next_attempt_at` 持久化重试计划；v3 新增以 `(account_id, wxid)` 为主键的 `users` 用户目录、旧消息回填与消息插入触发器；v4 新增 `users` 的 `note/tags_json/profile_json` 与 `user_memories` 用户记忆表；v5 新增 `onebot_entities` OneBot v11 数字 ID 映射表；v6 新增 `agent_sessions`、`agent_messages`、`agent_runs`；v7 重建 `outbox`，扩展 `kind` 为 `text/image/file` 并增加 `media_path`；v8 为 `messages` 增加 `media_path` 供出站图片预览；v9 扩展 `outbox.kind` 支持 `voice/video`；v10 为 `agent_runs` 增加 `attachment_message_ids` 保存运行附件 ID 以支持多轮图片上下文；v11 合并历史出站消息与自身回声重复并回填 external_id；v12 重建 outbox 扩展 `kind=sticker` 并保留外键级联删除；v13 为 `messages` 增加 `role`（user/agent/system，按历史 outbox `meta.agent` 回填 Agent 消息）与 `meta_json` 结构元数据）。
 
 ## 2. 关键数据流
 
@@ -132,7 +132,7 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 | `agent_sessions` | 每个 `(account_id, conversation_id)` 一个服务端 Agent 会话 | 主键 `id`；唯一 `(account_id, conversation_id)`；账号级联删除 |
 | `agent_messages` | Agent 会话消息（user/assistant/tool 与 tool_calls） | 主键 `id`；`(session_id, created_at)`；会话级联删除 |
 | `agent_runs` | 每次 Agent 运行（输入、状态、回复、错误、步数、outbox、投递错误） | 主键 `id`；`(session_id, created_at)`、`(status, created_at)`；会话级联删除 |
-| `messages` | 已发生的入站/出站消息（出站仅成功发送时写入；v8 起出站媒体记录 `media_path`） | 唯一 `(account_id, external_id)` 部分索引；`(account_id, conversation_id, created_at)`；`created_at` |
+| `messages` | 已发生的入站/出站消息（出站仅成功发送时写入；v8 起出站媒体记录 `media_path`；v13 起 `role` 区分 user/agent/system、`meta_json` 保存引用/文件/聊天记录结构） | 唯一 `(account_id, external_id)` 部分索引；`(account_id, conversation_id, created_at)`；`created_at` |
 | `rules` | 自动回复规则 | 主键 `id` |
 | `rule_hits` | 规则命中历史（冷却/日上限/一次性判定依据） | `(rule_id, conversation_id, hit_at)`、`(rule_id, hit_at)`，规则级联删除 |
 | `rule_once` | 一次性规则（`oncePerConversation`）的永久命中标记，与滚动清理的 `rule_hits` 分离 | 主键 `(rule_id, conversation_id)`，`rule_id` 级联删除；删除账号时清理该账号会话的记录 |
@@ -236,7 +236,7 @@ OneBot 事件由 `EventBus` 的入站 `message` 事件转换（`message.private`
 - **新传输**：实现 Sidecar Protocol v1 的 sidecar 即可，无需修改核心。若需要新的入站事件类型或消息种类，在协议中扩展字段并同步 `SidecarAdapter` 与 `MessageKind`。
 - **新规则能力**：`RuleService` 的 `matchesText / scopeApplies / renderReply` 均为纯函数，可独立扩展匹配器或模板变量并补单测。
 - **新策略维度**：`evaluateSend` 为纯函数；新增判定时同步扩展 `PolicyContext`、`buildWindowCounts`、`InsightsService` 与测试。
-- **统一消息工作区**：`/messages` 左侧为一份微信会话列表，右侧聊天头部提供「聊天 / Agent」视图切换；「聊天」展示真实微信消息与视频播放器，「Agent」复用 `components/AgentViews.tsx` 展示会话轨迹、工具执行记录、控制台测试对话与清除记录；页头保留唯一「自动回复」按钮与「Agent 详情」抽屉（运行记录、工具目录）；旧 `/agent`、`/rules` 路由重定向到 `/messages`；共享逻辑在 `components/ui.tsx` 与 `state/AppState.tsx`。
+- **统一消息时间线**：`/messages` 左侧一份微信会话列表，右侧单一时间线同时展示真实消息、排队中的 outbox 与 Agent 回复，不再有聊天/Agent 页签；出站消息按 `role=agent` 显示 Agent 标签。时间线渲染引用块（`meta.quote`）、文件下载卡片（`kind=file`，`meta.file` 缓存名称）、合并聊天记录卡片（`kind=chat_history`，`meta.chatHistory`）、表情包与图片/视频；旧数据中可下载的未知附件回退尝试内联预览。页头仅保留 `Agent 设置` 入口，独立页面 `/agent-settings`（同时挂在设置侧栏）集中放置全局自动回复开关、运行记录与工具目录；旧 `/agent`、`/rules` 重定向 `/messages`；共享逻辑在 `components/ui.tsx`、`components/AgentViews.tsx` 与 `state/AppState.tsx`。
 
 ## 8. 已知设计取舍
 

@@ -452,4 +452,14 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX idx_outbox_conv ON outbox(account_id, conversation_id, created_at);
   CREATE INDEX idx_outbox_created ON outbox(account_id, created_at);
   `,
+  `
+  -- v13：消息区分发送角色（Agent 外发单独标记 role=agent），并保存引用/文件/聊天记录等结构元数据。
+  ALTER TABLE messages ADD COLUMN role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'agent', 'system'));
+  ALTER TABLE messages ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}';
+  UPDATE messages SET role = 'agent'
+  WHERE id IN (
+    SELECT message_id FROM outbox
+    WHERE message_id IS NOT NULL AND json_extract(meta_json, '$.agent') IS NOT NULL
+  );
+  `,
 ];
