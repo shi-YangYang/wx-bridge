@@ -272,7 +272,12 @@ export class SidecarAdapter implements MessagingAdapter {
     }
   }
 
-  async send(account: Account, to: string, content: string, options?: { kind?: 'text' | 'image' | 'file'; mediaPath?: string | null }): Promise<SendResult> {
+  async send(
+    account: Account,
+    to: string,
+    content: string,
+    options?: { kind?: 'text' | 'image' | 'file'; mediaPath?: string | null; requestId?: string },
+  ): Promise<SendResult> {
     const conn = this.conns.get(account.id);
     if (!conn || !conn.connected) throw new AdapterSendError('offline', 'sidecar 未连接');
     let response: Response;
@@ -285,7 +290,9 @@ export class SidecarAdapter implements MessagingAdapter {
           kind: options?.kind ?? 'text',
           content,
           ...(options?.mediaPath ? { mediaPath: options.mediaPath } : {}),
-          requestId: newId('req'),
+          // 同一条 outbox 任务在重试时复用 requestId；sidecar 将其作为 wx --idempotency-key，
+          // 避免“已送达但响应超时”后重试造成重复外发。
+          requestId: options?.requestId ?? newId('req'),
         }),
         signal: AbortSignal.timeout(options?.kind && options.kind !== 'text' ? 45_000 : 15_000),
       });

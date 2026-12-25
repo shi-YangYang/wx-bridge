@@ -118,8 +118,9 @@ export interface OutboxItem {
   id: string;
   accountId: string;
   conversationId: string;
-  kind: 'text';
+  kind: 'text' | 'image' | 'file';
   content: string;
+  mediaPath: string | null;
   source: OutboxSource;
   priority: number;
   status: OutboxStatus;
@@ -135,6 +136,63 @@ export interface OutboxItem {
   createdAt: number;
   updatedAt: number;
   sentAt: number | null;
+}
+
+export interface AgentProviderInfo {
+  name: string;
+  model: string;
+  baseUrl: string | null;
+}
+
+export interface AgentToolInfo {
+  name: string;
+  description: string;
+  source: 'dsh-sdk' | 'wx-bridge';
+  parameters: Record<string, unknown>;
+}
+
+export interface AgentToolsResponse {
+  enabled: boolean;
+  configured: boolean;
+  provider: AgentProviderInfo;
+  tools: AgentToolInfo[];
+}
+
+export interface AgentSession {
+  id: string;
+  accountId: string;
+  conversationId: string;
+  conversationType: 'private' | 'group';
+  messageCount: number;
+  lastMessageAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AgentToolCall {
+  id: string;
+  type: 'function';
+  function: { name: string; arguments: string };
+}
+
+export interface AgentMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'tool';
+  content: string;
+  toolCalls: AgentToolCall[];
+  toolCallId: string | null;
+  name: string | null;
+  createdAt: number;
+}
+
+export interface AgentChatResult {
+  runId: string;
+  sessionId: string;
+  reply: string;
+  steps: number;
+  toolCalls: Array<{ name: string; ok: boolean; output: string }>;
+  outboxId?: string;
+  deliveryError?: string;
 }
 
 export interface ApiToken {

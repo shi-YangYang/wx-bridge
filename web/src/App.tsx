@@ -5,6 +5,7 @@ import { App as AntdApp, Button, Select } from 'antd';
 import {
   ApiOutlined,
   DashboardOutlined,
+  DeploymentUnitOutlined,
   LogoutOutlined,
   MessageOutlined,
   RobotOutlined,
@@ -24,11 +25,13 @@ import { OutboxPage } from '@/pages/OutboxPage';
 import { RiskPage } from '@/pages/RiskPage';
 import { AccountsPage } from '@/pages/AccountsPage';
 import { IntegrationsPage } from '@/pages/IntegrationsPage';
+import { AgentPage } from '@/pages/AgentPage';
 
 const NAV_ITEMS = [
   { to: '/', label: '概览', icon: <DashboardOutlined />, end: true },
   { to: '/messages', label: '消息', icon: <MessageOutlined /> },
   { to: '/rules', label: '自动回复', icon: <ThunderboltOutlined /> },
+  { to: '/agent', label: 'Agent', icon: <DeploymentUnitOutlined /> },
   { to: '/outbox', label: '发送队列', icon: <SendOutlined />, badge: 'pending' as const },
   { to: '/risk', label: '风控中心', icon: <SafetyCertificateOutlined /> },
   { to: '/accounts', label: '账号', icon: <RobotOutlined /> },
@@ -146,6 +149,7 @@ function Shell() {
             <Route path="/risk" element={<RiskPage />} />
             <Route path="/accounts" element={<AccountsPage />} />
             <Route path="/integrations" element={<IntegrationsPage />} />
+            <Route path="/agent" element={<AgentPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </main>

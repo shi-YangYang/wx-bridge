@@ -78,6 +78,41 @@ test('Sidecar 适配器：图片经 outbox 以 kind=image + mediaPath 发给 sid
   }
 });
 
+test('Sidecar 适配器：发送重试复用同一 outbox requestId（稳定幂等键）', async () => {
+  const sidecar = await FakeSidecar.start();
+  const ctx = await createTestApp();
+  let calls = 0;
+  sidecar.sendHandler = () => {
+    calls += 1;
+    if (calls === 1) return { status: 200, body: { ok: false, error: { code: 'transient', message: '模拟响应超时' } } };
+    return { status: 200, body: { ok: true, messageId: 'sc_retry_ok' } };
+  };
+  try {
+    const account = await registerSidecar(ctx, sidecar);
+    await waitFor(async () => (await accountOf(ctx, account.id)).status === 'online');
+    const queued = await ctx.api('POST', '/api/messages/send', { conversationId: 'wxid_retry', text: '重试也只发一次' });
+    assert.equal(queued.statusCode, 202, queued.body);
+    const outboxId = queued.json().outbox.id;
+    await tick(ctx);
+    let item = await outboxOf(ctx, outboxId);
+    assert.equal(item.status, 'pending');
+    assert.equal(item.attempts, 1);
+    ctx.clock.advance(6000);
+    await tick(ctx);
+    item = await outboxOf(ctx, outboxId);
+    assert.equal(item.status, 'sent');
+    assert.equal(item.attempts, 2);
+    const posts = sidecar.requests.filter((request) => request.method === 'POST' && request.path === '/messages');
+    assert.equal(posts.length, 2);
+    assert.equal(posts[0].json.requestId, outboxId);
+    assert.equal(posts[1].json.requestId, outboxId);
+    assert.equal(posts[0].json.requestId, posts[1].json.requestId);
+  } finally {
+    await sidecar.close();
+    await ctx.close();
+  }
+});
+
 test('Sidecar 适配器：连接认证、SSE 入站、规则回复经队列发送、去重、断线离线与重连恢复', async () => {
   const sidecar = await FakeSidecar.start();
   const ctx = await createTestApp();

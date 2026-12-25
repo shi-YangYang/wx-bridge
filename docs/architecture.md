@@ -13,8 +13,8 @@ wx-bridge 是一个单进程、自托管的 Node.js 服务，前端为同源托�
 ┌───────────────────────────────────▼──────────────────────────────────────────┐
 │ Fastify 5（server/src/app.ts）                                                │
 │  认证钩子：管理 Cookie/Bearer、Bot Token（/api/v1/*）                          │
-│  路由：auth · accounts · messages · rules · outbox · integrations · overview  │
-│        bot-api · events(SSE) · dev(仅开发路由开关)                             │
+│  路由：auth · accounts · messages · rules · agent · outbox · integrations     │
+│        overview · bot-api · events(SSE) · dev(仅开发路由开关)                  │
 ├──────────────────────────────────────────────────────────────────────────────┤
 │ Bridge 组合根（server/src/bridge.ts）                                          │
 │  AccountService   账号状态机 / 风控熔断 / 风险事件                              │
@@ -96,7 +96,7 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 
 ### 2.5 管理端实时更新
 
-`EventBus` 事件类型：`message / account / rule / outbox / risk / webhook`。`GET /api/events` 以 SSE 推送给已认证的管理端；前端 `useBridgeEvents` 在收到任意事件后 120ms 防抖失效全部非会话查询（React Query 重新拉取），SSE 作为「失效信号」而非数据源。
+`EventBus` 事件类型：`message / account / rule / outbox / risk / webhook / agent`。`GET /api/events` 以 SSE 推送给已认证的管理端；前端 `useBridgeEvents` 在收到任意事件后 120ms 防抖失效全部非会话查询（React Query 重新拉取），SSE 作为「失效信号」而非数据源。
 
 ## 3. 账号状态机
 
@@ -226,7 +226,7 @@ OneBot 事件由 `EventBus` 的入站 `message` 事件转换（`message.private`
 - **新传输**：实现 Sidecar Protocol v1 的 sidecar 即可，无需修改核心。若需要新的入站事件类型或消息种类，在协议中扩展字段并同步 `SidecarAdapter` 与 `MessageKind`。
 - **新规则能力**：`RuleService` 的 `matchesText / scopeApplies / renderReply` 均为纯函数，可独立扩展匹配器或模板变量并补单测。
 - **新策略维度**：`evaluateSend` 为纯函数；新增判定时同步扩展 `PolicyContext`、`buildWindowCounts`、`InsightsService` 与测试。
-- **插件化前端**：页面按路由拆分；共享逻辑在 `components/ui.tsx` 与 `state/AppState.tsx`。
+- **插件化前端**：页面按路由拆分（新增 `/agent` 页面展示 Provider/工具目录、会话轨迹、重置与测试运行，直接走 `/api/agent/*` 管理 API）；共享逻辑在 `components/ui.tsx` 与 `state/AppState.tsx`。
 
 ## 8. 已知设计取舍
 

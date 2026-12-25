@@ -1,0 +1,53 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { migrate } from '../src/db/index.js';
+import { MIGRATIONS } from '../src/db/migrations.js';
+
+test('迁移 v7：从 v6 重建 outbox 时保留历史发送记录与幂等索引，并允许 image/file', () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON');
+  for (let index = 0; index < 6; index += 1) db.exec(MIGRATIONS[index]);
+  db.exec('PRAGMA user_version = 6');
+  db.prepare('INSERT INTO accounts (id, name, adapter, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+    .run('acc_migrate', '迁移测试', 'mock', 1000, 1000);
+  db.prepare(`
+    INSERT INTO outbox (id, account_id, conversation_id, kind, content, source, priority, status, not_before, next_attempt_at,
+                        idempotency_key, meta_json, created_at, updated_at, sent_at, sent_as_reply)
+    VALUES (?, ?, ?, 'text', ?, 'api', 5, 'sent', ?, ?, ?, ?, ?, ?, ?, 1)
+  `).run('out_old', 'acc_migrate', 'wxid_old', '历史文本', 1000, 1000, 'old-key', '{"old":true}', 1000, 1005, 1005);
+
+  migrate(db);
+  assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 7);
+  const old = db.prepare('SELECT * FROM outbox WHERE id = ?').get('out_old') as Record<string, unknown>;
+  assert.equal(old.kind, 'text');
+  assert.equal(old.media_path, null);
+  assert.equal(old.content, '历史文本');
+  assert.equal(old.status, 'sent');
+  assert.equal(old.sent_as_reply, 1);
+  assert.deepEqual(JSON.parse(String(old.meta_json)), { old: true });
+
+  db.prepare(`
+    INSERT INTO outbox (id, account_id, conversation_id, kind, content, media_path, source, priority, status, not_before, next_attempt_at,
+                        idempotency_key, meta_json, created_at, updated_at)
+    VALUES ('out_img', 'acc_migrate', 'wxid_old', 'image', '图片', '/tmp/pic.png', 'api', 5, 'pending', 2000, 2000,
+            'img-key', '{"media":{"sha256":"abc"}}', 2000, 2000)
+  `).run();
+  const img = db.prepare('SELECT kind, media_path FROM outbox WHERE id = ?').get('out_img') as Record<string, unknown>;
+  assert.equal(img.kind, 'image');
+  assert.equal(img.media_path, '/tmp/pic.png');
+  assert.throws(() => {
+    db.prepare(`
+      INSERT INTO outbox (id, account_id, conversation_id, kind, content, source, priority, status, not_before, next_attempt_at, created_at, updated_at)
+      VALUES ('out_bad', 'acc_migrate', 'wxid_old', 'voice', 'x', 'api', 5, 'pending', 2000, 2000, 2000, 2000)
+    `).run();
+  }, /CHECK constraint failed/);
+  assert.throws(() => {
+    db.prepare(`
+      INSERT INTO outbox (id, account_id, conversation_id, kind, content, source, priority, status, not_before, next_attempt_at,
+                          idempotency_key, created_at, updated_at)
+      VALUES ('out_dup', 'acc_migrate', 'wxid_old', 'text', '重复键', 'api', 5, 'pending', 2000, 2000, 'old-key', 2000, 2000)
+    `).run();
+  }, /UNIQUE constraint failed/);
+  db.close();
+});

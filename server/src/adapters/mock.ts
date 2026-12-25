@@ -54,7 +54,7 @@ export class MockAdapter implements MessagingAdapter {
     return this.states.get(accountId)?.connected === true;
   }
 
-  async send(account: Account, _to: string, _content: string, _options?: { kind?: string; mediaPath?: string | null }): Promise<SendResult> {
+  async send(account: Account, _to: string, _content: string, _options?: { kind?: string; mediaPath?: string | null; requestId?: string }): Promise<SendResult> {
     const state = this.states.get(account.id);
     if (!state || !state.connected) throw new AdapterSendError('offline', '模拟适配器未连接');
     const fault = this.faults.get(account.id)?.shift();

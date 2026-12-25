@@ -68,6 +68,7 @@ Bot API 发送 ─┼─▶ OutboxService.enqueue（静态守卫）─▶ outbox
 - **额度计数**：只统计 `outbox` 中 `status='sent'` 且 `sent_at` 落在滚动窗口内的记录（分钟 60s、小时 1h、24 小时）。消息被拦截/过期/取消都不消耗额度。主动消息计数使用发送时记录的 `sent_as_reply=0`。
 - **拟人节奏**：规则回复在入队时加入打字延迟 `clamp(800 + 45×字符数, 1200, 5000) ms + 随机抖动(0..jitterMs)` 作为 `notBefore`；每条成功发送后设置 `paceUntil = sentAt + minGapMs + 随机抖动(0..jitterMs)`，跨会话也保持最小间隔。
 - **串行**：单账号同一时刻最多一个 in-flight 发送；进程重启时把遗留 `sending` 复位为 `pending`，不会重复发已成功的消息（成功才写 `sent`）。
+- **重试幂等**：调度器把 outbox 记录 `id` 作为 `requestId` 传给适配器，sidecar 再用它作为 `wx --idempotency-key`；同一条任务超时/5xx 重试复用同一键，避免“微信已送达但响应超时”造成重复发送（attempts 仍累计，最终以一次 `sent` 记账）。
 - **回复不补发**：自动回复超过 `replyTtlMs`（默认 5 分钟）未发出就会过期；深夜收到、免打扰结束前会过期的回复直接过期，不第二天再回。
 
 ### 2.3 风控熔断（信号层面）

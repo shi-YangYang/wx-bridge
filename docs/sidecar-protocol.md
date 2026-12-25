@@ -107,6 +107,7 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 - `file`：同上，调用 `--file <mediaPath>`；可执行/脚本扩展名由核心入队守卫拒绝。
 - 其他 `kind`（voice/video/other 等）返回 `unsupported`。
 - 媒体发送超时：核心对媒体请求的 fetch 超时 45 秒，sidecar 对媒体的 `wx` 子进程超时最少 30 秒（`--command-timeout` 更大时取其值，最大 45 秒）。
+- `requestId` 复用：核心使用 outbox 记录 ID 作为同一条任务的 `requestId`，重试时保持不变；sidecar 将它作为 `wx --idempotency-key`。因此网络超时/5xx 重试不会在 Agent WeChat daemon 侧产生重复消息；新的独立消息使用新的 outbox ID。
 
 成功响应（HTTP 200）：
 

@@ -101,6 +101,7 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
         maxChars: effectiveLimits(context.account, deps.config.timezone).content.maxChars,
         priority: 5,
         maxParts: 4,
+        humanDelay: true,
         meta: { agent: { runId: context.runId, sessionId: context.sessionId, tool: 'wx_send_message' } },
       });
       if (delivery.outboxIds.length === 0) throw new Error(delivery.deliveryError || '消息入队失败');

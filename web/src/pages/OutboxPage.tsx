@@ -69,9 +69,21 @@ function OutboxContent({ accountId }: { accountId: string }) {
       dataIndex: 'content',
       render: (value: string, item) => (
         <div>
-          <Tooltip title={<span style={{ whiteSpace: 'pre-wrap' }}>{value}</span>}>
-            <span style={{ fontWeight: 500 }}>{truncate(value.replace(/\n/g, ' ↵ '), 42)}</span>
-          </Tooltip>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, maxWidth: '100%' }}>
+            {item.kind !== 'text' ? (
+              <Tag color={item.kind === 'image' ? 'blue' : 'purple'} bordered={false} style={{ marginInlineEnd: 0, flex: '0 0 auto' }}>
+                {item.kind === 'image' ? '图片' : '文件'}
+              </Tag>
+            ) : null}
+            <Tooltip title={<span style={{ whiteSpace: 'pre-wrap' }}>{value}</span>}>
+              <span style={{ fontWeight: 500 }}>{truncate(value.replace(/\n/g, ' ↵ '), 42)}</span>
+            </Tooltip>
+          </span>
+          {item.mediaPath ? (
+            <div className="wb-muted wb-mono" style={{ marginTop: 2, wordBreak: 'break-all' }} title={item.mediaPath}>
+              {truncate(item.mediaPath, 54)}
+            </div>
+          ) : null}
           <div className="wb-muted wb-mono" style={{ marginTop: 2 }}>
             {item.id}
           </div>
