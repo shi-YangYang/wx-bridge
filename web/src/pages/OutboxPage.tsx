@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Popconfirm, Segmented, Table, Tag, Tooltip } from 'antd';
+import { App, Button, Input, Modal, Popconfirm, Segmented, Table, Tag, Tooltip } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { SendOutlined } from '@ant-design/icons';
+import { PictureOutlined, SendOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import { formatDateTime, formatRelative, formatShort, OUTBOX_STATUS_META, reasonText, SOURCE_LABEL, truncate } from '@/lib/format';
 import type { OutboxItem, OutboxStatus } from '@/lib/types';
@@ -10,6 +10,15 @@ import { useAppState } from '@/state/AppState';
 import { EmptyState, ErrorState, LoadingBlock, NoAccountState, PageHeader } from '@/components/ui';
 
 type FilterKey = 'all' | 'pending' | 'sent' | 'failed' | 'blocked' | 'expired' | 'cancelled';
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(new Error('读取本地文件失败'));
+    reader.readAsDataURL(file);
+  });
+}
 
 export function OutboxPage() {
   const { selectedId } = useAppState();
@@ -28,6 +37,11 @@ function OutboxContent({ accountId }: { accountId: string }) {
   const { message: toast } = App.useApp();
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState<FilterKey>('all');
+  const [mediaOpen, setMediaOpen] = useState(false);
+  const [mediaKind, setMediaKind] = useState<'image' | 'file'>('image');
+  const [mediaFile, setMediaFile] = useState<File | null>(null);
+  const [mediaTarget, setMediaTarget] = useState('');
+  const [mediaCaption, setMediaCaption] = useState('');
 
   const query = useQuery({
     queryKey: ['outbox', accountId, filter],
@@ -50,6 +64,38 @@ function OutboxContent({ accountId }: { accountId: string }) {
     onSuccess: () => {
       toast.success('已重新加入发送队列');
       void queryClient.invalidateQueries({ queryKey: ['outbox'] });
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
+  const mediaSendMutation = useMutation({
+    mutationFn: async () => {
+      if (!mediaFile) throw new Error('请选择要发送的文件');
+      const target = mediaTarget.trim();
+      if (!target) throw new Error('请输入目标会话 ID');
+      const contentBase64 = await readFileAsDataUrl(mediaFile);
+      const uploaded = await api<{ media: { mediaPath: string; name: string } }>('/api/media', {
+        method: 'POST',
+        body: { fileName: mediaFile.name, kind: mediaKind, contentBase64 },
+      });
+      return api('/api/messages/send', {
+        method: 'POST',
+        body: {
+          accountId,
+          conversationId: target,
+          kind: mediaKind,
+          mediaPath: uploaded.media.mediaPath,
+          ...(mediaCaption.trim() ? { text: mediaCaption.trim() } : {}),
+        },
+      });
+    },
+    onSuccess: () => {
+      toast.success('媒体已上传并进入发送队列');
+      setMediaOpen(false);
+      setMediaFile(null);
+      setMediaTarget('');
+      setMediaCaption('');
+      void queryClient.invalidateQueries({ queryKey: ['outbox'] });
+      void queryClient.invalidateQueries({ queryKey: ['overview'] });
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
@@ -197,6 +243,11 @@ function OutboxContent({ accountId }: { accountId: string }) {
       <PageHeader
         title="发送队列"
         description="所有外发消息都会先进入队列，由风控策略决定立即发送、延迟还是拦截；这里保留每条消息的最终状态与原因。"
+        actions={
+          <Button type="primary" icon={<PictureOutlined />} onClick={() => setMediaOpen(true)}>
+            发送图片/文件
+          </Button>
+        }
       />
       <div className="wb-stack">
         <div className="wb-card wb-card-pad" style={{ paddingBottom: 14 }}>
@@ -242,6 +293,64 @@ function OutboxContent({ accountId }: { accountId: string }) {
           </div>
         )}
       </div>
+      <Modal
+        open={mediaOpen}
+        title="发送图片/文件"
+        okText="上传并入队"
+        cancelText="取消"
+        confirmLoading={mediaSendMutation.isPending}
+        onOk={() => mediaSendMutation.mutate()}
+        onCancel={() => {
+          if (!mediaSendMutation.isPending) setMediaOpen(false);
+        }}
+        destroyOnHidden
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <Segmented<'image' | 'file'>
+            value={mediaKind}
+            onChange={(value) => {
+              setMediaKind(value);
+              setMediaFile(null);
+            }}
+            options={[
+              { label: '图片', value: 'image' },
+              { label: '文件', value: 'file' },
+            ]}
+          />
+          <Input
+            value={mediaTarget}
+            onChange={(event) => setMediaTarget(event.target.value)}
+            placeholder="目标会话 ID（wxid_… 或群 ID）"
+            disabled={mediaSendMutation.isPending}
+          />
+          <input
+            key={`${mediaKind}-${mediaOpen ? 'open' : 'closed'}`}
+            type="file"
+            accept={mediaKind === 'image' ? '.jpg,.jpeg,.png,.gif,.webp' : undefined}
+            onChange={(event) => setMediaFile(event.target.files?.[0] ?? null)}
+            disabled={mediaSendMutation.isPending}
+            aria-label={mediaKind === 'image' ? '选择图片' : '选择文件'}
+            style={{ fontSize: 13 }}
+          />
+          <div className="wb-muted" style={{ fontSize: 12 }}>
+            {mediaKind === 'image'
+              ? '图片仅支持 jpg/jpeg/png/gif/webp；默认单文件上限 25 MiB。'
+              : '文件不能是 exe/bat/sh/js/py/app/dmg/apk/jar 等可执行或脚本类型；默认单文件上限 25 MiB。'}
+            文件会上传到核心私有媒体目录，经 outbox 与发送 Governor 校验后发送。
+          </div>
+          <Input
+            value={mediaCaption}
+            onChange={(event) => setMediaCaption(event.target.value)}
+            placeholder="说明（可选，仅作为队列/消息记录，不会单独发送为文本）"
+            disabled={mediaSendMutation.isPending}
+          />
+          {mediaFile ? (
+            <span className="wb-muted" style={{ fontSize: 12 }}>
+              已选择：{mediaFile.name} · {Math.max(1, Math.round(mediaFile.size / 1024))} KB
+            </span>
+          ) : null}
+        </div>
+      </Modal>
     </>
   );
 }

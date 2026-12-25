@@ -1,11 +1,11 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { unprocessable } from '../domain/errors.js';
 import type { OutboxKind } from '../domain/types.js';
 
-const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp']);
-const BLOCKED_FILE_EXTENSIONS = new Set([
+export const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp']);
+export const BLOCKED_FILE_EXTENSIONS = new Set([
   '.exe', '.bat', '.cmd', '.com', '.msi', '.scr', '.pif', '.ps1', '.vbs', '.js', '.mjs', '.cjs',
   '.sh', '.bash', '.zsh', '.command', '.app', '.dmg', '.pkg', '.deb', '.rpm', '.apk', '.jar',
 ]);
@@ -72,4 +72,75 @@ export function resolveSendableMedia(
   }
   const sha256 = createHash('sha256').update(fs.readFileSync(realFile)).digest('hex');
   return { kind, path: realFile, name, size: stat.size, sha256 };
+}
+
+export interface MediaUploadInput {
+  fileName: string;
+  kind: 'image' | 'file';
+  contentBase64: string;
+}
+
+export interface StoredMediaUpload {
+  kind: 'image' | 'file';
+  mediaPath: string;
+  name: string;
+  size: number;
+  sha256: string;
+}
+
+/** 校验上传文件名与媒体类型，返回去掉路径后的安全 basename 与扩展名。 */
+export function sanitizeMediaFileName(fileName: string, kind: 'image' | 'file'): { base: string; ext: string } {
+  const raw = String(fileName ?? '').replace(/\\/g, '/');
+  const base = path.posix.basename(raw).replace(/[\x00-\x1f\x7f]/g, '').trim();
+  if (!base || base === '.' || base === '..') throw unprocessable('invalid_file_name', 'fileName 不能为空');
+  const ext = path.extname(base).toLowerCase();
+  if (kind === 'image' && !IMAGE_EXTENSIONS.has(ext)) {
+    throw unprocessable('unsupported_image_type', '图片仅支持 jpg/jpeg/png/gif/webp', { extension: ext });
+  }
+  if (kind === 'file' && BLOCKED_FILE_EXTENSIONS.has(ext)) {
+    throw unprocessable('unsupported_file_type', `出于安全考虑不支持外发 ${ext || '无扩展名'} 文件`, { extension: ext });
+  }
+  return { base, ext };
+}
+
+/**
+ * 管理 API 的媒体上传：接收 Base64（可带 data: URL 前缀），写入私有媒体目录 `uploads/`，
+ * 供不支持访问服务端本地路径的远程调用方随后以 mediaPath 入队。仍然执行同样的类型/大小校验。
+ */
+export function storeUploadedMedia(
+  config: { mediaDir: string; mediaMaxBytes: number },
+  input: MediaUploadInput,
+): StoredMediaUpload {
+  const { base } = sanitizeMediaFileName(input.fileName, input.kind);
+  let payload = String(input.contentBase64 ?? '').trim();
+  if (payload.startsWith('data:')) {
+    const comma = payload.indexOf(',');
+    if (comma <= 0) throw unprocessable('invalid_media_upload', 'contentBase64 的 data URL 不合法');
+    payload = payload.slice(comma + 1);
+  }
+  payload = payload.replace(/\s+/g, '');
+  if (!payload || !/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) {
+    throw unprocessable('invalid_media_upload', 'contentBase64 不是合法 Base64');
+  }
+  if (payload.length > Math.ceil((config.mediaMaxBytes * 4) / 3) + 8) {
+    throw unprocessable('media_too_large', `媒体文件超过上限 ${config.mediaMaxBytes} 字节`, { maxBytes: config.mediaMaxBytes });
+  }
+  const bytes = Buffer.from(payload, 'base64');
+  if (bytes.length === 0) throw unprocessable('empty_media', '媒体文件不能为空');
+  if (bytes.length > config.mediaMaxBytes) {
+    throw unprocessable('media_too_large', `媒体文件超过上限 ${config.mediaMaxBytes} 字节`, { maxBytes: config.mediaMaxBytes, size: bytes.length });
+  }
+  const uploadsDir = path.join(config.mediaDir, 'uploads');
+  fs.mkdirSync(uploadsDir, { recursive: true, mode: 0o700 });
+  const safeBase = base.replace(/[^\w.\-\u4e00-\u9fff ]/gu, '_').slice(0, 80) || 'upload';
+  const storedName = `upl_${Date.now()}_${randomBytes(6).toString('hex')}_${safeBase}`;
+  const mediaPath = path.join(uploadsDir, storedName);
+  fs.writeFileSync(mediaPath, bytes, { mode: 0o600, flag: 'wx' });
+  return {
+    kind: input.kind,
+    mediaPath: fs.realpathSync(mediaPath),
+    name: base,
+    size: bytes.length,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+  };
 }

@@ -174,7 +174,8 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 | `GET /api/accounts/:id/risk-events?limit=` | 风控事件 |
 | `GET /api/conversations?accountId=&limit=` | 会话列表（最后一条消息） |
 | `GET /api/messages?accountId=&conversationId=&direction=&search=&since=&before=&limit=` | 消息记录（时间升序） |
-| `POST /api/messages/send` `{accountId?, conversationId, text, idempotencyKey?}` | 经队列发送（202）；支持 `Idempotency-Key` 头 |
+| `POST /api/messages/send` `{accountId?, conversationId, kind?, text?, mediaPath?, idempotencyKey?}` | 经队列发送文本/图片/文件（202）；支持 `Idempotency-Key` 头 |
+| `POST /api/media` `{fileName, kind, contentBase64}` | 管理认证；Base64（可带 data URL 前缀）上传到 `media/uploads/`，返回 `{media:{mediaPath,name,size,sha256}}`；请求体上限随 `WX_BRIDGE_MEDIA_MAX_BYTES` 计算 |
 | `GET /api/outbox?accountId=&status=&limit=` | 发送队列与各状态计数 |
 | `GET /api/outbox/:id`、`POST /api/outbox/:id/{cancel,retry}` | 队列详情/取消 pending/重试 failed |
 | `GET/POST /api/rules`、`PUT/DELETE /api/rules/:id` | 规则 CRUD |

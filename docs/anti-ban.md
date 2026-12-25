@@ -38,7 +38,7 @@ Bot API 发送 ─┼─▶ OutboxService.enqueue（静态守卫）─▶ outbox
 
 拦截记录 `status=blocked` 不参与后续的重复/群发计数，也不会被调度发送；记录保留请求的 `idempotencyKey`，相同键重放被拦截的请求仍返回 429 并指向同一条 `blocked` 记录（不堆积重复审计行）。
 
-补充：Agent 长文本回复会在入队前做 Markdown→微信纯文本整理，并按 `content.maxChars` 拆成最多 4 段（每段独立入队、各自受额度/间隔约束），避免一次性超长触发 422 或被模型输出撑爆；媒体消息带 `humanDelay` 时在打字延迟基础上额外增加 1.5s（图片）/3s（文件）。CLI `send --image/--file` 先把用户文件复制进核心私有 `media/` 再入队，仍不会绕过上述校验与守卫。
+补充：Agent 长文本回复会在入队前做 Markdown→微信纯文本整理，并按 `content.maxChars` 拆成最多 4 段（每段独立入队、各自受额度/间隔约束），避免一次性超长触发 422 或被模型输出撑爆；媒体消息带 `humanDelay` 时在打字延迟基础上额外增加 1.5s（图片）/3s（文件）。CLI `send --image/--file` 先把用户文件复制进核心私有 `media/` 再入队；控制台发送队列页与 `POST /api/media` 上传的媒体写入 `media/uploads/`（0600，基名净化、仅管理认证、请求体上限随 `WX_BRIDGE_MEDIA_MAX_BYTES` 计算），并同样经过上述校验与哈希守卫；入队与发送幂等键在重试时复用同一 outbox ID，避免重复外发。
 
 > 账号被停用（`enabled=false`）时，其已入队未发送的任务在调度时作废为 `cancelled`（原因 `account_disabled`）；这与被守卫拦截的 `blocked` 在队列筛选中分开显示。停用同时清除旧的 `risk_until/risk_reason/pace_until`，但保留连续风控次数供 7 天重置规则判断。
 

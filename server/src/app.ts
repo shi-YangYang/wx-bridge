@@ -20,6 +20,7 @@ import { registerDevRoutes } from './routes/dev.js';
 import { registerEventRoutes } from './routes/events.js';
 import { registerIntegrationRoutes } from './routes/integrations.js';
 import { registerMessageRoutes } from './routes/messages.js';
+import { registerMediaRoutes } from './routes/media.js';
 import { registerOneBotRoutes } from './routes/onebot.js';
 import { registerOutboxRoutes } from './routes/outbox.js';
 import { registerOverviewRoutes } from './routes/overview.js';
@@ -178,6 +179,7 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
   registerAuthRoutes(app, auth);
   registerAccountRoutes(app, bridge);
   registerMessageRoutes(app, bridge);
+  registerMediaRoutes(app, bridge);
   registerUserRoutes(app, bridge);
   registerAgentRoutes(app, bridge);
   registerRuleRoutes(app, bridge);

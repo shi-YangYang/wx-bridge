@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -136,6 +136,61 @@ test('Agent 文本格式化/分段，以及 wx_send_image / wx_send_file 工具'
     assert.match(String(latestReply.content), /Error|只能发送 Agent 工作目录内的文件/);
   } finally {
     await ctx.bridge.agent.waitForIdle();
+    await ctx.close();
+  }
+});
+
+test('媒体上传 API：Base64 写入私有媒体目录并可入队；拒绝非法类型/Base64/超限/未认证', async () => {
+  const ctx = await createTestApp({ overrides: { mediaMaxBytes: 1024 } });
+  try {
+    await createMockAccount(ctx, { profile: 'balanced' });
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7, 6]);
+    const upload = await ctx.api('POST', '/api/media', {
+      fileName: '../photo.png',
+      kind: 'image',
+      contentBase64: `data:image/png;base64,${pngBytes.toString('base64')}`,
+    });
+    assert.equal(upload.statusCode, 201, upload.body);
+    const media = upload.json().media;
+    assert.equal(media.kind, 'image');
+    assert.equal(media.name, 'photo.png');
+    assert.equal(media.size, pngBytes.length);
+    assert.match(media.sha256, /^[0-9a-f]{64}$/);
+    const uploadsDir = realpathSync(path.join(ctx.config.mediaDir, 'uploads'));
+    assert.equal(path.dirname(media.mediaPath), uploadsDir);
+    assert.equal(statSync(media.mediaPath).mode & 0o777, 0o600);
+    assert.equal(readdirSync(uploadsDir).length, 1);
+
+    const queued = await ctx.api('POST', '/api/messages/send', {
+      conversationId: 'wxid_upload',
+      kind: 'image',
+      mediaPath: media.mediaPath,
+      text: '上传的图片',
+    });
+    assert.equal(queued.statusCode, 202, queued.body);
+    assert.equal(queued.json().outbox.kind, 'image');
+    assert.equal(queued.json().outbox.meta.media.sha256, media.sha256);
+    assert.equal(queued.json().outbox.content, '上传的图片');
+
+    const badExt = await ctx.api('POST', '/api/media', { fileName: 'evil.exe', kind: 'file', contentBase64: pngBytes.toString('base64') });
+    assert.equal(badExt.statusCode, 422);
+    assert.equal(badExt.json().error.code, 'unsupported_file_type');
+    const badImage = await ctx.api('POST', '/api/media', { fileName: 'note.txt', kind: 'image', contentBase64: pngBytes.toString('base64') });
+    assert.equal(badImage.json().error.code, 'unsupported_image_type');
+    const badBase64 = await ctx.api('POST', '/api/media', { fileName: 'pic.png', kind: 'image', contentBase64: 'not base64 !!!' });
+    assert.equal(badBase64.json().error.code, 'invalid_media_upload');
+    const tooLarge = await ctx.api('POST', '/api/media', { fileName: 'big.png', kind: 'image', contentBase64: Buffer.alloc(2000, 1).toString('base64') });
+    assert.equal(tooLarge.json().error.code, 'media_too_large');
+    const empty = await ctx.api('POST', '/api/media', { fileName: 'empty.png', kind: 'image', contentBase64: '' });
+    assert.equal(empty.statusCode, 422);
+    const unauthorized = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/media',
+      payload: { fileName: 'pic.png', kind: 'image', contentBase64: pngBytes.toString('base64') },
+    });
+    assert.equal(unauthorized.statusCode, 401);
+    assert.equal(readdirSync(uploadsDir).length, 1);
+  } finally {
     await ctx.close();
   }
 });

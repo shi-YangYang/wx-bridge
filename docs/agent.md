@@ -179,7 +179,7 @@ npm run cli -- send wxid_friend --image ./photo.png --text "图片说明"
 npm run cli -- send wxid_friend --file ./report.pdf
 ```
 
-CLI 会把本地文件复制到 `<coreDataDir>/media/`（0600）再交给核心校验；Agent 的 `wx_send_image`/`wx_send_file` 只能读取自己的 Agent 工作目录。
+CLI 会把本地文件复制到 `<coreDataDir>/media/`（0600）再交给核心校验；Agent 的 `wx_send_image`/`wx_send_file` 只能读取自己的 Agent 工作目录。远程 API 调用方（没有服务端本地路径访问权）可以先调用管理 API `POST /api/media`，请求体 `{fileName, kind: "image"|"file", contentBase64}`（支持 `data:...;base64,` 前缀），返回 `{media: {mediaPath, name, size, sha256}}`，再用返回的 `mediaPath` 调用 `/api/messages/send` 或 `/api/v1/messages`。上传写入 `<mediaDir>/uploads/`（0600），同样受扩展名/大小校验；控制台发送队列页的“发送图片/文件”弹窗即使用该上传流程。
 
 **尚未支持的媒体能力**：Agent 入站图片尚未下载/送入视觉模型（仍只入库，不触发 Agent/规则）；OneBot 图片段发送仍不支持；媒体 caption 不作为独立文本消息发送；音频/视频外发未开放。
 

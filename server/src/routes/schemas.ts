@@ -85,6 +85,12 @@ export const sendMessageSchema = z.object({
   }
 });
 
+export const mediaUploadSchema = z.object({
+  fileName: z.string().trim().min(1).max(255),
+  kind: z.enum(['image', 'file']),
+  contentBase64: z.string().min(1),
+});
+
 export const tokenCreateSchema = z.object({ name: z.string().trim().min(1).max(60) });
 
 export const userProfileUpdateSchema = z
