@@ -79,6 +79,7 @@ export function EntityAvatar({
         height={size}
         alt=""
         loading="lazy"
+        draggable={false}
         style={{ borderRadius: radius }}
         onError={() => {
           failedAvatarUrls.add(src);

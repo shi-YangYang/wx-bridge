@@ -41,6 +41,14 @@ export function ChatComposer({
         className="wb-chat-composer-input"
         variant="borderless"
         aria-label="消息输入框"
+        autoComplete="off"
+        autoCorrect="off"
+        autoCapitalize="off"
+        spellCheck={false}
+        enterKeyHint="send"
+        data-gramm="false"
+        data-gramm_editor="false"
+        data-enable-grammarly="false"
         value={value}
         onChange={(event) => onChange(event.target.value)}
         placeholder={placeholder}

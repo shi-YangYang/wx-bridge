@@ -16,6 +16,7 @@ import {
 import { ApiError, api, errorMessage } from '@/lib/api';
 import { STATUS_META } from '@/lib/format';
 import { useBridgeEvents } from '@/lib/useBridgeEvents';
+import { useNativeBehaviorGuard } from '@/lib/nativeBehavior';
 import { AppStateProvider, useAppState } from '@/state/AppState';
 import { LoginPage } from '@/pages/LoginPage';
 import { OverviewPage } from '@/pages/OverviewPage';
@@ -155,6 +156,7 @@ function Shell() {
 }
 
 export default function App() {
+  useNativeBehaviorGuard();
   const queryClient = useQueryClient();
   const sessionQuery = useQuery({
     queryKey: ['session'],

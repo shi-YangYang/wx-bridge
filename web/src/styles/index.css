@@ -2181,3 +2181,58 @@ button, input, textarea, select {
   font-size: 13.5px;
   color: var(--wb-ink-2);
 }
+
+/* ---------- 禁用浏览器默认交互（原生应用体验） ---------- */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+html,
+body,
+#root {
+  overscroll-behavior: none;
+}
+
+body {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+img,
+svg,
+video,
+canvas {
+  -webkit-user-drag: none;
+}
+
+img {
+  -webkit-touch-callout: none;
+}
+
+/* 输入区、消息正文、表格、代码与弹窗/抽屉内容保留可选中复制 */
+input,
+textarea,
+select,
+[contenteditable="true"],
+[contenteditable=""],
+pre,
+code,
+kbd,
+.wb-selectable,
+.wb-bubble,
+.wb-bubble-meta,
+.ant-table,
+.ant-table-cell,
+.ant-alert,
+.ant-modal-body,
+.ant-drawer-body {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.wb-chat-composer-input {
+  -webkit-text-size-adjust: 100%;
+}
