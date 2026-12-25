@@ -143,7 +143,7 @@ function Shell() {
           <div className="wb-topbar-right">
             <span className={`wb-status-tag ${live ? 'on' : ''}`} title={live ? '实时连接正常' : '实时连接中断，正在自动重连'}>
               <i className={`wb-live-dot ${live ? 'on' : ''}`} />
-              {live ? '实时' : '离线'}
+              {live ? '已连接' : '未连接'}
             </span>
             <Button
               type="text"
