@@ -164,6 +164,9 @@ curl -X POST http://127.0.0.1:8787/api/accounts \
 - **群聊 @ 提及**：Agent WeChat 的 `mentions.self=true` 时，若 `body` 中尚未出现 `@<账号昵称>`，适配器会补上
   `@<账号昵称> `，再由 wx-bridge 核心做严格 @ 判定与去除；不会凭空把普通群消息当成 @。
 - **类型**：`type 1/3/34/43/49` → `text/image/voice/video/file`，其余为 `other`；只有 `text` 参与自动回复规则。
+- **文件传输助手 / 同一账号的其它设备**：从手机向自己的「文件传输助手」发消息，Agent WeChat 仍上报为
+  `direction=outgoing`，sidecar 会映射成 `isSelf=true`，wx-bridge 只入库、不触发规则（防回环）。
+  要用它验收自动回复，请让**另一个微信账号**给当前账号发私聊，或在群里 @ 当前账号（并配置群规则）。
 - **发送**：`POST /messages` 只接受 `kind=text`，调用
   `wx --json messages send <thread> --text <content> --idempotency-key <requestId>`；成功返回 Agent WeChat 的
   `serverId`（缺失时退回 `id`/`localMessageId`）。失败不重试，直接按 `risk/offline/invalid/unsupported/transient`

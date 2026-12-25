@@ -12,7 +12,8 @@
 | wx-bridge 接入真实 sidecar 账号 | **已通过** | `POST /api/accounts` 创建 `adapter=sidecar` 账号，数秒内由 `offline` 变为 `online`，账号资料自动回填 |
 | **wx-bridge → outbox → Governor → sidecar → 真实微信** 主动发送 | **已通过** | `POST /api/v1/messages` 返回 202；队列记录状态变为 `sent`（`decision=send, attempts=1`）；真实账号的「文件传输助手」收到消息；wx-bridge 消息表同时出现 `out` 记录 |
 | 真实发送回声经 SSE 回流入库 | **已通过** | sidecar 从 `wx messages watch` 读取 `message.committed`，经 `wx messages get` 取完整消息并发布 SSE；wx-bridge 消息表出现方向为 `in`、`isSelf=true` 的回声记录，同一 `externalId` 可用于去重 |
-| **真实入站私聊消息触发自动回复** | **待执行（环境就绪）** | 规则 `ping` → `pong from wx-bridge 原生协议（{{time}}）` 已创建；等待用户从手机向「文件传输助手」发送 `ping` 后验收 |
+| 手机同一账号向「文件传输助手」发送消息 | **已执行，符合预期不触发规则** | 用户从手机向文件传输助手发送 `ping`；Agent WeChat 记录为 `direction=outgoing, senderId=当前账号`，sidecar 映射为 `isSelf=true`；wx-bridge 入库为 `direction=in, isSelf=true`（手机→iPad 的回声），未触发规则/未生成回复 |
+| **另一微信账号发来的真实入站私聊消息触发自动回复** | **待执行（需要第二个微信账号）** | 规则 `ping` → `pong from wx-bridge 原生协议（{{time}}）`、scope=`private` 已创建；需用另一个微信账号给当前账号发私聊 `ping`。文件传输助手是当前账号的自聊，其消息按设计属于 `isSelf=true`，不能用于验证入站自动回复 |
 | 真实群聊消息与 @ 提及 | **未执行** | 仅完成 `mentions.self` 映射与 `@昵称` 补全的单元测试；需要测试群再验证 |
 | 离线/重连/重启恢复、风控熔断、会话失效 | **未执行** | 自动化测试覆盖核心逻辑；真实微信环境未主动触发 |
 | Windows wxauto 真机 | **未执行** | 旧的 Windows 适配器保留；本次不依赖它 |
@@ -128,15 +129,23 @@ curl -X POST http://127.0.0.1:8789/api/v1/messages \
 
 ### E. 真实入站自动回复（待执行）
 
-1. 确认规则「原生协议 ping」已启用，wx-bridge 账号 `online`，sidecar 与 daemon 均在运行。
-2. 在已登录该账号的手机微信中，**向自己的「文件传输助手」发送纯文本 `ping`**。
+> **注意：不能用文件传输助手验收入站规则。** 文件传输助手里的消息都是当前账号自己发出的
+> （即使是在另一台手机上操作），Agent WeChat 上报为 `direction=outgoing`，sidecar 按 Sidecar
+> Protocol 映射为 `isSelf=true`，wx-bridge 只入库、**不触发自动回复规则与 Webhook**。这是防止
+> 机器人回复自己/形成回环的设计，不是故障。2026-12-25 实测：同一账号从手机向文件传输助手发送
+> `ping`，daemon 记为 outgoing，wx-bridge 入库 `in / isSelf=true`，消息数从 2 变 3，outbox 仍只有主动消息 1 条。
+
+1. 确认规则「原生协议 ping」已启用（scope=`private`），wx-bridge 账号 `online`，sidecar 与 daemon 均在运行。
+2. 用**另一个微信账号**（测试小号/可信任的朋友）先添加当前账号为好友，然后向当前账号私聊发送纯文本 `ping`。
+   如果只有同一个微信号，也可以改用群聊：拉当前账号进测试群，另建一条 `scope=group` 的 `ping` 规则，
+   由群成员发送 `@<当前账号昵称> ping`；不要把群规则当作私聊规则的验收。
 3. 期望: 消息在 1–3 秒内经 SSE 入库为 `in / isSelf=false`；规则命中；
    outbox 生成一条 `source=rule, reason=reply` 记录；Governor 拟人延迟后经 sidecar 真实发送；
-   「文件传输助手」收到 `pong from wx-bridge 原生协议（HH:mm）`；消息表出现对应 `out` 记录。
+   发来 `ping` 的私聊会话收到 `pong from wx-bridge 原生协议（HH:mm）`；消息表出现对应 `out` 记录。
 
 - [ ] 入站 `ping` 实时到达核心（SSE）。
 - [ ] 自动回复规则命中并入队。
-- [ ] 经 Governor 的回复真实送达文件传输助手。
+- [ ] 经 Governor 的回复真实送达发来 `ping` 的私聊。
 
 ### F. 尚未执行的项目
 
