@@ -112,7 +112,7 @@ function OverviewContent({ accountId }: { accountId: string }) {
           />
         ) : null}
 
-        <section className="wb-card wb-ov-surface">
+        <section className="wb-ov-surface">
           <div className="wb-ov-metrics">
             <div className="wb-ov-metric">
               <div className="wb-ov-metric-label">

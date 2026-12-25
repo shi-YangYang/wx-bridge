@@ -138,7 +138,7 @@ export function EmptyState({
 
 export function NoAccountState({ description }: { description?: string }) {
   return (
-    <div className="wb-card">
+    <div className="wb-state">
       <EmptyState
         icon={<RobotOutlined />}
         title="还没有接入微信账号"
@@ -155,7 +155,7 @@ export function NoAccountState({ description }: { description?: string }) {
 
 export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
   return (
-    <div className="wb-card">
+    <div className="wb-state">
       <EmptyState
         icon={<ReloadOutlined />}
         title="数据加载失败"
@@ -174,7 +174,7 @@ export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () =>
 
 export function LoadingBlock({ rows = 5 }: { rows?: number }) {
   return (
-    <div className="wb-card wb-card-pad">
+    <div className="wb-loading-state">
       <div className="wb-skeleton" aria-label="加载中">
         {Array.from({ length: rows }).map((_, index) => (
           <div

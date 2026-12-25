@@ -138,7 +138,7 @@ function AgentSettingsContent({ accountId }: { accountId: string }) {
             <div className="wb-agent-settings-warning">Agent 当前未启用，请先在服务端配置模型后重试。</div>
           ) : null}
 
-          <div className="wb-card wb-settings-canvas">
+          <div className="wb-settings-canvas">
             <section id="agent-reply" className="wb-settings-section">
               <div className="wb-agent-settings-summary">
                 <div className="wb-agent-settings-copy">

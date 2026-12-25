@@ -399,7 +399,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
     return (
       <>
         {headerAction}
-        <div className="wb-card wb-card-pad" style={{ display: 'grid', placeItems: 'center', minHeight: 320 }}>
+        <div className="wb-loading-state" style={{ display: 'grid', placeItems: 'center', minHeight: 320 }}>
           <Spin />
         </div>
       </>
@@ -419,7 +419,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
       {headerAction}
 
       {conversations.length === 0 ? (
-        <div className="wb-card">
+        <div className="wb-state">
           <EmptyState
             icon={<MessageOutlined />}
             title="还没有会话"
@@ -427,7 +427,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
           />
         </div>
       ) : (
-        <div className="wb-card wb-chat">
+        <div className="wb-chat">
           <div className="wb-chat-list">
             <div className="wb-chat-search">
               <Input

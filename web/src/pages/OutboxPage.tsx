@@ -282,7 +282,7 @@ function OutboxContent({ accountId }: { accountId: string }) {
       ) : query.error ? (
         <ErrorState error={query.error} onRetry={() => void query.refetch()} />
       ) : (
-        <div className="wb-card wb-table-surface">
+        <div className="wb-table-surface">
           <div className="wb-table-surface-toolbar">
             <div className="wb-table-toolbar-title">发送记录</div>
             <Segmented<FilterKey>

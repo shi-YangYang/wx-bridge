@@ -282,7 +282,7 @@ function RiskContent({ accountId }: { accountId: string }) {
         )}
       </PageActions>
 
-      <section className="wb-card wb-ov-surface wb-risk-surface">
+      <section className="wb-ov-surface wb-risk-surface">
         <div className="wb-ov-metrics wb-risk-metrics">
           <div className="wb-ov-metric wb-risk-metric">
             <div className="wb-ov-metric-label">当前状态</div>

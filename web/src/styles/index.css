@@ -4791,3 +4791,184 @@ kbd,
     display: none;
   }
 }
+
+/* ============================================================
+   无卡片容器：右侧画布直接承载内容，仅用细线与留白分区
+   ============================================================ */
+.wb-state {
+  padding: 8px 0;
+}
+
+.wb-loading-state {
+  padding: 8px 0;
+}
+
+/* 概览 / 风控：单画布不再包卡片，靠细线建立层级 */
+.wb-ov-surface {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
+}
+
+.wb-ov-metrics {
+  background: transparent;
+  border-top: 1px solid var(--wb-line);
+  border-bottom: 1px solid var(--wb-line);
+}
+
+.wb-ov-row {
+  border-top: 0;
+}
+
+.wb-ov-row-bottom {
+  border-top: 1px solid var(--wb-line);
+}
+
+.wb-ov-quota-panel {
+  background: transparent;
+}
+
+/* 设置：右侧不再是卡片，分区直接落在画布 */
+.wb-settings-canvas {
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
+  border-top: 1px solid var(--wb-line);
+}
+
+.wb-settings-section {
+  padding: 26px 0 28px;
+}
+
+.wb-settings-section + .wb-settings-section {
+  border-top: 1px solid var(--wb-line);
+}
+
+#agent-reply.wb-settings-section {
+  background: transparent;
+}
+
+.wb-settings-canvas .wb-agent-param-grid {
+  background: rgba(255, 255, 255, 0.5);
+}
+
+/* 回复管理：去掉外层卡片，条带与表格平铺 */
+.wb-reply-surface {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
+}
+
+.wb-reply-surface .wb-reply-global-card {
+  padding: 4px 0 22px;
+  border-bottom: 1px solid var(--wb-line);
+  background: transparent;
+}
+
+.wb-reply-surface .wb-reply-table-card {
+  padding: 22px 0 8px;
+}
+
+/* 发送队列：工具条与表格直接落在画布 */
+.wb-table-surface {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
+}
+
+.wb-table-surface-toolbar {
+  padding: 4px 0 14px;
+  border-bottom: 1px solid var(--wb-line);
+}
+
+.wb-table-surface-body {
+  padding: 2px 0 0;
+}
+
+/* 表格：平铺表头，不再自带圆角卡片 */
+.wb-reply-table-card .ant-table-thead > tr > th,
+.wb-table-surface-body .ant-table-thead > tr > th {
+  padding-top: 10px;
+  padding-bottom: 11px;
+  border-bottom: 1px solid var(--wb-line);
+  border-radius: 0 !important;
+  background: transparent;
+  color: var(--wb-ink-2);
+  font-size: 12.5px;
+  font-weight: 560;
+}
+
+.wb-reply-table-card .ant-table-thead > tr > th::before,
+.wb-table-surface-body .ant-table-thead > tr > th::before {
+  display: none !important;
+}
+
+.wb-reply-table-card .ant-table-tbody > tr > td,
+.wb-table-surface-body .ant-table-tbody > tr > td {
+  background: transparent;
+}
+
+.wb-reply-table-card .ant-table-tbody > tr.ant-table-row:hover > td,
+.wb-table-surface-body .ant-table-tbody > tr.ant-table-row:hover > td {
+  background: rgba(255, 255, 255, 0.48);
+}
+
+/* 消息：整块聊天工作区直接铺在右侧画布 */
+.wb-chat {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.wb-chat-list {
+  background: rgba(255, 255, 255, 0.36);
+}
+
+.wb-chat-main {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.wb-conv:hover {
+  background: rgba(255, 255, 255, 0.68);
+}
+
+.wb-conv.active {
+  background: #e2f3ea;
+}
+
+/* 账号：列表行取代独立卡片 */
+.wb-account-grid {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  border-top: 1px solid var(--wb-line);
+}
+
+.wb-account-card {
+  width: 100%;
+  max-width: none;
+  padding: 22px 0;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--wb-line);
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.wb-onboarding-simple {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}

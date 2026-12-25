@@ -209,7 +209,7 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
   return (
     <>
       {listQuery.isLoading ? (
-        <div className="wb-card wb-card-pad" style={{ display: 'grid', placeItems: 'center', minHeight: 260 }}>
+        <div className="wb-loading-state" style={{ display: 'grid', placeItems: 'center', minHeight: 260 }}>
           <Spin />
         </div>
       ) : listQuery.isError ? (
@@ -220,7 +220,7 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
             <div className="wb-agent-settings-warning">Agent 当前未启用；开启回复时，Agent 不可用的会话仍按旧规则（如满足触发条件）兜底。</div>
           ) : null}
 
-          <div className="wb-card wb-reply-surface">
+          <div className="wb-reply-surface">
           <div className="wb-reply-global-card">
             <div className="wb-reply-global-left">
               <span className="wb-reply-global-icon"><GlobalOutlined /></span>

@@ -103,7 +103,7 @@ export function AccountsPage() {
       ) : null}
 
       {accounts.length === 0 ? (
-        <div className="wb-card wb-onboarding-simple">
+        <div className="wb-onboarding-simple">
           <div className="wb-onboarding-icon"><QrcodeOutlined /></div>
           <div className="wb-onboarding-title">添加你的微信</div>
           <div className="wb-onboarding-desc">
@@ -121,7 +121,7 @@ export function AccountsPage() {
             const seniority = account.warmupStartedAt ? `接入于 ${formatDateTime(account.warmupStartedAt)}` : '已跳过养号期';
             const canLogin = localAccountIds.has(account.id) && !account.connected;
             return (
-              <div className="wb-card wb-account-card" key={account.id}>
+              <div className="wb-account-card" key={account.id}>
                 <div className="wb-account-top">
                   <div className="wb-account-id">
                     <EntityAvatar name={account.nickname || account.name} seed={account.id} size={44} accountId={account.id} kind="self" />
