@@ -18,6 +18,43 @@ export interface ResolvedMedia {
   sha256: string;
 }
 
+/** 图片内容签名校验，避免把任意文件改扩展名当图片外发。 */
+export function assertImageContent(bytes: Buffer, ext: string): void {
+  const head = bytes.subarray(0, 16);
+  let valid = false;
+  if (ext === '.png') {
+    valid = head.length >= 8 && head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  } else if (ext === '.jpg' || ext === '.jpeg') {
+    valid = head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+  } else if (ext === '.gif') {
+    valid = head.length >= 6 && ['GIF87a', 'GIF89a'].includes(head.subarray(0, 6).toString('ascii'));
+  } else if (ext === '.webp') {
+    valid = head.length >= 12 && head.subarray(0, 4).toString('ascii') === 'RIFF' && head.subarray(8, 12).toString('ascii') === 'WEBP';
+  }
+  if (!valid) throw unprocessable('invalid_image_content', `图片内容不是有效的 ${ext} 文件（内容与扩展名不匹配）`);
+}
+
+/** 文件附件拦截常见可执行二进制/脚本签名（即使改了扩展名）。 */
+export function assertSafeFileContent(bytes: Buffer): void {
+  const head = bytes.subarray(0, 8);
+  const binarySignatures = [
+    [0x4d, 0x5a], // Windows PE / MZ
+    [0x7f, 0x45, 0x4c, 0x46], // ELF
+    [0xfe, 0xed, 0xfa, 0xce], // Mach-O 32 BE
+    [0xfe, 0xed, 0xfa, 0xcf], // Mach-O 64 BE
+    [0xce, 0xfa, 0xed, 0xfe], // Mach-O 32 LE
+    [0xcf, 0xfa, 0xed, 0xfe], // Mach-O 64 LE
+    [0xca, 0xfe, 0xba, 0xbe], // Mach-O universal
+    [0xbe, 0xba, 0xfe, 0xca], // Mach-O universal swapped
+  ];
+  if (binarySignatures.some((signature) => head.length >= signature.length && signature.every((byte, index) => head[index] === byte))) {
+    throw unprocessable('dangerous_file_signature', '文件内容看起来是可执行二进制，已拦截');
+  }
+  if (head.length >= 2 && head[0] === 0x23 && head[1] === 0x21) {
+    throw unprocessable('dangerous_file_signature', '文件内容看起来是脚本（#!），已拦截');
+  }
+}
+
 function isInsideRoot(root: string, file: string): boolean {
   const relative = path.relative(root, file);
   return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
@@ -70,7 +107,10 @@ export function resolveSendableMedia(
   if (kind === 'file' && BLOCKED_FILE_EXTENSIONS.has(ext)) {
     throw unprocessable('unsupported_file_type', `出于安全考虑不支持外发 ${ext || '无扩展名'} 文件`, { extension: ext });
   }
-  const sha256 = createHash('sha256').update(fs.readFileSync(realFile)).digest('hex');
+  const bytes = fs.readFileSync(realFile);
+  if (kind === 'image') assertImageContent(bytes, ext);
+  else assertSafeFileContent(bytes);
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
   return { kind, path: realFile, name, size: stat.size, sha256 };
 }
 
@@ -130,6 +170,9 @@ export function storeUploadedMedia(
   if (bytes.length > config.mediaMaxBytes) {
     throw unprocessable('media_too_large', `媒体文件超过上限 ${config.mediaMaxBytes} 字节`, { maxBytes: config.mediaMaxBytes, size: bytes.length });
   }
+  const ext = path.extname(base).toLowerCase();
+  if (input.kind === 'image') assertImageContent(bytes, ext);
+  else assertSafeFileContent(bytes);
   const uploadsDir = path.join(config.mediaDir, 'uploads');
   fs.mkdirSync(uploadsDir, { recursive: true, mode: 0o700 });
   const safeBase = base.replace(/[^\w.\-\u4e00-\u9fff ]/gu, '_').slice(0, 80) || 'upload';

@@ -52,7 +52,7 @@ test('Sidecar 适配器：图片经 outbox 以 kind=image + mediaPath 发给 sid
     await waitFor(async () => (await accountOf(ctx, account.id)).status === 'online');
     mkdirSync(ctx.config.mediaDir, { recursive: true });
     const image = path.join(ctx.config.mediaDir, 'sidecar.png');
-    writeFileSync(image, Buffer.from('sidecar-image-bytes'));
+    writeFileSync(image, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x73, 0x69, 0x64, 0x65, 0x63, 0x61, 0x72]));
     const queued = await ctx.api('POST', '/api/messages/send', {
       conversationId: 'wxid_media',
       kind: 'image',

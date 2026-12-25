@@ -69,6 +69,7 @@ export const REASON_LABEL: Record<string, string> = {
   quiet_hours_reply_expired: '免打扰时段内回复已过期',
   duplicate_content: '短时间重复内容',
   broadcast_pattern: '疑似跨会话群发',
+  link_broadcast_pattern: '疑似同链接跨会话群发',
   proactive_disabled: '主动消息已禁用',
   account_disabled: '账号已停用',
   account_missing: '账号不存在',

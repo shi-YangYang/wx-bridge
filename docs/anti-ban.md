@@ -31,7 +31,8 @@ Bot API 发送 ─┼─▶ OutboxService.enqueue（静态守卫）─▶ outbox
 | 内容校验 | 去除首尾空白后非空；按 Unicode 字符数不超过 `content.maxChars` | 1800 字 | 422，不占用队列 |
 | 重复内容 | 同一会话在窗口内已有相同文本处于 pending / sending / sent | 10 分钟 | 立即拦截；`outbox` 记一条 `blocked/duplicate_content` 审计；API 返回 429 |
 | 跨会话群发模式 | 相同文本在窗口内已发往的不同会话数达到阈值 | 5 个会话 / 10 分钟 | 立即拦截；`blocked/broadcast_pattern`；API 返回 429 |
-| 媒体文件校验 | `kind=image/file` 必须位于 Agent 工作目录或 `WX_BRIDGE_MEDIA_DIR`（按 realpath 判定、拒绝越界 symlink）；非空且 ≤ `WX_BRIDGE_MEDIA_MAX_BYTES`；图片仅 jpg/jpeg/png/gif/webp；文件拒绝 exe/bat/cmd/ps1/sh/js/py/app/dmg/apk/jar 等可执行或脚本扩展名 | 默认 25 MiB | 422，不写入 outbox |
+| 媒体文件校验 | `kind=image/file` 必须位于 Agent 工作目录或 `WX_BRIDGE_MEDIA_DIR`（按 realpath 判定、拒绝越界 symlink）；非空且 ≤ `WX_BRIDGE_MEDIA_MAX_BYTES`；图片仅 jpg/jpeg/png/gif/webp 且校验文件头魔数（PNG/JPEG/GIF/WebP）；文件拒绝 exe/bat/cmd/ps1/sh/js/py/app/dmg/apk/jar 等可执行或脚本扩展名，并拦截 MZ/ELF/Mach-O 二进制与 `#!` 脚本签名（改扩展名也不能绕过） | 默认 25 MiB | 422，不写入 outbox |
+| 链接扩散（换文案群发） | 同一链接（忽略 http/https、主机大小写、`www.`、尾部标点、根路径斜杠）在窗口内已发往的不同会话数达到阈值；仅统计文本外发，媒体 caption 不参与 | 5 个会话 / 10 分钟 | `blocked/link_broadcast_pattern`；API 返回 429 |
 | 媒体重复 | 同一会话窗口内已有相同 `sha256` 的图片/文件处于 pending / sending / sent（`caption` 不参与判定，换说明不能绕过） | 10 分钟 | `blocked/duplicate_content`；API 返回 429 |
 | 媒体群发模式 | 相同 `sha256` 的图片/文件在窗口内发往多个不同会话达到阈值（与文本群发规则独立计数） | 5 个会话 / 10 分钟 | `blocked/broadcast_pattern`；API 返回 429 |
 | 幂等键 | 同一账号相同 `idempotencyKey` 重复提交 | — | 返回已有 outbox 记录，不重复入队 |

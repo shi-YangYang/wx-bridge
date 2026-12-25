@@ -116,6 +116,27 @@ function OutboxContent({ accountId }: { accountId: string }) {
       render: (value: string, item) => (
         <div>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, maxWidth: '100%' }}>
+            {item.kind === 'image' && item.mediaPath ? (
+              <a
+                href={`/api/outbox/${encodeURIComponent(item.id)}/media`}
+                target="_blank"
+                rel="noreferrer"
+                title="查看图片预览"
+                style={{ flex: '0 0 auto', lineHeight: 0 }}
+              >
+                <img
+                  src={`/api/outbox/${encodeURIComponent(item.id)}/media`}
+                  alt="图片预览"
+                  loading="lazy"
+                  style={{ width: 44, height: 44, objectFit: 'cover', borderRadius: 8, border: '1px solid rgba(127,127,127,0.2)' }}
+                  onError={(event) => {
+                    const image = event.currentTarget as HTMLImageElement;
+                    image.style.display = 'none';
+                    image.parentElement?.style.setProperty('display', 'none');
+                  }}
+                />
+              </a>
+            ) : null}
             {item.kind !== 'text' ? (
               <Tag color={item.kind === 'image' ? 'blue' : 'purple'} bordered={false} style={{ marginInlineEnd: 0, flex: '0 0 auto' }}>
                 {item.kind === 'image' ? '图片' : '文件'}

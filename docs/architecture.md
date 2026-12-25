@@ -178,6 +178,7 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 | `POST /api/media` `{fileName, kind, contentBase64}` | 管理认证；Base64（可带 data URL 前缀）上传到 `media/uploads/`，返回 `{media:{mediaPath,name,size,sha256}}`；请求体上限随 `WX_BRIDGE_MEDIA_MAX_BYTES` 计算 |
 | `GET /api/outbox?accountId=&status=&limit=` | 发送队列与各状态计数 |
 | `GET /api/outbox/:id`、`POST /api/outbox/:id/{cancel,retry}` | 队列详情/取消 pending/重试 failed |
+| `GET /api/outbox/:id/media` | 管理端图片预览（仅 image 且 mediaPath 仍在允许目录/大小/格式内；返回二进制流；供 Outbox 页缩略图与点击查看） |
 | `GET/POST /api/rules`、`PUT/DELETE /api/rules/:id` | 规则 CRUD |
 | `POST /api/rules/test` `{text, conversationType, nickname?, conversationId?, accountId?}` | 规则试跑：与线上相同的 @ 提及处理、账号昵称/时区渲染与会话范围匹配；有多个账号时必须传 `accountId`；未 @ 时返回 `note` |
 | `GET/POST /api/tokens`、`DELETE /api/tokens/:id` | Bot 令牌管理（创建返回一次性明文） |

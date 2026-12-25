@@ -10,6 +10,7 @@ import type { AccountService } from './accounts.js';
 import type { EventBus } from './events.js';
 import { mapOutbox, type Row } from './mappers.js';
 import { resolveSendableMedia, type ResolvedMedia } from './media.js';
+import { extractNormalizedUrls } from './content-guard.js';
 
 export interface EnqueueInput {
   accountId: string;
@@ -145,6 +146,34 @@ export class OutboxService {
           outboxId: blocked.id,
           distinctConversations: row.conversations,
         });
+      }
+    }
+
+    // 静态守卫 3：相同链接换文案发往多个不同会话 → 疑似营销/群发（仅文本，媒体 caption 不会发送）
+    if (kind === 'text' && limits.content.broadcastWindowMs > 0) {
+      const urls = extractNormalizedUrls(content);
+      if (urls.length > 0) {
+        const rows = this.db.prepare(`
+          SELECT conversation_id, content FROM outbox
+          WHERE account_id = ? AND kind = 'text' AND status IN ('pending', 'sending', 'sent') AND created_at > ?
+            AND (content LIKE '%http%' OR content LIKE '%www.%')
+        `).all(account.id, now - limits.content.broadcastWindowMs) as Array<{ conversation_id: string; content: string }>;
+        for (const url of urls) {
+          const conversations = new Set<string>();
+          for (const row of rows) {
+            if (extractNormalizedUrls(row.content).includes(url)) conversations.add(row.conversation_id);
+          }
+          if (conversations.size >= limits.content.broadcastDistinctConversations) {
+            const blocked = this.recordBlocked(account.id, conversationId, content, queueInput, 'link_broadcast_pattern', now, {
+              url,
+              conversations: conversations.size,
+            }, meta);
+            throw tooMany('link_broadcast_pattern', '相同链接在短时间内发往多个会话，疑似群发，已拦截', {
+              outboxId: blocked.id,
+              distinctConversations: conversations.size,
+            });
+          }
+        }
       }
     }
 

@@ -24,7 +24,7 @@
 | 命令系统（`/help`、`/whoami`、`/profile`、`/bio`、`/remember`、`/memories`、`/forget`） | **自动化已通过；真实微信命令待验收** | 通过 dev inbound 集成测试覆盖：命令优先于规则、未识别命令回落规则、群聊需 @、隐私命令仅私聊且群内拒绝、按 wxid 隔离记忆、回复经 outbox；真实微信账号尚未发送斜杠命令 |
 | OneBot v11 网关（HTTP / 正向 WS / 反向 WS） | **只读真实核心检查已通过；OneBot 外发动作由自动化覆盖** | 当时真实核心 `schema_version=5`（现为 7）；HTTP 动作 `get_version_info`/`get_login_info`/`get_status`/`get_friend_list`/`get_group_list` 与正向 WS lifecycle、`get_status` 实测成功；HTTP API、正向/反向 WS 事件与动作、消息段、用户/群 ID 映射、`get_msg` 由 3 项服务端测试覆盖；未通过 OneBot 向真实联系人外发测试 |
 | 服务端 Agent（bot = agent） | **自动化已通过、真实核心迁移/默认关闭已实测；真实 LLM 与真实微信 Agent 待验收** | 真实核心已迁移 `schema_version=7`；`GET /api/agent/tools` 实测 `enabled=false`（未配置 Key）、默认 15 个工具（含 apply_patch、wx_send_image、wx_send_file）；`POST /api/agent/chat` 返回 503 `agent_unavailable`。4 项 DSH 风格工具测试 + 6 项 Agent 测试 + 2 项媒体测试 + 2 项文本格式化测试覆盖 apply_patch、mock provider 入站→工具→outbox、wx_* 工具、wx_send_image/wx_send_file、媒体路径/扩展名/大小、哈希去重/群发、文本格式化/分段、本地 fake OpenAI-compatible HTTP 请求、5xx 重试、命令 > Agent > 规则、群聊 @、白名单与默认关闭；CLI `agent status/chat` 与 `send --image` 另有测试；未执行真实 DeepSeek/OpenAI 调用与真实微信 Agent 回复 |
-| 服务端自动化测试 | **已通过（基线）** | 71 项服务端测试（users/画像/命令系统/OneBot/DSH 风格工具含 apply_patch/Agent 运行时/文本格式化/媒体外发与哈希守卫/Base64 上传/v6→v7 迁移/稳定 requestId 重试）；CLI 12 项测试；`npm run typecheck` 与 `npm run build` 通过（见根目录 README） |
+| 服务端自动化测试 | **已通过（基线）** | 74 项服务端测试（users/画像/命令系统/OneBot/DSH 风格工具含 apply_patch/Agent 运行时/文本格式化/媒体外发与哈希守卫/内容签名校验/链接扩散守卫/Base64 上传/v6→v7 迁移/稳定 requestId 重试）；CLI 12 项测试；`npm run typecheck` 与 `npm run build` 通过（见根目录 README） |
 | Agent WeChat sidecar 单元测试 | **已通过** | 13 项：假 `wx` CLI 调用契约（含 `--image`）、消息/回声映射、群 @ 补全、群名称回退、错误分类、SSE、HTTP 鉴权与 503、文本/图片/文件发送校验 |
 
 ### 本轮真机测试环境

@@ -60,7 +60,7 @@ test('媒体外发：图片/文件校验、mock 发送、按文件哈希去重�
 
     // 同一媒体换标题发往多个会话 → 群发守卫；前 5 个会话允许，第 6 个拦截
     const broadcastImg = path.join(ctx.config.mediaDir, 'broadcast.png');
-    writeFileSync(broadcastImg, Buffer.from('another-image-bytes-0123456789'));
+    writeFileSync(broadcastImg, Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('broadcast-image-bytes')]));
     for (let i = 1; i <= 5; i += 1) {
       const result = await send({ conversationId: `wxid_b${i}`, kind: 'image', mediaPath: broadcastImg, text: `图${i}` });
       assert.equal(result.statusCode, 202, `send ${i}: ${result.body}`);
@@ -79,7 +79,10 @@ test('Agent 文本格式化/分段，以及 wx_send_image / wx_send_file 工具'
   try {
     const account = await createMockAccount(ctx, { profile: 'balanced' });
     mkdirSync(ctx.config.agentWorkspace, { recursive: true });
-    writeFileSync(path.join(ctx.config.agentWorkspace, 'pic.png'), Buffer.from('fake-png-content-for-agent'));
+    writeFileSync(
+      path.join(ctx.config.agentWorkspace, 'pic.png'),
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x61, 0x67, 0x65, 0x6e, 0x74]),
+    );
     writeFileSync(path.join(ctx.config.agentWorkspace, 'report.txt'), 'agent file report');
     let seq = 0;
     const send = async (content: string) => {
@@ -171,6 +174,17 @@ test('媒体上传 API：Base64 写入私有媒体目录并可入队；拒绝非
     assert.equal(queued.json().outbox.kind, 'image');
     assert.equal(queued.json().outbox.meta.media.sha256, media.sha256);
     assert.equal(queued.json().outbox.content, '上传的图片');
+    const outboxId = queued.json().outbox.id;
+    const preview = await ctx.api('GET', `/api/outbox/${outboxId}/media`);
+    assert.equal(preview.statusCode, 200, preview.body);
+    assert.equal(preview.headers['content-type'], 'image/png');
+    assert.equal(Buffer.from(preview.rawPayload).equals(pngBytes), true);
+    const previewUnauthorized = await ctx.app.inject({ method: 'GET', url: `/api/outbox/${outboxId}/media` });
+    assert.equal(previewUnauthorized.statusCode, 401);
+    const textOnly = await ctx.api('POST', '/api/messages/send', { conversationId: 'wxid_preview_text', text: '没有图片的记录' });
+    assert.equal(textOnly.statusCode, 202, textOnly.body);
+    const noPreview = await ctx.api('GET', `/api/outbox/${textOnly.json().outbox.id}/media`);
+    assert.equal(noPreview.statusCode, 404);
 
     const badExt = await ctx.api('POST', '/api/media', { fileName: 'evil.exe', kind: 'file', contentBase64: pngBytes.toString('base64') });
     assert.equal(badExt.statusCode, 422);
@@ -190,6 +204,46 @@ test('媒体上传 API：Base64 写入私有媒体目录并可入队；拒绝非
     });
     assert.equal(unauthorized.statusCode, 401);
     assert.equal(readdirSync(uploadsDir).length, 1);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('媒体内容签名：伪装扩展名的图片与可执行/脚本文件被拒绝', async () => {
+  const ctx = await createTestApp({ overrides: { mediaMaxBytes: 2048 } });
+  try {
+    await createMockAccount(ctx, { profile: 'balanced' });
+    mkdirSync(ctx.config.mediaDir, { recursive: true });
+    const fakeImage = path.join(ctx.config.mediaDir, 'fake.png');
+    writeFileSync(fakeImage, 'this is not a png');
+    const fakeMz = path.join(ctx.config.mediaDir, 'report.txt');
+    writeFileSync(fakeMz, Buffer.from([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00, 0x00, 0x00]));
+    const fakeElf = path.join(ctx.config.mediaDir, 'data.bin');
+    writeFileSync(fakeElf, Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]));
+    const fakeScript = path.join(ctx.config.mediaDir, 'notes.txt');
+    writeFileSync(fakeScript, '#!/bin/sh\necho hi\n');
+    const send = (body: Record<string, unknown>) => ctx.api('POST', '/api/messages/send', { conversationId: 'wxid_sig', ...body });
+    assert.equal((await send({ kind: 'image', mediaPath: fakeImage, text: '假图片' })).json().error.code, 'invalid_image_content');
+    assert.equal((await send({ kind: 'file', mediaPath: fakeMz, text: '假文本' })).json().error.code, 'dangerous_file_signature');
+    assert.equal((await send({ kind: 'file', mediaPath: fakeElf, text: '假数据' })).json().error.code, 'dangerous_file_signature');
+    assert.equal((await send({ kind: 'file', mediaPath: fakeScript, text: '假笔记' })).json().error.code, 'dangerous_file_signature');
+    const uploadFakeImage = await ctx.api('POST', '/api/media', {
+      fileName: 'fake.png',
+      kind: 'image',
+      contentBase64: Buffer.from('not png bytes').toString('base64'),
+    });
+    assert.equal(uploadFakeImage.json().error.code, 'invalid_image_content');
+    const uploadFakeMz = await ctx.api('POST', '/api/media', {
+      fileName: 'readme.txt',
+      kind: 'file',
+      contentBase64: Buffer.from([0x4d, 0x5a, 0x90, 0x00]).toString('base64'),
+    });
+    assert.equal(uploadFakeMz.json().error.code, 'dangerous_file_signature');
+    const fakeJpeg = path.join(ctx.config.mediaDir, 'real.jpg');
+    writeFileSync(fakeJpeg, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]));
+    const jpeg = await send({ kind: 'image', mediaPath: fakeJpeg, text: '有效 JPEG 头部' });
+    assert.equal(jpeg.statusCode, 202, jpeg.body);
+    assert.equal(jpeg.json().outbox.kind, 'image');
   } finally {
     await ctx.close();
   }
