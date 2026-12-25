@@ -39,6 +39,11 @@ test('媒体外发：图片/文件校验、mock 发送、按文件哈希去重�
     assert.equal(outMessages.length, 1);
     assert.equal(outMessages[0].kind, 'image');
     assert.equal(outMessages[0].content, '看这张图');
+    assert.equal(outMessages[0].mediaPath, realpathSync(img));
+    const outPreview = await ctx.api('GET', `/api/messages/${outMessages[0].id}/media`);
+    assert.equal(outPreview.statusCode, 200, outPreview.body);
+    assert.equal(outPreview.headers['content-type'], 'image/png');
+    assert.equal(Buffer.from(outPreview.rawPayload).subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), true);
 
     const duplicate = await send({ conversationId: 'wxid_media', kind: 'image', mediaPath: img, text: '换个说明' });
     assert.equal(duplicate.statusCode, 429);

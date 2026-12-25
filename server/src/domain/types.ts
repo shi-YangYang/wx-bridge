@@ -80,6 +80,7 @@ export interface Message {
   direction: MessageDirection;
   kind: MessageKind;
   content: string;
+  mediaPath: string | null;
   externalId: string | null;
   isSelf: boolean;
   createdAt: number;

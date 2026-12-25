@@ -66,6 +66,7 @@ npm run cli -- down    # 停止由 CLI 启动的服务
 | `wx-bridge agent history <sessionId> [--limit 100] [--json]` | 查看会话消息与工具调用轨迹。 |
 | `wx-bridge agent reset <sessionId>` | 删除 Agent 会话及其消息/运行记录。 |
 | `wx-bridge agent run <runId>` | 查看单次 Agent 运行状态、outbox 与投递错误。 |
+| `wx-bridge agent runs [--account ID] [--session ID] [--limit 30] [--json]` | 查看最近的 Agent 运行记录（状态、输入、答复、投递错误）。 |
 | `wx-bridge down` / `stop` | 停止由 CLI 启动的 sidecar、核心、daemon（清理 pid 文件）。 |
 | `wx-bridge send <会话ID> <文本...>` | 经 Bot API 入队，轮询 outbox 到终态并打印结果；支持 `--no-wait`、`--timeout <秒>`、`--idempotency-key <key>`。 |
 | `wx-bridge send <会话ID> --image <路径> [--text 说明] [--no-wait]` | 把图片复制到核心私有媒体目录后以 `kind=image` 入队；支持 jpg/jpeg/png/gif/webp。 |
@@ -198,6 +199,7 @@ npm run cli -- agent chat wxid_friend "你好" --send   # 最终回复经 outbox
 npm run cli -- agent sessions
 npm run cli -- agent history <sessionId>
 npm run cli -- agent run <runId>
+npm run cli -- agent runs --limit 20
 npm run cli -- agent reset <sessionId>
 ```
 
@@ -208,7 +210,7 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 启用了外键与 `busy_timeout=5000`）；Agent WeChat 自己的 profile/数据库只作为协议端数据，
 不用于我们的业务查询或用户识别。
 
-- schema 由 `PRAGMA user_version` 驱动迁移，当前版本为 **7**；
+- schema 由 `PRAGMA user_version` 驱动迁移，当前版本为 **8**；
 - 核心表：`accounts`、`users`、`contacts`、`messages`、`rules`、`rule_hits`、`rule_once`、
   `user_memories`、`onebot_entities`、`agent_sessions`、`agent_messages`、`agent_runs`、`outbox`、`api_tokens`、`webhooks`、`webhook_deliveries`、`risk_events`、`settings`；
 - `users` 是自有用户目录，主键 `(account_id, wxid)`：`nickname` 是可变的显示缓存，
@@ -219,6 +221,7 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 - 迁移 v5 增加 `onebot_entities` 表，持久化 `(account_id, entity_type, entity_id)` 与 OneBot 数字 ID 的映射；
 - 迁移 v6 增加 Agent 的 `agent_sessions`、`agent_messages`、`agent_runs` 表；
 - 迁移 v7 重建 `outbox`，使 `kind` 支持 `text / image / file` 并新增 `media_path`；
+- 迁移 v8 为 `messages` 增加 `media_path`，记录已发送媒体供控制台消息页预览；
 - `wx-bridge users` 查看用户目录，`wx-bridge db info` 查看 schema 版本与表行数，
   `wx-bridge db path` 打印数据库文件路径；备份时请同时保留 `-wal`/`-shm` 文件。
 

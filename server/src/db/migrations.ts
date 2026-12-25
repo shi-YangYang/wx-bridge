@@ -340,4 +340,8 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX idx_outbox_conv ON outbox(account_id, conversation_id, created_at);
   CREATE INDEX idx_outbox_created ON outbox(account_id, created_at);
   `,
+  `
+  -- v8：消息表记录已发送媒体的本地路径，供管理端消息页预览出站图片。
+  ALTER TABLE messages ADD COLUMN media_path TEXT;
+  `,
 ];

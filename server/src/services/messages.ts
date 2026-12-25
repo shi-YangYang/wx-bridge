@@ -130,6 +130,7 @@ export class MessageService {
       direction: 'in',
       kind,
       content,
+      mediaPath: null,
       externalId,
       isSelf,
       createdAt,
@@ -144,6 +145,7 @@ export class MessageService {
     conversationName?: string | null;
     content: string;
     kind?: MessageKind;
+    mediaPath?: string | null;
     timestamp?: number;
   }): Message {
     const now = input.timestamp ?? this.clock.now();
@@ -153,9 +155,9 @@ export class MessageService {
     const kind: MessageKind = input.kind ?? 'text';
     this.db.prepare(`
       INSERT INTO messages (id, account_id, conversation_id, conversation_name, conversation_type, sender_id, sender_name,
-                            direction, kind, content, external_id, is_self, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'out', ?, ?, NULL, 1, ?)
-    `).run(id, account.id, input.conversationId, input.conversationName ?? null, input.conversationType, senderId, senderName, kind, input.content, now);
+                            direction, kind, content, media_path, external_id, is_self, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'out', ?, ?, ?, NULL, 1, ?)
+    `).run(id, account.id, input.conversationId, input.conversationName ?? null, input.conversationType, senderId, senderName, kind, input.content, input.mediaPath ?? null, now);
     const message: Message = {
       id,
       accountId: account.id,
@@ -167,6 +169,7 @@ export class MessageService {
       direction: 'out',
       kind,
       content: input.content,
+      mediaPath: input.mediaPath ?? null,
       externalId: null,
       isSelf: true,
       createdAt: now,

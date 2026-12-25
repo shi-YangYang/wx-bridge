@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { migrate } from '../src/db/index.js';
 import { MIGRATIONS } from '../src/db/migrations.js';
 
-test('迁移 v7：从 v6 重建 outbox 时保留历史发送记录与幂等索引，并允许 image/file', () => {
+test('迁移 v7/v8：从 v6 重建 outbox 保留历史记录并允许 image/file；messages 增加 media_path', () => {
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
   for (let index = 0; index < 6; index += 1) db.exec(MIGRATIONS[index]);
@@ -18,7 +18,9 @@ test('迁移 v7：从 v6 重建 outbox 时保留历史发送记录与幂等索�
   `).run('out_old', 'acc_migrate', 'wxid_old', '历史文本', 1000, 1000, 'old-key', '{"old":true}', 1000, 1005, 1005);
 
   migrate(db);
-  assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 7);
+  assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 8);
+  const messageColumns = (db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>).map((column) => column.name);
+  assert.equal(messageColumns.includes('media_path'), true);
   const old = db.prepare('SELECT * FROM outbox WHERE id = ?').get('out_old') as Record<string, unknown>;
   assert.equal(old.kind, 'text');
   assert.equal(old.media_path, null);

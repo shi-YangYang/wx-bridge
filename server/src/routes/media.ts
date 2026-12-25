@@ -45,7 +45,21 @@ export function registerMediaRoutes(app: FastifyInstance, bridge: Bridge): void 
   app.get('/api/messages/:id/media', async (request, reply) => {
     const { id } = request.params as { id: string };
     const message = bridge.messages.findById(id);
-    if (!message || message.kind !== 'image' || !message.externalId) {
+    if (!message || message.kind !== 'image') {
+      throw notFound('message_media_not_found', '该消息没有可预览的图片附件');
+    }
+    if (message.mediaPath) {
+      const media = resolveSendableMedia(
+        message.mediaPath,
+        'image',
+        [bridge.config.agentWorkspace, bridge.config.mediaDir],
+        bridge.config.mediaMaxBytes,
+      );
+      reply.header('Cache-Control', 'private, max-age=60');
+      reply.type(imageMime[path.extname(media.name).toLowerCase()] ?? 'application/octet-stream');
+      return reply.send(fs.createReadStream(media.path));
+    }
+    if (!message.externalId) {
       throw notFound('message_media_not_found', '该消息没有可预览的图片附件');
     }
     const account = bridge.accounts.get(message.accountId);

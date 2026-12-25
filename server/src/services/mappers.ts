@@ -96,6 +96,7 @@ export function mapMessage(row: Row): Message {
     direction: row.direction as Message['direction'],
     kind: row.kind as Message['kind'],
     content: row.content as string,
+    mediaPath: (row.media_path as string | null) ?? null,
     externalId: (row.external_id as string | null) ?? null,
     isSelf: Boolean(row.is_self),
     createdAt: Number(row.created_at),

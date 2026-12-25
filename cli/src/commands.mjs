@@ -824,7 +824,28 @@ async function cmdAgent(config, positionals, flags) {
     if (run.deliveryError) out(`delivery_error: ${run.deliveryError}`);
     return 0;
   }
-  throw new Error(`未知 agent 子命令：${action}（可用 status / tools / chat / sessions / history / reset / run）`);
+  if (action === 'runs') {
+    const query = new URLSearchParams();
+    if (flags.account && flags.account !== true) query.set('accountId', String(flags.account));
+    if (flags.session && flags.session !== true) query.set('sessionId', String(flags.session));
+    query.set('limit', String(Math.min(200, Math.max(1, Number(flags.limit || 30)))));
+    const { json } = await adminApi(config, `/api/agent/runs?${query.toString()}`);
+    const runs = json.runs || [];
+    if (flags.json) {
+      out(JSON.stringify(runs, null, 2));
+      return 0;
+    }
+    for (const run of runs) {
+      out(`${run.id}  ${run.status}  steps=${run.steps}  ${run.conversationId}  ${formatTime(run.createdAt)}`);
+      if (run.error) out(`  error: ${truncate(run.error, 300)}`);
+      else if (run.deliveryError) out(`  delivery_error: ${truncate(run.deliveryError, 300)}`);
+      else if (run.reply) out(`  reply: ${truncate(run.reply, 300)}`);
+      if (run.outboxId) out(`  outbox: ${run.outboxId}`);
+    }
+    if (runs.length === 0) out('暂无 Agent 运行记录');
+    return 0;
+  }
+  throw new Error(`未知 agent 子命令：${action}（可用 status / tools / chat / sessions / history / reset / run / runs）`);
 }
 
 async function cmdRules(config, positionals, flags) {
@@ -936,6 +957,7 @@ function printHelp() {
   agent history <sessionId> [--limit 100] [--json]
   agent reset <sessionId>
   agent run <runId>
+  agent runs [--account ID] [--session ID] [--limit 30] [--json]
   down                  停止由 CLI 启动的 sidecar / 核心 / daemon
   send <会话ID> <文本>  经 outbox + Governor 发送文本并等待结果
   send <会话ID> --image <路径> [--text 说明]  /  --file <路径>

@@ -20,7 +20,6 @@ const KIND_LABEL: Record<string, string> = {
 
 function MessageImage({ message }: { message: Message }) {
   const [failed, setFailed] = useState(false);
-  if (!message.externalId) return <div>[图片]</div>;
   if (failed) return <div>[图片]</div>;
   const url = `/api/messages/${encodeURIComponent(message.id)}/media`;
   return (
@@ -298,6 +297,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                       const outgoing = item.direction === 'out';
                       const isGroupInbound = !outgoing && currentConversation.conversationType === 'group';
                       const body = item.kind === 'text' ? item.content : `[${KIND_LABEL[item.kind] ?? '消息'}]`;
+                      const hasImagePreview = item.kind === 'image' && Boolean(item.externalId || item.mediaPath);
                       return (
                         <div className={`wb-bubble-row ${outgoing ? 'out' : 'in'}`} key={item.id}>
                           {outgoing ? (
@@ -308,8 +308,8 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                           <div className="wb-bubble-wrap">
                             {isGroupInbound ? <div className="wb-sender">{item.senderName || item.senderId}</div> : null}
                             <div className="wb-bubble">
-                              {item.kind === 'image' && item.externalId ? <MessageImage message={item} /> : <div>{body}</div>}
-                              {item.kind === 'image' && item.externalId && item.content ? <div style={{ marginTop: 4 }}>{item.content}</div> : null}
+                              {hasImagePreview ? <MessageImage message={item} /> : <div>{body}</div>}
+                              {hasImagePreview && item.content ? <div style={{ marginTop: 4 }}>{item.content}</div> : null}
                             </div>
                             <div className="wb-bubble-meta">
                               <span>{formatClock(item.createdAt)}</span>

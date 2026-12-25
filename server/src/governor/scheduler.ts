@@ -144,6 +144,7 @@ export class SendScheduler {
         conversationName: this.messages.getContact(account.id, job.conversationId)?.name ?? null,
         content: job.content,
         kind: job.kind,
+        mediaPath: job.mediaPath,
         timestamp: sentAt,
       });
       this.outbox.markSent(job.id, sentAt, message.id, outcome.isReply);

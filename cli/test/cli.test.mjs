@@ -212,6 +212,34 @@ function startFakeCore(config, adminToken) {
         });
         return;
       }
+      if (request.method === 'GET' && request.url.startsWith('/api/agent/runs?')) {
+        send(200, {
+          runs: [
+            {
+              id: 'arun_test',
+              sessionId: 'asess_test',
+              accountId: 'acc_test',
+              conversationId: 'wxid_friend',
+              conversationType: 'private',
+              senderId: 'wxid_friend',
+              senderName: '朋友',
+              input: '你好',
+              deliver: false,
+              messageId: null,
+              status: 'completed',
+              reply: '收到：你好',
+              error: null,
+              outboxId: null,
+              deliveryError: null,
+              steps: 1,
+              createdAt: 1798178333957,
+              startedAt: 1798178333957,
+              finishedAt: 1798178333958,
+            },
+          ],
+        });
+        return;
+      }
       if (request.method === 'GET' && request.url === '/api/v1/outbox/out_test') {
         send(200, { outbox: { id: 'out_test', status: 'sent', decision: 'send', reason: 'proactive', attempts: 1 } });
         return;
@@ -352,6 +380,16 @@ test('CLI agent：status 与 chat（--send）调用服务端 Agent API', async (
     const call = fake.calls.find((entry) => entry.method === 'POST' && entry.url === '/api/agent/chat');
     assert.ok(call);
     assert.deepEqual(call.body, { conversationId: 'wxid_friend', text: '你好', deliver: true });
+    const runs = await runCliAsync(['agent', 'runs', '--account', 'acc_test', '--limit', '5', '--json'], {
+      ...process.env,
+      ...env,
+    });
+    assert.equal(runs.status, 0, runs.stderr || runs.stdout);
+    assert.equal(JSON.parse(runs.stdout)[0].id, 'arun_test');
+    const runsCall = fake.calls.find((entry) => entry.url.startsWith('/api/agent/runs?'));
+    assert.ok(runsCall);
+    assert.match(runsCall.url, /accountId=acc_test/);
+    assert.match(runsCall.url, /limit=5/);
   } finally {
     await new Promise((resolve) => fake.server.close(resolve));
   }
