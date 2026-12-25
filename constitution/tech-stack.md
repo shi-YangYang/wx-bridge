@@ -15,7 +15,7 @@
 | 数据请求 | `@tanstack/react-query` | 缓存与 SSE 失效刷新 |
 | 样式 | CSS 变量主题 + Tailwind CSS v4（仅支撑 beUI 组件类名） | 主题令牌在 `web/src/theme.ts`（AntD）与 `web/src/styles/index.css`（CSS 变量与全局样式） |
 | 测试 | `node:test` + `tsx --test`（服务端）；`tsc --noEmit`（前端） | 使用 Fastify `inject` 与真实临时 SQLite |
-| sidecar | Python 3.9+ 标准库 + `wxauto`/`wxautox`（可选） | 参考实现位于 `sidecars/wxauto/`，通过 Sidecar Protocol v1 接入 |
+| sidecar | Python 3.9+ 标准库 + Agent WeChat `wx` CLI（固定 release） | 原生协议适配器位于 `sidecars/agent_wechat/`，通过 Sidecar Protocol v1 接入；主入口为 `cli/`（Node 24） |
 
 ## 业务目录与职责
 
@@ -35,7 +35,8 @@ web/                        管理控制台（React + Vite）
   src/pages/                概览、消息、自动回复、发送队列、风控中心、账号、接入
   src/components/           业务组件与 beUI motion 源码
   src/lib/                  API 客户端、格式化、查询 hooks
-sidecars/wxauto/            Windows 微信桌面自动化 sidecar 参考实现（Python）
+sidecars/agent_wechat/       Agent WeChat 原生协议适配器（Python 标准库 + 固定版本 wx CLI）
+cli/                         wx-bridge 终端入口（Node 24 内置模块）：登录保存、服务启停、发送/消息/规则/日志
 scripts/                    demo.mjs（演示环境）、smoke-sidecar.mjs（协议冒烟）
 docs/                       调研、架构、防封策略、Sidecar Protocol、部署、真实设备测试
 constitution/ specs/ .ai/   SDD 治理结构
@@ -81,4 +82,4 @@ constitution/ specs/ .ai/   SDD 治理结构
 
 - SQLite 单机部署；不支持多实例共享同一数据目录。
 - 图片/文件等富媒体消息当前只入库并展示，不自动回复、不通过 outbox 发送（仅 `text`）。
-- 真实微信连通性依赖 sidecar；仓库内 Windows wxauto sidecar 未经 Windows 真机执行验证（见验收记录）。
+- 真实微信连通性依赖 sidecar；Agent WeChat 原生协议在 macOS arm64 上已完成登录、主动发送、回声入库与私聊入站自动回复验证（见 [real-device-test.md](../docs/real-device-test.md)）；群聊 @、离线重连等仍为已知未验证项。

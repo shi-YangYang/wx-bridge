@@ -1,7 +1,0 @@
-# wxauto sidecar 的运行依赖由 wxauto 官方渠道提供；本文件仅安装本 sidecar 自身依赖（无第三方包）。
-#
-# 1) Python 3.9+（标准库即可运行 HTTP / SSE 服务）
-# 2) 真实微信驱动（--driver wxauto）需要先按 https://docs.wxauto.org 安装并激活：
-#      --wxauto-module wxauto   旧版开源模块（已安装且可 import 时使用）
-#      --wxauto-module wxautox  v4 模块（需在官网购买激活码）
-# 3) 仅在无微信环境做协议自测时使用 --driver mock，无需安装任何包。

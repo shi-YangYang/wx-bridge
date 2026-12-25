@@ -1,11 +1,11 @@
 # Sidecar Protocol v1
 
-wx-bridge 核心不直接实现微信协议。**sidecar** 是运行在微信所在环境中的小服务，负责登录、收消息、发消息；核心服务作为 HTTP 客户端主动连接 sidecar。本协议版本为 `v1`，参考实现见 [`sidecars/wxauto/`](../sidecars/wxauto/)。
+wx-bridge 核心不直接实现微信协议。**sidecar** 是运行在微信所在环境中的小服务，负责登录、收消息、发消息；核心服务作为 HTTP 客户端主动连接 sidecar。本协议版本为 `v1`，当前原生协议适配器见 [`sidecars/agent_wechat/`](../sidecars/agent_wechat/)。
 
 - 传输：HTTP/1.1 + Server-Sent Events（SSE）。
 - 认证：可选 Bearer。账号配置里的 `adapterConfig.apiKey` 会作为 `Authorization: Bearer <apiKey>` 发送到 sidecar 的三个端点。
 - 编码：JSON UTF-8；时间戳为 Unix 毫秒。
-- 核心侧实现：`server/src/adapters/sidecar.ts`；协议级测试：`server/test/sidecar.test.ts`、`sidecars/wxauto/test_sidecar.py`。
+- 核心侧实现：`server/src/adapters/sidecar.ts`；协议级测试：`server/test/sidecar.test.ts`、`sidecars/agent_wechat/test_sidecar.py`。
 
 ## 1. 端点
 
@@ -19,7 +19,7 @@ wx-bridge 核心不直接实现微信协议。**sidecar** 是运行在微信所�
 {
   "ok": true,
   "version": "1.0",
-  "driver": "wxauto",
+  "driver": "agent-wechat",
   "account": { "wxid": "wxid_xxx", "nickname": "小桥" }
 }
 ```
@@ -148,9 +148,9 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 3. `/events` 保持长连接，建议每 15 秒发送 `: ping` 注释；每条事件以空行结束，`data` 内不能有未转义的换行。
 4. 发送失败时给出最具体的 `error.code`：风控相关务必返回 `risk`，让核心及时熔断，而不是让 sidecar 自己无限重试；同一失败不要再额外发布 SSE `risk`。
 5. 入站消息给出稳定的 `externalId`（例如消息 hash/ID），避免断线重连后重复触发自动回复。
-6. 用 `node scripts/smoke-sidecar.mjs --url http://HOST:PORT --api-key KEY` 做连通性冒烟；`python3 sidecars/wxauto/wxauto_sidecar.py --driver mock` 可在无微信环境验证协议。
+6. 用 `node scripts/smoke-sidecar.mjs --url http://HOST:PORT --api-key KEY` 做连通性冒烟；无真实微信环境时运行 `cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py` 验证协议适配器。
 
 ## 4. 版本与兼容
 
 - 当前仅有 `v1`；字段新增保持向后兼容（核心忽略未知字段）。破坏性变更将使用 `/v2` 前缀或新的协议版本号并在 `CHANGELOG` 记录。
-- 参考实现 `sidecars/wxauto` 已在协议层通过单元测试与 Node 核心的跨进程联调（mock 驱动）；真实 Windows + 微信链路的验证步骤见 [real-device-test.md](real-device-test.md)。
+- 当前适配器 `sidecars/agent_wechat` 已通过 13 项单元测试，并在 macOS arm64 上通过真实 Agent WeChat 账号联调（健康检查、SSE 入站/回声、经 outbox 发送）；完整验证记录见 [real-device-test.md](real-device-test.md)。

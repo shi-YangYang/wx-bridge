@@ -14,7 +14,7 @@
 
 wx-bridge（微信桥）是一个自托管的个人微信机器人桥接服务：把微信账号的自动收发、关键词自动回复、发送队列与风控治理，做成像 QQ 机器人框架一样可编程的东西，并自带一个中文管理控制台。
 
-它不依赖官方 clawbot，也不在核心里实现任何微信协议：微信传输由 **sidecar** 负责。原生适配器使用 MIT 开源的 [Agent WeChat](sidecars/agent_wechat/README.md) Rust 协议 daemon（不需要官方桌面客户端、不走付费协议网关）；旧的 wxauto 适配器继续支持已登录的 Windows 微信桌面客户端。核心通过稳定的 **Sidecar Protocol**（HTTP + SSE）统一管理账号、消息、规则、队列与防封策略。外部机器人可以用 Bot API 主动发送，用带 HMAC 签名的 Webhook 接收入站消息与风控事件。
+它不依赖官方 clawbot，也不在核心里实现任何微信协议：微信传输由 **sidecar** 负责，原生适配器使用 MIT 开源的 [Agent WeChat](sidecars/agent_wechat/README.md) Rust 协议 daemon（不需要官方桌面客户端、不走付费协议网关）。现在的主入口是终端 **CLI**（`wx-bridge`）；Fastify 核心与网页控制台继续作为本地队列/规则引擎与可选界面存在。核心通过稳定的 **Sidecar Protocol**（HTTP + SSE）统一管理账号、消息、规则、队列与防封策略。外部机器人可以用 Bot API 主动发送，用带 HMAC 签名的 Webhook 接收入站消息与风控事件。
 
 > **使用前须知**：项目处于 v0.1.0。核心、控制台与协议层已通过自动化测试。2026-12-25 已在 macOS arm64 上完成原生 Agent WeChat 路径的扫码登录、账号上线、经发送队列的真实主动发送、SSE 回声入库，以及另一微信账号私聊入站 `ping` 命中规则后经 Governor 自动回复的真实闭环；已执行与待执行的真实账号检查项以[真实设备测试手册](docs/real-device-test.md)为准。请先在测试账号上验证。防封策略是经验规则，**不保证账号不被限制或封禁**，详见[防封说明](docs/anti-ban.md)。
 
@@ -29,6 +29,18 @@ wx-bridge（微信桥）是一个自托管的个人微信机器人桥接服务�
 ## 快速开始
 
 需要 Node.js ≥ 24（Docker 方式只需要 Docker）。
+
+### CLI（推荐）
+
+```bash
+npm install
+npm run build
+bash scripts/install-agent-wechat.sh     # 尚未安装固定版本 Agent WeChat wx 时运行
+npm run cli -- login                     # 首次扫码登录，设备信任会保存，后续 up 不再扫码
+npm run cli -- status
+```
+
+CLI 的配置、密钥与已保存的 Agent WeChat 登录数据分别位于 `~/.config/wx-bridge`、`~/.local/share/wx-bridge` 与 `~/.local/state/wx-bridge`。完整命令（`login`、`up`、`down`、`status`、`send`、`messages`、`chats`、`rules`、`logs`）见 [cli/README.md](cli/README.md)。
 
 ### 方式一：Docker
 
@@ -56,18 +68,22 @@ npm run build && npm run demo   # 使用 .demo-data/，创建模拟账号与示�
 
 ### 接入真实微信
 
-1. **原生协议（推荐，macOS/Linux/Windows）**：通过我们这个 sidecar 使用 MIT 开源的 Agent WeChat `wx` daemon，不需要官方客户端、RPA/Hook 或付费协议服务：
+1. 运行 `bash scripts/install-agent-wechat.sh` 安装固定版本 MIT Agent WeChat `wx` daemon（v4.15.0，校验 SHA-256；不需要官方客户端、RPA/Hook 或付费协议服务），并运行 `npm run build` 构建。
+2. 运行：
    ```bash
-   bash scripts/install-agent-wechat.sh
-   # 先启动 `wx serve`、创建账号槽位并扫码登录，再启动 sidecar
-   python3 sidecars/agent_wechat/agent_wechat_sidecar.py \
-     --wx-bin "$HOME/.local/share/wx-bridge/agent-wechat/wx" \
-     --token-file "<wx-api.token>" --account wxbridge \
-     --port 8791 --api-key "<随机长密钥>"
+   npm run cli -- login      # 首次执行：扫码登录，设备信任保存到本机
+   npm run cli -- status     # 查看核心、Agent WeChat、sidecar、微信账号是否在线
    ```
-   固定版本 v4.15.0 的下载校验、daemon、扫码登录与 sidecar 步骤见 [sidecars/agent_wechat/README.md](sidecars/agent_wechat/README.md)。Windows 桌面客户端旧适配器仍保留在 [sidecars/wxauto/README.md](sidecars/wxauto/README.md)（`python wxauto_sidecar.py --wxauto-module wxautox --chats "文件传输助手,测试群" --port 8790 --api-key "<密钥>"`）。
-2. 在控制台「账号 → 添加账号」选择 **Sidecar HTTP**，填写 sidecar 地址与 API Key；账号显示在线即接入成功。
-3. 在「自动回复」创建一条规则，用另一个微信给机器人发消息；或在「接入」创建 Bot API 令牌让外部机器人发送。
+   以后只需运行 `npm run cli -- up` 启动本地服务（自动复用已保存登录态，不再扫码）；`npm run cli -- down` 停止 CLI 启动的服务。
+3. 所有日常操作都可以在终端完成：
+   ```bash
+   npm run cli -- chats
+   npm run cli -- rules add ping ping "pong from wx-bridge（{{time}}）" --scope private
+   npm run cli -- send filehelper "你好，这是 CLI 发出的消息"
+   npm run cli -- messages --to filehelper --limit 10
+   npm run cli -- logs sidecar --follow
+   ```
+   完整选项与持久化路径见 [cli/README.md](cli/README.md)；底层手动步骤仍见 [sidecars/agent_wechat/README.md](sidecars/agent_wechat/README.md)；可选网页控制台仍可通过 `npm start` 或 Docker 启动。
 4. 真机完整验证步骤与记录模板：[docs/real-device-test.md](docs/real-device-test.md)。
 
 ## Bot API 示例
@@ -88,13 +104,13 @@ curl -X POST http://127.0.0.1:8787/api/v1/messages \
 ## 文档
 
 - [方案调研与选型](docs/research.md)：2026 年个人微信机器人生态现状与取舍
+- [wx-bridge CLI](cli/README.md)：终端主入口（保存登录、up/down、send、messages、rules、logs）
 - [架构说明](docs/architecture.md)：组件、数据流、状态机、数据表、API 一览
 - [防封与发送治理](docs/anti-ban.md)：策略数值、判定顺序、熔断、最佳实践与局限
 - [Sidecar Protocol v1](docs/sidecar-protocol.md)：如何实现或接入自己的 sidecar
 - [部署与运维](docs/deployment.md)：Docker、systemd、反向代理、备份、排障
 - [真实设备测试手册](docs/real-device-test.md)：验证状态、操作步骤与记录模板
 - [Agent WeChat 原生协议 sidecar](sidecars/agent_wechat/README.md)：固定版本 MIT Rust 协议 daemon、安装/扫码登录与适配器说明
-- [wxauto sidecar](sidecars/wxauto/README.md)：Windows 适配器使用说明
 
 ## 开发与测试
 
@@ -103,7 +119,7 @@ npm run dev          # 服务端 :8787 + Vite :5173
 npm test             # 服务端自动化测试（node:test + tsx，46 项）
 npm run typecheck    # server + web 类型检查
 npm run build        # 构建 web 与 server
-cd sidecars/wxauto && python3 -m unittest -v test_sidecar.py   # sidecar 单测（9 项）
+npm run test:cli     # CLI 测试（5 项）
 cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py  # 原生协议 sidecar 单测（13 项）
 ```
 

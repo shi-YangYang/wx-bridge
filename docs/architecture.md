@@ -33,7 +33,7 @@ wx-bridge 是一个单进程、自托管的 Node.js 服务，前端为同源托�
 └───────────────────────────────────┬──────────────────────────────────────────┘
                                     │ HTTP + SSE（Bearer apiKey）
                        ┌────────────▼─────────────┐
-                       │ sidecar（Windows/wxauto） │── UI Automation ──▶ 微信桌面客户端
+                       │ sidecar（agent_wechat）   │── wx CLI/daemon ──▶ Agent WeChat 原生协议 ──▶ 微信
                        └──────────────────────────┘
 ```
 

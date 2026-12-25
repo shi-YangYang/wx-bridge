@@ -3,7 +3,7 @@
 wx-bridge 由两部分组成：
 
 - **核心服务**：Node.js 24 单进程（HTTP API + 管理控制台静态文件 + SQLite + 调度器），可运行在 macOS / Linux / Windows。
-- **sidecar**：运行在登录了微信的环境里（参考实现为 Windows + wxauto），核心主动连接它。
+- **sidecar**：`sidecars/agent_wechat`（Python 标准库）连接 Agent WeChat 原生协议 daemon；核心主动通过 HTTP + SSE 连接它。日常推荐使用 `wx-bridge` CLI 一键管理（见 [cli/README.md](../cli/README.md)）。
 
 ## 1. Docker Compose（推荐用于长期运行）
 
@@ -79,7 +79,8 @@ npm run dev           # 服务端 tsx watch :8787 + Vite :5173（代理 /api 到
   ```bash
   npm test                            # 服务端 node:test（46 项）
   npm run typecheck                   # server + web
-  cd sidecars/wxauto && python3 -m unittest -v test_sidecar.py   # sidecar 单元测试
+  npm run test:cli                                               # CLI 单元与 fake-core 集成测试
+  cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py   # 原生协议 sidecar 单元测试
   ```
 
 ## 4. 远程访问与反向代理
@@ -128,15 +129,21 @@ server {
 
 > Cookie 在生产环境中默认不加 `Secure` 属性（为兼容本机 HTTP 使用）；对外暴露时请确保仅通过 HTTPS 访问，或在反向代理上补上 `Secure`（可在代理层重写 Set-Cookie）。管理端请求使用同源 Cookie，`trustProxy` 已开启。
 
-## 5. 连接 Windows sidecar 的三种网络方式
+## 5. sidecar 网络与 CLI 管理
 
-| 方式 | 适用 | 做法 |
-| --- | --- | --- |
-| 同机（推荐本机部署） | 核心与 sidecar 都在同一台 Windows 机器 | sidecar 监听 `127.0.0.1:8790`，账号地址填 `http://127.0.0.1:8790` |
-| 局域网 | 核心在 NAS/Linux，微信在另一台 Windows | sidecar `--host 0.0.0.0 --port 8790 --api-key <KEY>`，Windows 防火墙仅放行核心机器；账号地址填 `http://<Windows IP>:8790`。强烈建议走 Tailscale/WireGuard 等私有网络而不是公网 |
-| SSH 隧道 | 不方便开放端口 | 在核心机器执行 `ssh -N -L 8790:127.0.0.1:8790 user@windows-pc`（Windows 需启用 OpenSSH Server），账号地址填 `http://127.0.0.1:8790` |
+默认由 CLI 在本机拉起三层本地服务：Agent WeChat daemon（`127.0.0.1:18990`）、
+agent_wechat sidecar（`127.0.0.1:18991`，Bearer API Key）与 wx-bridge 核心（`127.0.0.1:8789`）。
 
-sidecar 的详细启动参数见 [`sidecars/wxauto/README.md`](../sidecars/wxauto/README.md)。
+```bash
+npm run cli -- login     # 首次扫码；之后复用保存的设备信任
+npm run cli -- up        # 启动本地服务
+npm run cli -- status    # 检查三层在线与账号状态
+npm run cli -- down      # 停止 CLI 管理的服务
+```
+
+- **同机（推荐）**：保持 `127.0.0.1` 绑定；CLI 自动生成并保存 600 权限 token，sidecar 通过 `--api-key-file` 读取密钥。
+- **跨机 / 远程**：核心经过 HTTP + SSE 连接 sidecar；若必须跨机，只通过 Tailscale/WireGuard 等私有网络并启用 sidecar API Key / TLS 反向代理，不要暴露到公网。
+- sidecar 参数与手动启动方式见 [`sidecars/agent_wechat/README.md`](../sidecars/agent_wechat/README.md)；登录态与数据路径见 [cli/README.md](../cli/README.md)。
 
 ## 6. 备份、恢复与升级
 

@@ -14,7 +14,7 @@ English | [简体中文](README.zh-CN.md)
 
 wx-bridge is a self-hosted bridge for personal WeChat accounts: it makes automated send/receive, keyword auto-replies, a governed outbound queue and anti-restriction controls as programmable as a QQ bot framework, with a bundled management console (Simplified Chinese UI).
 
-It does not rely on the official clawbot and implements no WeChat protocol in the core. WeChat transport lives in a **sidecar**: the native adapter uses the MIT open-source [Agent WeChat](sidecars/agent_wechat/README.md) Rust protocol daemon (no official desktop client, no paid gateway), while the legacy wxauto adapter drives a logged-in Windows WeChat desktop client. The core talks to either over the stable **Sidecar Protocol** (HTTP + SSE) and owns accounts, messages, rules, the outbound queue and send governance. External bots can send with the Bot API and receive inbound messages or risk events through HMAC-signed webhooks.
+It does not rely on the official clawbot and implements no WeChat protocol in the core. WeChat transport lives in a **sidecar**: the native adapter uses the MIT open-source [Agent WeChat](sidecars/agent_wechat/README.md) Rust protocol daemon (no official desktop client, no paid gateway). The primary interface is the terminal **CLI** (`wx-bridge`); the Fastify core and the web console remain available as the local queue/rules engine and optional UI behind it. The core talks to the sidecar over the stable **Sidecar Protocol** (HTTP + SSE) and owns accounts, messages, rules, the outbound queue and send governance. External bots can send with the Bot API and receive inbound messages or risk events through HMAC-signed webhooks.
 
 > **Before you start**: this is v0.1.0. The core, console and protocol layer are covered by automated tests. On 2026-12-25 the native Agent WeChat path was verified on macOS arm64 for QR sign-in, account online, governed outbound send through the queue, echo ingestion over SSE, and a real private message from a peer WeChat account that triggered an auto-reply delivered through the Governor; the exact executed and still-pending real-account checks are recorded in the [real-device test runbook](docs/real-device-test.md). Validate on a test account first. Anti-restriction rules are heuristics — they **cannot guarantee** that an account will not be limited or banned. See [anti-ban](docs/anti-ban.md).
 
@@ -29,6 +29,18 @@ It does not rely on the official clawbot and implements no WeChat protocol in th
 ## Quick start
 
 Requires Node.js ≥ 24 (or only Docker).
+
+### CLI (recommended)
+
+```bash
+npm install
+npm run build
+bash scripts/install-agent-wechat.sh     # only if the pinned Agent WeChat wx binary is not installed yet
+npm run cli -- login                     # QR login on first run; device trust is saved for later `up`
+npm run cli -- status
+```
+
+The CLI keeps its configuration, tokens and saved Agent WeChat login under `~/.config/wx-bridge`, `~/.local/share/wx-bridge` and `~/.local/state/wx-bridge`. See [cli/README.md](cli/README.md) for every command (`login`, `up`, `down`, `status`, `send`, `messages`, `chats`, `rules`, `logs`).
 
 ### Docker
 
@@ -56,19 +68,23 @@ The demo prints the console URL and admin token; press Ctrl+C to stop. It only u
 
 ### Connect a real WeChat account
 
-1. **Native protocol (recommended; macOS/Linux/Windows)**: use the MIT Agent WeChat `wx` daemon through our sidecar — no official client, RPA/hook or paid protocol service:
+1. Install the pinned MIT Agent WeChat `wx` daemon (v4.15.0, SHA-256 checked) with `bash scripts/install-agent-wechat.sh` — no official client, RPA/hook or paid protocol service — and build the project with `npm run build`.
+2. Run:
    ```bash
-   bash scripts/install-agent-wechat.sh
-   # start `wx serve`, create an account slot and scan the QR code (details below)
-   python3 sidecars/agent_wechat/agent_wechat_sidecar.py \
-     --wx-bin "$HOME/.local/share/wx-bridge/agent-wechat/wx" \
-     --token-file "<wx-api.token>" --account wxbridge \
-     --port 8791 --api-key "<long-random-key>"
+   npm run cli -- login      # first run: QR login saved as device trust
+   npm run cli -- status     # core + Agent WeChat + sidecar + account online
    ```
-   The pinned v4.15.0 install/checksum, daemon, QR login and sidecar steps are in [sidecars/agent_wechat/README.md](sidecars/agent_wechat/README.md). The legacy Windows client adapter remains available at [sidecars/wxauto/README.md](sidecars/wxauto/README.md) (`python wxauto_sidecar.py --wxauto-module wxautox --chats "File Transfer,Test Group" --port 8790 --api-key "<key>"`).
-2. In the console, open **Accounts → Add account**, choose **Sidecar HTTP** and fill in the sidecar URL and API key. The account turns online when connected.
-3. Create a rule under **Auto-reply** and message the bot from another WeChat account, or create a Bot API token under **Integrations** and let an external bot send.
-4. Full real-device steps and a recording template: [docs/real-device-test.md](docs/real-device-test.md).
+   Later runs only need `npm run cli -- up` (saved login is reused without QR); `npm run cli -- down` stops the CLI-managed services.
+3. Operate everything from the terminal:
+   ```bash
+   npm run cli -- chats
+   npm run cli -- rules add ping ping "pong from wx-bridge（{{time}}）" --scope private
+   npm run cli -- send filehelper "hello from wx-bridge"
+   npm run cli -- messages --to filehelper --limit 10
+   npm run cli -- logs sidecar --follow
+   ```
+   Run `npm run cli -- help` or read [cli/README.md](cli/README.md) for options and persistent paths. The underlying manual steps remain documented in [sidecars/agent_wechat/README.md](sidecars/agent_wechat/README.md); the optional web console is still available via `npm start` or Docker.
+4. Full real-device verification status and recording template: [docs/real-device-test.md](docs/real-device-test.md).
 
 ## Bot API example
 
@@ -88,13 +104,13 @@ Webhook requests carry `X-WxBridge-Signature: sha256=HMAC_SHA256(secret, timesta
 ## Documentation
 
 - [Research & technology choices](docs/research.md) — the 2026 personal-WeChat bot landscape and why wx-bridge is adapter-based
+- [wx-bridge CLI](cli/README.md) — primary terminal workflow: saved login, up/down, send, messages, rules, logs
 - [Architecture](docs/architecture.md) — components, data flow, state machines, schema, API reference
 - [Anti-ban & send governance](docs/anti-ban.md) — policy values, decision order, circuit breaker, best practices and limits
 - [Sidecar Protocol v1](docs/sidecar-protocol.md) — build or attach your own sidecar
 - [Deployment & operations](docs/deployment.md) — Docker, systemd, reverse proxy, backups, troubleshooting
 - [Real-device test runbook](docs/real-device-test.md) — current verification status, steps and recording template
 - [Agent WeChat native protocol sidecar](sidecars/agent_wechat/README.md) — pinned MIT Rust protocol daemon, install/QR login and adapter guide
-- [wxauto sidecar](sidecars/wxauto/README.md) — Windows adapter guide
 
 ## Development & tests
 
@@ -103,7 +119,7 @@ npm run dev          # server :8787 + Vite :5173
 npm test             # server test suite (node:test + tsx, 46 tests)
 npm run typecheck    # server + web
 npm run build        # build web and server
-cd sidecars/wxauto && python3 -m unittest -v test_sidecar.py   # sidecar tests (9 tests)
+npm run test:cli     # CLI tests (5 tests)
 cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py  # native protocol sidecar tests (13 tests)
 ```
 

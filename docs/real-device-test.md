@@ -16,8 +16,9 @@
 | **另一微信账号发来的真实入站私聊消息触发自动回复** | **已通过** | 2026-12-25 11:23:25，另一个微信账号向当前账号私聊发送 `ping`；wx-bridge 实时入库 `direction=in, isSelf=false, kind=text`；规则「原生协议 ping」命中，生成 outbox `source=rule, reason=reply`；约 2.9 秒后经 Governor/sidecar 真实发送，队列 `status=sent, attempts=1`；回复内容 `pong from wx-bridge 原生协议（11:23）` 入库为 `out` 并收到协议端回声 |
 | 真实群聊消息与 @ 提及 | **@ 触发未执行；非 @ 抑制已观察到** | 测试期间真实群聊收到未 @ 机器人的图片与文本消息，均已入库（`conversationType=group`），未生成群回复；群聊 `mentions.self` → `@昵称` 补全仍仅有单元测试覆盖，需用测试群验证 @ 触发 |
 | 离线/重连/重启恢复、风控熔断、会话失效 | **未执行** | 自动化测试覆盖核心逻辑；真实微信环境未主动触发 |
-| Windows wxauto 真机 | **未执行** | 旧的 Windows 适配器保留；本次不依赖它 |
-| 服务端自动化测试 | **已通过（基线）** | 46 项服务端测试（见根目录 README；本轮仅新增 Python sidecar 测试，服务端 TypeScript 未改动） |
+| CLI 持久化配置与登录态（`wx-bridge down` → `up`） | **已通过** | 数据迁移到 CLI 的 XDG 私有目录后，执行 `down` 停止三层本地服务，再执行 `up` 约 2.1 秒恢复在线，未重新扫码；`status` 显示核心/原生协议/sidecar/微信账号均在线 |
+| CLI 真实发送（`wx-bridge send`） | **已通过** | 11:37:20 通过 CLI 入队并发往文件传输助手，outbox `status=sent, reason=proactive, attempts=1`；`wx-bridge messages` 显示发出记录与协议端回声；`chats`、`rules`、`logs` 命令均可用 |
+| 服务端自动化测试 | **已通过（基线）** | 46 项服务端测试；CLI 5 项测试；`npm run typecheck` 通过（见根目录 README） |
 | Agent WeChat sidecar 单元测试 | **已通过** | 13 项：假 `wx` CLI 调用契约、消息/回声映射、群 @ 补全、群名称回退、错误分类、SSE、HTTP 鉴权与 503、发送校验 |
 
 ### 本轮真机测试环境
@@ -27,11 +28,25 @@
   `0e4e24956dba537790fde2021f7874b998ffe0e1`；macOS arm64 资产
   `wx-v4.15.0-darwin-arm64`，实测 SHA-256 与 release 校验清单一致）。
 - 协议端不是官方客户端、不经过 ClawBot/iLink、不需要 Windows、不使用 RPA/Hook。
-- 运行时数据与凭据均存放在仓库外的临时私有目录；测试账号只向自己的「文件传输助手」发送测试文案。
+- 运行时数据与凭据均存放在仓库外的 CLI XDG 私有目录（`~/.config/wx-bridge`、`~/.local/share/wx-bridge`、`~/.local/state/wx-bridge`）；测试账号只向自己的「文件传输助手」或测试会话发送测试文案。
 
 ## 2. 原生协议真机操作步骤（可复现）
 
 以下命令中的 `<...>` 均为占位符；请用本机私有目录中的真实值替换，不要把真实值写入文档或提交。
+
+**推荐直接用 CLI**（会自动完成下面 A–C 的 daemon、sidecar、核心与账号接入，并把登录状态保存到 XDG 私有目录）：
+
+```bash
+bash scripts/install-agent-wechat.sh   # 首次安装固定版本 wx v4.15.0
+npm install && npm run build
+npm run cli -- login                   # 首次扫码；之后 `up` 自动复用
+npm run cli -- status
+npm run cli -- down && npm run cli -- up   # 已验证：不重新扫码，约 2 秒恢复在线
+npm run cli -- send filehelper "wx-bridge CLI 测试"
+npm run cli -- messages --to filehelper --limit 5
+```
+
+以下 A–C 为底层等价手动步骤，便于排障与精确控制。
 
 ### A. 安装并启动原生 daemon
 
@@ -161,27 +176,7 @@ curl -X POST http://127.0.0.1:8789/api/v1/messages \
 - 媒体、文件、语音等非文本发送（适配器目前只支持文本）。
 - Agent WeChat 在 Linux/Windows 平台的运行验证；本轮仅在 macOS arm64 实测。
 
-## 3. 旧的 Windows wxauto sidecar（保留，本轮未执行）
-
-`sidecars/wxauto/wxauto_sidecar.py` 仍是 Windows 微信桌面客户端的参考适配器，
-使用相同的 Sidecar Protocol v1。它不在本轮真机验证范围内。
-
-前置条件：一台 Windows 10/11 x64、已登录测试微信的桌面客户端、已安装并授权的
-`wxauto`/`wxautox`、Python 3.9+，以及用于发消息的第二个微信账号。
-
-启动 sidecar：
-
-```powershell
-cd sidecars\wxauto
-python wxauto_sidecar.py --wxauto-module wxautox --chats "文件传输助手,测试群" `
-  --host 0.0.0.0 --port 8790 --api-key "<SIDE CAR KEY>"
-```
-
-在 wx-bridge 中创建 `adapter=sidecar` 账号（地址 `http://<Windows-IP>:8790`，同一 API Key），
-按第 2 节 D/E 的相同思路验证：健康检查 → 账号上线 → 私聊自动回复 → 群聊 @ → 离线重连 → 重启恢复。
-如需继续使用 wxauto，可参考 `sidecars/wxauto/README.md`；所有真实凭据和聊天记录同样不得入库。
-
-## 4. 判定标准与清理
+## 3. 判定标准与清理
 
 - 对真实账号做验收至少应完成 A–E；本轮 A–E 已通过（其中 A–D 为主动发送与回声链路，E 为另一微信账号入站触发自动回复）。
 - 群聊、离线重连、风控等未验证项应保留为已知限制，不要写成已通过。
