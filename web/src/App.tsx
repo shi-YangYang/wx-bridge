@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BrowserRouter, Navigate, NavLink, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { App as AntdApp, Button, Select } from 'antd';
 import {
@@ -11,6 +11,7 @@ import {
   RobotOutlined,
   SafetyCertificateOutlined,
   SendOutlined,
+  SettingOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { ApiError, api, errorMessage } from '@/lib/api';
@@ -34,18 +35,27 @@ const NAV_ITEMS = [
   { to: '/rules', label: '自动回复', icon: <ThunderboltOutlined /> },
   { to: '/agent', label: 'Agent', icon: <DeploymentUnitOutlined /> },
   { to: '/outbox', label: '发送队列', icon: <SendOutlined />, badge: 'pending' as const },
-  { to: '/risk', label: '风控中心', icon: <SafetyCertificateOutlined /> },
+  { to: '/api-management', label: 'API 管理', icon: <ApiOutlined /> },
+];
+
+const SETTINGS_ITEMS = [
   { to: '/accounts', label: '账号', icon: <RobotOutlined /> },
-  { to: '/integrations', label: '接入', icon: <ApiOutlined /> },
+  { to: '/risk', label: '风控中心', icon: <SafetyCertificateOutlined /> },
 ];
 
 function Shell() {
+  const location = useLocation();
   const queryClient = useQueryClient();
   const { message } = AntdApp.useApp();
   const { accounts, selectedId, setSelectedId, overview } = useAppState();
   const [live, setLive] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(() => SETTINGS_ITEMS.some((item) => item.to === location.pathname));
   const timerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    if (SETTINGS_ITEMS.some((item) => item.to === location.pathname)) setSettingsOpen(true);
+  }, [location.pathname]);
 
   const handleEvent = useCallback(() => {
     window.clearTimeout(timerRef.current);
@@ -92,6 +102,28 @@ function Shell() {
               {item.badge === 'pending' && pending > 0 ? <span className="wb-nav-badge">{pending}</span> : null}
             </NavLink>
           ))}
+          <div className="wb-nav-group">
+            <button
+              type="button"
+              className={`wb-nav-item wb-nav-group-toggle ${SETTINGS_ITEMS.some((item) => item.to === location.pathname) ? 'active-parent' : ''}`}
+              onClick={() => setSettingsOpen((open) => !open)}
+              aria-expanded={settingsOpen}
+            >
+              <span className="wb-nav-icon"><SettingOutlined /></span>
+              <span className="wb-nav-text">设置</span>
+              <span className={`wb-nav-caret ${settingsOpen ? 'open' : ''}`} aria-hidden>▾</span>
+            </button>
+            {settingsOpen ? (
+              <div className="wb-nav-sub">
+                {SETTINGS_ITEMS.map((item) => (
+                  <NavLink key={item.to} to={item.to} className={({ isActive }) => `wb-nav-item wb-nav-sub-item ${isActive ? 'active' : ''}`}>
+                    <span className="wb-nav-icon">{item.icon}</span>
+                    <span className="wb-nav-text">{item.label}</span>
+                  </NavLink>
+                ))}
+              </div>
+            ) : null}
+          </div>
         </nav>
         <div className="wb-sider-foot">
           <span className="wb-foot-text">
@@ -145,7 +177,8 @@ function Shell() {
             <Route path="/outbox" element={<OutboxPage />} />
             <Route path="/risk" element={<RiskPage />} />
             <Route path="/accounts" element={<AccountsPage />} />
-            <Route path="/integrations" element={<IntegrationsPage />} />
+            <Route path="/api-management" element={<IntegrationsPage />} />
+            <Route path="/integrations" element={<Navigate to="/api-management" replace />} />
             <Route path="/agent" element={<AgentPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

@@ -2309,3 +2309,189 @@ kbd,
 .wb-chat-composer-input {
   -webkit-text-size-adjust: 100%;
 }
+
+/* ---------- 设置二级菜单 ---------- */
+.wb-nav-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.wb-nav-group-toggle {
+  width: 100%;
+  border: none;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.wb-nav-group-toggle.active-parent {
+  color: #f2fbf7;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.wb-nav-caret {
+  margin-left: auto;
+  font-size: 12px;
+  line-height: 1;
+  color: #8eb0a5;
+  transition: transform 0.15s ease;
+}
+
+.wb-nav-caret.open {
+  transform: rotate(180deg);
+}
+
+.wb-nav-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 0 0 22px;
+  padding-left: 10px;
+  border-left: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.wb-nav-sub-item {
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 13.5px;
+}
+
+.wb-nav-sub-item .wb-nav-icon {
+  font-size: 15px;
+}
+
+.wb-nav-sub-item.active::before {
+  left: -11px;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+}
+
+/* ---------- 账号小白化接入与扫码登录 ---------- */
+.wb-onboarding-simple {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 52px 24px;
+  text-align: center;
+}
+
+.wb-onboarding-icon {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  margin-bottom: 4px;
+  border-radius: 20px;
+  background: #e4f7ee;
+  color: #0b7a4d;
+  font-size: 30px;
+}
+
+.wb-onboarding-title {
+  font-size: 20px;
+  font-weight: 650;
+}
+
+.wb-onboarding-desc {
+  margin-bottom: 8px;
+  font-size: 14px;
+  color: var(--wb-ink-2);
+}
+
+.wb-account-tip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f5f9f7;
+  color: var(--wb-ink-2);
+  font-size: 13.5px;
+}
+
+.wb-account-tip .anticon {
+  color: var(--wb-accent-ink);
+  font-size: 18px;
+}
+
+.wb-login-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0 4px;
+  text-align: center;
+}
+
+.wb-login-qr {
+  display: grid;
+  place-items: center;
+  width: 248px;
+  height: 248px;
+  padding: 12px;
+  border: 1px solid var(--wb-line);
+  border-radius: 16px;
+  background: #f7fbf9;
+}
+
+.wb-login-qr img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.wb-login-qr-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  color: var(--wb-muted);
+  font-size: 13.5px;
+}
+
+.wb-login-status {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--wb-ink);
+}
+
+.wb-login-hint {
+  margin-bottom: 4px;
+  font-size: 13.5px;
+  color: var(--wb-ink-2);
+}
+
+.wb-login-success,
+.wb-login-fail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 28px 0 10px;
+}
+
+.wb-login-success-icon {
+  font-size: 52px;
+  color: #16a36a;
+}
+
+.wb-login-success-title,
+.wb-login-fail-title {
+  font-size: 20px;
+  font-weight: 650;
+}
+
+.wb-login-actions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 6px;
+}

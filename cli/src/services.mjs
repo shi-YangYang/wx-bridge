@@ -155,6 +155,11 @@ export async function ensureCore(config) {
       WX_BRIDGE_ENABLE_MOCK: '0',
       WX_BRIDGE_ONEBOT_ENABLED: onebotEnabled ? '1' : '0',
       WX_BRIDGE_ONEBOT_TOKEN: onebotToken,
+      // 本机 sidecar 连接与扫码登录编排：核心不需要用户手填地址/密钥
+      WX_BRIDGE_LOCAL_SIDECAR_URL: config.sidecar.url,
+      WX_BRIDGE_LOCAL_SIDECAR_API_KEY: readSecret(config.sidecar.apiKeyFile),
+      WX_BRIDGE_LOCAL_LOGIN_URL: `http://${config.login?.host || '127.0.0.1'}:${config.login?.port || 18992}`,
+      WX_BRIDGE_CLI_ENTRY: path.join(REPO_ROOT, 'cli', 'bin', 'wx-bridge.mjs'),
       ...(reverseWs ? { WX_BRIDGE_ONEBOT_REVERSE_WS: reverseWs } : {}),
       WX_BRIDGE_LOG_LEVEL: process.env.WX_BRIDGE_LOG_LEVEL || 'warn',
       NODE_ENV: 'production',

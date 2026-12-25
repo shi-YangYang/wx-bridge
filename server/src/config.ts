@@ -44,6 +44,12 @@ export interface AppConfig {
   agentSystemPrompt?: string;
   mediaDir: string;
   mediaMaxBytes: number;
+  /** 由本地 CLI 启动时注入：本机 sidecar 地址与密钥，用于“只填名字”的账号接入。 */
+  localSidecarUrl?: string;
+  localSidecarApiKey?: string;
+  /** 本机 CLI 扫码登录页地址与 CLI 入口（仅由本地 CLI 注入）。 */
+  localLoginUrl: string;
+  localCliEntry: string;
 }
 
 function bool(value: string | undefined, fallback: boolean): boolean {
@@ -181,6 +187,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     agentSystemPrompt: env.WX_BRIDGE_AGENT_SYSTEM_PROMPT?.trim() || undefined,
     mediaDir,
     mediaMaxBytes: positiveInt(env.WX_BRIDGE_MEDIA_MAX_BYTES, 25 * 1024 * 1024, 'WX_BRIDGE_MEDIA_MAX_BYTES'),
+    localSidecarUrl: env.WX_BRIDGE_LOCAL_SIDECAR_URL?.trim().replace(/\/+$/, '') || undefined,
+    localSidecarApiKey: env.WX_BRIDGE_LOCAL_SIDECAR_API_KEY?.trim() || undefined,
+    localLoginUrl: (env.WX_BRIDGE_LOCAL_LOGIN_URL?.trim() || 'http://127.0.0.1:18992').replace(/\/+$/, ''),
+    localCliEntry: env.WX_BRIDGE_CLI_ENTRY?.trim() || path.join(REPO_ROOT, 'cli', 'bin', 'wx-bridge.mjs'),
     ...overrides,
   };
   if (overrides.adminToken !== undefined) config.adminToken = overrides.adminToken;

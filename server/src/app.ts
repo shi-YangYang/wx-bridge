@@ -24,8 +24,10 @@ import { registerMediaRoutes } from './routes/media.js';
 import { registerOneBotRoutes } from './routes/onebot.js';
 import { registerOutboxRoutes } from './routes/outbox.js';
 import { registerOverviewRoutes } from './routes/overview.js';
+import { registerOnboardingRoutes } from './routes/onboarding.js';
 import { registerRuleRoutes } from './routes/rules.js';
 import { registerUserRoutes } from './routes/users.js';
+import { LocalLoginService } from './services/local-login.js';
 import { OneBotService } from './services/onebot.js';
 
 /** 读取或生成管理令牌（自动生成时写入 <dataDir>/admin-token.txt，权限 0600）。 */
@@ -88,6 +90,7 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
     logger,
   });
   const auth = createAuth(config);
+  const localLogin = new LocalLoginService(config, logger);
 
   await app.register(cookie);
   if (config.onebotEnabled) await app.register(websocket);
@@ -178,6 +181,7 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
 
   registerAuthRoutes(app, auth);
   registerAccountRoutes(app, bridge);
+  registerOnboardingRoutes(app, bridge, localLogin);
   registerMessageRoutes(app, bridge);
   registerMediaRoutes(app, bridge);
   registerUserRoutes(app, bridge);
@@ -196,6 +200,7 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
 
   app.addHook('onClose', async () => {
     onebot.close();
+    await localLogin.close();
     await bridge.close();
     try {
       db.close();

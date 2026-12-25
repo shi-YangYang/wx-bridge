@@ -34,18 +34,14 @@ export function IntegrationsPage() {
 
   return (
     <>
-      <PageHeader
-        title="接入"
-        description="让外部机器人与脚本收发微信消息：Bot API 令牌用于主动调用，Webhook 用于接收入站消息与风控事件，Sidecar 负责连接真实微信。"
-      />
+      <PageHeader title="API 管理" />
       <div className="wb-card wb-card-pad">
         <Tabs
           activeKey={tab}
           onChange={setTab}
           items={[
-            { key: 'tokens', label: 'Bot API 令牌', children: <TokensPanel copy={copy} /> },
+            { key: 'tokens', label: 'API 令牌', children: <TokensPanel copy={copy} /> },
             { key: 'webhooks', label: 'Webhook 回调', children: <WebhooksPanel copy={copy} /> },
-            { key: 'sidecar', label: 'Sidecar 接入', children: <SidecarPanel copy={copy} /> },
           ]}
         />
       </div>
@@ -134,7 +130,7 @@ function TokensPanel({ copy }: { copy: (text: string) => Promise<void> }) {
     <div>
       <div className="wb-card-head" style={{ marginBottom: 12 }}>
         <div>
-          <div className="wb-card-title">Bot API 令牌</div>
+          <div className="wb-card-title">API 令牌</div>
           <div className="wb-card-hint" style={{ marginTop: 4 }}>
             外部机器人使用 <span className="wb-mono">Authorization: Bearer wxbr_…</span> 调用 <span className="wb-mono">/api/v1</span> 接口。令牌明文只在创建时显示一次，服务端仅保存哈希。
           </div>
@@ -166,7 +162,7 @@ function TokensPanel({ copy }: { copy: (text: string) => Promise<void> }) {
         dataSource={tokensQuery.data?.tokens ?? []}
         loading={tokensQuery.isLoading}
         pagination={false}
-        locale={{ emptyText: '还没有 Bot API 令牌' }}
+        locale={{ emptyText: '还没有 API 令牌' }}
         scroll={{ x: 640 }}
       />
 
@@ -472,79 +468,6 @@ function WebhooksPanel({ copy }: { copy: (text: string) => Promise<void> }) {
           </>
         ) : null}
       </Drawer>
-    </div>
-  );
-}
-
-function SidecarPanel({ copy }: { copy: (text: string) => Promise<void> }) {
-  const install = 'cd sidecars/wxauto\npip install -r requirements.txt';
-  const run = 'python wxauto_sidecar.py --wxauto-module wxautox --chats "文件传输助手" --port 8790 --api-key <你的密钥>';
-  return (
-    <div>
-      <div className="wb-card-title" style={{ marginBottom: 6 }}>
-        Sidecar 接入
-      </div>
-      <div className="wb-card-hint" style={{ marginBottom: 16, lineHeight: 1.7 }}>
-        wx-bridge 核心不直接接触微信协议。你在能登录微信的环境里运行一个 sidecar（例如 Windows 桌面微信 + wxauto），核心服务会作为客户端连接它，并通过统一的 Sidecar Protocol v1 收发消息、接收风控信号。任何语言实现的 sidecar 只要满足协议即可被接入。
-      </div>
-
-      <div className="wb-step-grid" style={{ marginBottom: 16 }}>
-        <div className="wb-step">
-          <div className="wb-step-num">1</div>
-          <div className="wb-step-title">安装并启动 sidecar</div>
-          <div className="wb-step-desc">在 Windows 机器上登录微信桌面客户端。安装并激活 wxauto（或 wxautox）后，在 <span className="wb-mono">sidecars/wxauto</span> 目录运行下方命令。</div>
-        </div>
-        <div className="wb-step">
-          <div className="wb-step-num">2</div>
-          <div className="wb-step-title">确认健康检查</div>
-          <div className="wb-step-desc">
-            在核心服务所在机器访问 <span className="wb-mono">GET /health</span>（若 sidecar 启用了 <span className="wb-mono">--api-key</span>，请求头带 <span className="wb-mono">Authorization: Bearer &lt;API Key&gt;</span>），应返回 <span className="wb-mono">{'{"ok":true,"account":{…}}'}</span>。
-          </div>
-        </div>
-        <div className="wb-step">
-          <div className="wb-step-num">3</div>
-          <div className="wb-step-title">在「账号」页接入</div>
-          <div className="wb-step-desc">添加账号，适配器选择 Sidecar HTTP，填写 sidecar 地址与相同的 API Key；连接成功后账号状态变为在线。</div>
-        </div>
-      </div>
-
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12, marginBottom: 16 }}>
-        <div>
-          <div className="wb-muted" style={{ fontSize: 13.5, marginBottom: 6, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span>安装依赖（Python 3.9+）</span>
-            <Button size="small" type="text" icon={<CopyOutlined />} onClick={() => void copy(install)} aria-label="复制安装命令" />
-          </div>
-          <pre className="wb-code">{install}</pre>
-        </div>
-        <div>
-          <div className="wb-muted" style={{ fontSize: 13.5, marginBottom: 6, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span>启动 sidecar</span>
-            <Button size="small" type="text" icon={<CopyOutlined />} onClick={() => void copy(run)} aria-label="复制启动命令" />
-          </div>
-          <pre className="wb-code">{run}</pre>
-        </div>
-      </div>
-
-      <div className="wb-drawer-section-title">Sidecar Protocol v1 端点</div>
-      <Table
-        size="small"
-        pagination={false}
-        rowKey="path"
-        dataSource={[
-          { method: 'GET', path: '/health', desc: '健康检查；核心连接成功后账号上线，并在断开时下线。可返回 account.wxid / nickname。' },
-          { method: 'GET', path: '/events', desc: 'SSE 事件流：message（入站消息）、risk（风控信号）、status（在线状态变化）。' },
-          { method: 'POST', path: '/messages', desc: '发送文本 {conversationId, kind:"text", content, requestId}；成功返回 {ok:true, messageId}，失败返回 {ok:false, error:{code, message}}。' },
-        ]}
-        columns={[
-          { title: '方法', dataIndex: 'method', width: 72, render: (value: string) => <Tag bordered={false}>{value}</Tag> },
-          { title: '路径', dataIndex: 'path', width: 110, render: (value: string) => <span className="wb-mono">{value}</span> },
-          { title: '说明', dataIndex: 'desc' },
-        ]}
-      />
-      <div className="wb-muted" style={{ fontSize: 13.5, marginTop: 12, lineHeight: 1.7 }}>
-        错误分类：<span className="wb-mono">risk</span> 触发风控熔断与暂停；<span className="wb-mono">transient</span> 与 <span className="wb-mono">offline</span> 退避重试；<span className="wb-mono">invalid</span> 与{' '}
-        <span className="wb-mono">unsupported</span> 直接失败。完整报文格式与实现要点见仓库 <span className="wb-mono">docs/sidecar-protocol.md</span>。
-      </div>
     </div>
   );
 }

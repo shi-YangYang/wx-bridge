@@ -1,20 +1,45 @@
 import { useEffect, useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { App, Button, Checkbox, Form, Input, Modal, Popconfirm, Radio } from 'antd';
-import { PlusOutlined, RobotOutlined } from '@ant-design/icons';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { App, Button, Checkbox, Form, Input, Modal, Popconfirm, Radio, Spin } from 'antd';
+import { CheckCircleFilled, PlusOutlined, QrcodeOutlined, RobotOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
-import { ADAPTER_LABEL, formatDateTime, formatShort, PROFILE_LABEL, RISK_TYPE_LABEL } from '@/lib/format';
+import { formatDateTime, formatShort, PROFILE_LABEL, RISK_TYPE_LABEL } from '@/lib/format';
 import type { AccountView, GovernorProfile } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
 import { EntityAvatar, LoadingBlock, PageHeader, StatusBadge } from '@/components/ui';
 
 interface AccountFormValues {
   name: string;
-  adapter: 'sidecar' | 'mock';
+  adapter?: 'sidecar' | 'mock';
   baseUrl?: string;
   apiKey?: string;
   skipWarmup?: boolean;
 }
+
+interface OnboardingInfo {
+  local: {
+    available: boolean;
+    accountId: string | null;
+  };
+}
+
+type LoginStatus = 'idle' | 'starting' | 'waiting' | 'success' | 'failed' | 'cancelled';
+
+interface LocalLoginSnapshot {
+  available: boolean;
+  status: LoginStatus;
+  message: string;
+  authenticated: boolean;
+  qrReady: boolean;
+  updatedAt: number;
+}
+
+interface LoginResponse {
+  login: LocalLoginSnapshot;
+}
+
+const invalidateBridgeQueries = (queryClient: ReturnType<typeof useQueryClient>) =>
+  queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] !== 'session' });
 
 export function AccountsPage() {
   const { accounts, loading, selectedId, setSelectedId, overview } = useAppState();
@@ -22,14 +47,25 @@ export function AccountsPage() {
   const queryClient = useQueryClient();
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<AccountView | null>(null);
+  const [loginOpen, setLoginOpen] = useState(false);
+  const [loginAccountName, setLoginAccountName] = useState('');
 
-  const invalidate = () => queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] !== 'session' });
+  const onboardingQuery = useQuery({
+    queryKey: ['onboarding'],
+    queryFn: () => api<OnboardingInfo>('/api/onboarding'),
+    retry: false,
+  });
+  const localMode = Boolean(onboardingQuery.data?.local.available);
+  const localAccountId = onboardingQuery.data?.local.accountId ?? null;
+  const addAllowed = !localMode || !localAccountId;
+
+  const invalidate = () => invalidateBridgeQueries(queryClient);
 
   const actionMutation = useMutation({
     mutationFn: ({ id, action }: { id: string; action: 'pause' | 'resume' | 'enable' | 'disable' }) =>
       api(`/api/accounts/${id}/${action}`, { method: 'POST', body: {} }),
     onSuccess: (_data, variables) => {
-      const label = { pause: '已暂停发送', resume: '已恢复发送', enable: '账号已启用，正在连接适配器', disable: '账号已停用并断开连接' }[variables.action];
+      const label = { pause: '已暂停发送', resume: '已恢复发送', enable: '账号已启用，正在连接', disable: '账号已停用并断开连接' }[variables.action];
       toast.success(label);
       void invalidate();
     },
@@ -45,8 +81,6 @@ export function AccountsPage() {
     onError: (error) => toast.error(errorMessage(error)),
   });
 
-  if (loading) return <LoadingBlock rows={6} />;
-
   const openCreate = () => {
     setEditing(null);
     setModalOpen(true);
@@ -55,56 +89,54 @@ export function AccountsPage() {
     setEditing(account);
     setModalOpen(true);
   };
+  const beginLogin = (name: string) => {
+    queryClient.setQueryData<LoginResponse>(['onboarding', 'login'], {
+      login: {
+        available: true,
+        status: 'starting',
+        message: '正在启动登录服务…',
+        authenticated: false,
+        qrReady: false,
+        updatedAt: Date.now(),
+      },
+    });
+    setLoginAccountName(name);
+    setLoginOpen(true);
+  };
+
+  if (loading || onboardingQuery.isLoading) return <LoadingBlock rows={5} />;
 
   return (
     <>
       <PageHeader
         title="账号"
-        description="一个账号对应一个微信身份与一条传输连接。核心不直接接触微信协议，而是通过 Sidecar HTTP 适配器连接你选择的传输实现。"
         actions={
-          <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-            添加账号
-          </Button>
+          addAllowed && accounts.length > 0 ? (
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+              添加账号
+            </Button>
+          ) : undefined
         }
       />
 
       {accounts.length === 0 ? (
-        <div className="wb-card wb-onboarding">
-          <div className="wb-onboarding-head">
-            <div className="wb-empty-icon" style={{ marginBottom: 0 }}>
-              <RobotOutlined />
-            </div>
-            <div>
-              <div className="wb-empty-title">接入第一个微信账号</div>
-            </div>
+        <div className="wb-card wb-onboarding-simple">
+          <div className="wb-onboarding-icon"><QrcodeOutlined /></div>
+          <div className="wb-onboarding-title">添加你的微信</div>
+          <div className="wb-onboarding-desc">
+            {localMode ? '输入一个账号名称，然后用手机微信扫码登录。' : '添加账号并连接微信，开始管理消息与自动回复。'}
           </div>
-          <div className="wb-step-grid">
-            <div className="wb-step">
-              <div className="wb-step-num">1</div>
-              <div className="wb-step-title">启动 sidecar</div>
-              <div className="wb-step-desc">
-                在已登录微信桌面客户端的 Windows 机器上运行 <span className="wb-mono">sidecars/wxauto</span>，记下它监听的地址与 API Key。
-              </div>
-            </div>
-            <div className="wb-step">
-              <div className="wb-step-num">2</div>
-              <div className="wb-step-title">添加账号</div>
-              <div className="wb-step-desc">选择「Sidecar HTTP」，填写 sidecar 的地址与 API Key。连接成功后账号会显示为在线。</div>
-            </div>
-            <div className="wb-step">
-              <div className="wb-step-num">3</div>
-              <div className="wb-step-title">配置自动回复与接入</div>
-              <div className="wb-step-desc">在「自动回复」里添加关键词规则，或在「接入」里创建 Bot API 令牌与 Webhook，让外部机器人收发消息。</div>
-            </div>
-          </div>
-          <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-            添加账号
-          </Button>
+          {addAllowed ? (
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+              添加账号
+            </Button>
+          ) : null}
         </div>
       ) : (
         <div className="wb-account-grid">
           {accounts.map((account) => {
             const seniority = account.warmupStartedAt ? `接入于 ${formatDateTime(account.warmupStartedAt)}` : '已跳过养号期';
+            const isLocalAccount = localMode && localAccountId === account.id;
             return (
               <div className="wb-card wb-account-card" key={account.id}>
                 <div className="wb-account-top">
@@ -113,7 +145,7 @@ export function AccountsPage() {
                     <div style={{ minWidth: 0 }}>
                       <div className="wb-account-name">{account.name}</div>
                       <div className="wb-account-meta">
-                        {account.nickname || (account.wxid ? '微信账号' : '尚未连接微信身份')}
+                        {account.nickname || (account.wxid ? '微信账号' : '尚未登录微信')}
                       </div>
                     </div>
                   </div>
@@ -121,8 +153,6 @@ export function AccountsPage() {
                 </div>
 
                 <dl className="wb-kv">
-                  <dt>适配器</dt>
-                  <dd>{ADAPTER_LABEL[account.adapter]}</dd>
                   <dt>发送策略</dt>
                   <dd>
                     {PROFILE_LABEL[account.profile as GovernorProfile]} · {seniority}
@@ -136,6 +166,16 @@ export function AccountsPage() {
                 </dl>
 
                 <div className="wb-account-actions">
+                  {isLocalAccount && account.status === 'offline' ? (
+                    <Button
+                      size="small"
+                      type="primary"
+                      icon={<QrcodeOutlined />}
+                      onClick={() => beginLogin(account.name)}
+                    >
+                      扫码登录
+                    </Button>
+                  ) : null}
                   <Button size="small" onClick={() => openEdit(account)}>
                     编辑
                   </Button>
@@ -160,7 +200,7 @@ export function AccountsPage() {
                   {account.enabled ? (
                     <Popconfirm
                       title="停用这个账号？"
-                      description="停用后适配器会断开，队列中的消息会保留到重新启用。"
+                      description="停用后连接会断开，队列中的消息会保留到重新启用。"
                       okText="停用"
                       cancelText="取消"
                       okButtonProps={{ danger: true }}
@@ -177,7 +217,7 @@ export function AccountsPage() {
                   )}
                   <Popconfirm
                     title="删除这个账号？"
-                    description="将同时删除该账号的消息、联系人、发送队列、风控事件与相关规则命中记录，且无法恢复；全局规则和其它账号不受影响。"
+                    description="将同时删除该账号的消息、联系人、发送队列与风控记录，且无法恢复。"
                     okText="删除账号"
                     cancelText="取消"
                     okButtonProps={{ danger: true }}
@@ -211,30 +251,191 @@ export function AccountsPage() {
       <AccountModal
         open={modalOpen}
         editing={editing}
+        localMode={localMode}
         mockAvailable={overview?.features.mock ?? false}
         onClose={() => setModalOpen(false)}
-        onSaved={(account) => {
+        onSaved={(account, startLogin) => {
           setModalOpen(false);
           if (account) setSelectedId(account.id);
           void invalidate();
+          if (startLogin && account) beginLogin(account.name || '微信');
         }}
       />
+
+      <LoginModal
+        open={loginOpen}
+        accountName={loginAccountName}
+        onClose={() => setLoginOpen(false)}
+      />
     </>
+  );
+}
+
+function LoginModal({ open, accountName, onClose }: { open: boolean; accountName: string; onClose: () => void }) {
+  const { message: toast } = App.useApp();
+  const queryClient = useQueryClient();
+  const [qrTick, setQrTick] = useState(() => Date.now());
+
+  const loginQuery = useQuery({
+    queryKey: ['onboarding', 'login'],
+    queryFn: () => api<LoginResponse>('/api/onboarding/login'),
+    enabled: open,
+    retry: false,
+    refetchInterval: (query) => {
+      if (!open) return false;
+      const status = (query.state.data as LoginResponse | undefined)?.login.status;
+      return status === 'success' || status === 'failed' || status === 'cancelled' ? false : 1200;
+    },
+  });
+
+  const startMutation = useMutation({
+    mutationFn: () => api<LoginResponse>('/api/onboarding/login', { method: 'POST', body: { forceQr: true } }),
+    onSuccess: (data) => {
+      queryClient.setQueryData(['onboarding', 'login'], data);
+    },
+    onError: (error) => {
+      queryClient.setQueryData<LoginResponse>(['onboarding', 'login'], {
+        login: {
+          available: true,
+          status: 'failed',
+          message: errorMessage(error),
+          authenticated: false,
+          qrReady: false,
+          updatedAt: Date.now(),
+        },
+      });
+    },
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: () => api<LoginResponse>('/api/onboarding/login', { method: 'DELETE' }),
+    onSuccess: (data) => {
+      queryClient.setQueryData(['onboarding', 'login'], data);
+    },
+  });
+
+  const start = () => {
+    queryClient.setQueryData<LoginResponse>(['onboarding', 'login'], {
+      login: {
+        available: true,
+        status: 'starting',
+        message: '正在启动登录服务…',
+        authenticated: false,
+        qrReady: false,
+        updatedAt: Date.now(),
+      },
+    });
+    startMutation.mutate();
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    start();
+    setQrTick(Date.now());
+    const timer = window.setInterval(() => setQrTick(Date.now()), 2000);
+    return () => window.clearInterval(timer);
+    // 仅在打开弹窗时启动一轮新登录
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  const login = loginQuery.data?.login;
+  const status = login?.status ?? 'starting';
+
+  useEffect(() => {
+    if (!open || status !== 'success') return;
+    toast.success('微信登录成功');
+    void invalidateBridgeQueries(queryClient);
+  }, [open, status, queryClient, toast]);
+
+  const close = () => {
+    if (open && (status === 'starting' || status === 'waiting' || startMutation.isPending)) {
+      cancelMutation.mutate(undefined, {
+        onSettled: () => {
+          onClose();
+          void queryClient.invalidateQueries({ queryKey: ['onboarding', 'login'] });
+        },
+      });
+      return;
+    }
+    onClose();
+  };
+
+  return (
+    <Modal
+      open={open}
+      title={accountName ? `扫码登录 · ${accountName}` : '扫码登录'}
+      footer={null}
+      onCancel={close}
+      maskClosable={false}
+      width={420}
+      destroyOnHidden
+    >
+      <div className="wb-login-panel">
+        {status === 'success' ? (
+          <div className="wb-login-success">
+            <CheckCircleFilled className="wb-login-success-icon" />
+            <div className="wb-login-success-title">登录成功</div>
+            <div className="wb-login-status">微信账号已在线</div>
+            <Button type="primary" onClick={onClose}>完成</Button>
+          </div>
+        ) : status === 'failed' || status === 'cancelled' ? (
+          <div className="wb-login-fail">
+            <div className="wb-login-fail-title">登录未完成</div>
+            <div className="wb-login-status">{login?.message || '请重新获取二维码'}</div>
+            <div className="wb-login-actions">
+              <Button type="primary" loading={startMutation.isPending} onClick={start}>重新获取二维码</Button>
+              <Button onClick={onClose}>取消</Button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="wb-login-qr">
+              {login?.authenticated ? (
+                <Spin />
+              ) : login?.qrReady ? (
+                <img
+                  key={qrTick}
+                  src={`/api/onboarding/login/qr.png?t=${qrTick}`}
+                  alt="微信登录二维码"
+                  draggable={false}
+                />
+              ) : (
+                <div className="wb-login-qr-placeholder">
+                  <Spin />
+                  <span>正在生成二维码…</span>
+                </div>
+              )}
+            </div>
+            <div className="wb-login-status">
+              {login?.authenticated
+                ? '已扫码，正在完成登录…'
+                : status === 'starting'
+                  ? '正在启动登录服务…'
+                  : '请使用手机微信扫一扫并确认登录'}
+            </div>
+            {!login?.authenticated ? <div className="wb-login-hint">打开手机微信 → 扫一扫</div> : null}
+            <Button onClick={close} loading={cancelMutation.isPending}>取消</Button>
+          </>
+        )}
+      </div>
+    </Modal>
   );
 }
 
 function AccountModal({
   open,
   editing,
+  localMode,
   mockAvailable,
   onClose,
   onSaved,
 }: {
   open: boolean;
   editing: AccountView | null;
+  localMode: boolean;
   mockAvailable: boolean;
   onClose: () => void;
-  onSaved: (account?: { id: string }) => void;
+  onSaved: (account?: { id: string; name?: string }, startLogin?: boolean) => void;
 }) {
   const { message: toast } = App.useApp();
   const [form] = Form.useForm<AccountFormValues>();
@@ -251,26 +452,39 @@ function AccountModal({
       });
     } else {
       form.resetFields();
-      form.setFieldsValue({ adapter: 'sidecar', skipWarmup: false });
+      if (!localMode) form.setFieldsValue({ adapter: 'sidecar', skipWarmup: false });
     }
-  }, [open, editing, form]);
+  }, [open, editing, form, localMode]);
 
   const mutation = useMutation({
     mutationFn: (values: AccountFormValues) => {
-      const adapterConfig = values.adapter === 'sidecar'
+      if (localMode) {
+        if (editing) {
+          return api<{ account: { id: string; name: string } }>(`/api/accounts/${editing.id}`, {
+            method: 'PATCH',
+            body: { name: values.name.trim() },
+          });
+        }
+        return api<{ account: { id: string; name: string } }>('/api/accounts', {
+          method: 'POST',
+          body: { name: values.name.trim() },
+        });
+      }
+      const targetAdapter = values.adapter ?? 'sidecar';
+      const adapterConfig = targetAdapter === 'sidecar'
         ? { baseUrl: (values.baseUrl ?? '').trim(), ...(values.apiKey?.trim() ? { apiKey: values.apiKey.trim() } : {}) }
         : {};
       if (editing) {
-        return api<{ account: { id: string } }>(`/api/accounts/${editing.id}`, {
+        return api<{ account: { id: string; name: string } }>(`/api/accounts/${editing.id}`, {
           method: 'PATCH',
           body: { name: values.name.trim(), adapterConfig },
         });
       }
-      return api<{ account: { id: string } }>('/api/accounts', {
+      return api<{ account: { id: string; name: string } }>('/api/accounts', {
         method: 'POST',
         body: {
           name: values.name.trim(),
-          adapter: values.adapter,
+          adapter: targetAdapter,
           adapterConfig,
           profile: 'cautious',
           ...(values.skipWarmup ? { warmupStartedAt: null } : {}),
@@ -278,8 +492,8 @@ function AccountModal({
       });
     },
     onSuccess: (data) => {
-      toast.success(editing ? '账号设置已保存' : '账号已添加，正在连接适配器');
-      onSaved(data.account);
+      toast.success(editing ? '账号名称已保存' : localMode ? '账号已添加，请扫码登录' : '账号已添加，正在连接');
+      onSaved(data.account, localMode && !editing);
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
@@ -289,7 +503,7 @@ function AccountModal({
       const values = await form.validateFields();
       mutation.mutate(values);
     } catch {
-      // 校验错误已由表单展示
+      // 校验错误已展示在表单上
     }
   };
 
@@ -297,52 +511,63 @@ function AccountModal({
     <Modal
       open={open}
       title={editing ? '编辑账号' : '添加账号'}
-      okText={editing ? '保存' : '添加并连接'}
+      okText={editing ? '保存' : localMode ? '添加并登录' : '添加并连接'}
       cancelText="取消"
       confirmLoading={mutation.isPending}
       onOk={() => void submit()}
       onCancel={onClose}
-      width={560}
+      width={localMode ? 440 : 560}
       destroyOnHidden
       maskClosable={!mutation.isPending}
     >
       <Form<AccountFormValues> form={form} layout="vertical" requiredMark={false} style={{ marginTop: 12 }}>
         <Form.Item name="name" label="账号名称" rules={[{ required: true, whitespace: true, message: '请填写账号名称' }, { max: 60, message: '不超过 60 个字符' }]}>
-          <Input placeholder="例如：我的微信" maxLength={60} />
+          <Input placeholder="例如：我的微信" maxLength={60} autoComplete="off" onPressEnter={() => void submit()} />
         </Form.Item>
-        <Form.Item name="adapter" label="适配器类型">
-          <Radio.Group disabled={Boolean(editing)} optionType="button" buttonStyle="solid">
-            <Radio.Button value="sidecar">Sidecar HTTP</Radio.Button>
-            {mockAvailable || adapter === 'mock' ? <Radio.Button value="mock">本地模拟（开发测试）</Radio.Button> : null}
-          </Radio.Group>
-        </Form.Item>
-        {adapter === 'sidecar' ? (
-          <>
-            <Form.Item
-              name="baseUrl"
-              label="Sidecar 地址"
-              rules={[
-                { required: true, message: '请填写 sidecar 地址' },
-                { pattern: /^https?:\/\/.+/i, message: '请填写以 http:// 或 https:// 开头的地址' },
-              ]}
-              extra="核心服务会主动连接该地址的 /health 与 /events；请确保网络可达。"
-            >
-              <Input placeholder="http://127.0.0.1:8790" />
-            </Form.Item>
-            <Form.Item name="apiKey" label="API Key（可选）" extra="与 sidecar 启动参数 --api-key 保持一致；留空表示 sidecar 未启用鉴权。">
-              <Input.Password placeholder="sidecar 的 API Key" autoComplete="new-password" />
-            </Form.Item>
-          </>
+
+        {localMode ? (
+          !editing ? (
+            <div className="wb-account-tip">
+              <QrcodeOutlined />
+              <span>下一步用手机微信扫码登录</span>
+            </div>
+          ) : null
         ) : (
-          <div className="wb-tryout-result" style={{ marginTop: 0, marginBottom: 14 }}>
-            本地模拟适配器不连接真实微信，用于开发与演示：账号会立即在线，可通过开发接口模拟入站消息、故障与风控信号。
-          </div>
+          <>
+            <Form.Item name="adapter" label="适配器类型">
+              <Radio.Group disabled={Boolean(editing)} optionType="button" buttonStyle="solid">
+                <Radio.Button value="sidecar">Sidecar HTTP</Radio.Button>
+                {mockAvailable || adapter === 'mock' ? <Radio.Button value="mock">本地模拟（开发测试）</Radio.Button> : null}
+              </Radio.Group>
+            </Form.Item>
+            {adapter === 'sidecar' || editing ? (
+              <>
+                <Form.Item
+                  name="baseUrl"
+                  label="Sidecar 地址"
+                  rules={[
+                    { required: true, message: '请填写 sidecar 地址' },
+                    { pattern: /^https?:\/\/.+/i, message: '请填写以 http:// 或 https:// 开头的地址' },
+                  ]}
+                >
+                  <Input placeholder="例如：http://192.168.1.10:8790" />
+                </Form.Item>
+                <Form.Item name="apiKey" label="API Key（可选）">
+                  <Input.Password placeholder="sidecar 的 API Key" autoComplete="new-password" />
+                </Form.Item>
+              </>
+            ) : (
+              <div className="wb-tryout-result" style={{ marginTop: 0, marginBottom: 14 }}>
+                本地模拟适配器不连接真实微信，用于开发与演示。
+              </div>
+            )}
+            {!editing ? (
+              <Form.Item name="skipWarmup" valuePropName="checked" style={{ marginBottom: 0 }}>
+                <Checkbox>跳过养号期</Checkbox>
+              </Form.Item>
+            ) : null}
+          </>
         )}
-        {!editing ? (
-          <Form.Item name="skipWarmup" valuePropName="checked" style={{ marginBottom: 0 }}>
-            <Checkbox>跳过养号爬坡（新账号不建议勾选；跳过意味着从第一条消息起就使用 100% 额度）</Checkbox>
-          </Form.Item>
-        ) : null}
       </Form>
     </Modal>
   );

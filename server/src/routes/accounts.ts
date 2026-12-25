@@ -2,6 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import type { Bridge } from '../bridge.js';
 import type { Account } from '../domain/types.js';
 import { governorSettingsSchema } from '../governor/profiles.js';
+import { conflict, unprocessable } from '../domain/errors.js';
+import { localSidecarAccount, normalizeLocalSidecarUrl } from './onboarding.js';
 import { parseBody, queryInt } from './helpers.js';
 import { accountCreateSchema, accountUpdateSchema } from './schemas.js';
 
@@ -19,13 +21,33 @@ export function registerAccountRoutes(app: FastifyInstance, bridge: Bridge): voi
 
   app.post('/api/accounts', async (request, reply) => {
     const body = parseBody(accountCreateSchema, request.body);
+    let adapter = body.adapter;
+    let adapterConfig = body.adapterConfig;
+    let profile = body.profile;
+    let warmupStartedAt = body.warmupStartedAt;
+    const raw = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>;
+    const localUrl = normalizeLocalSidecarUrl(bridge.config.localSidecarUrl);
+    const localKey = bridge.config.localSidecarApiKey;
+    if (!adapter && localUrl && localKey) {
+      // 本机 CLI 模式：前端只需要提交名字，本机 sidecar 连接与密钥由服务端注入
+      if (localSidecarAccount(bridge)) {
+        throw conflict('local_account_exists', '本机微信账号已接入，可直接在账号页扫码登录', {
+          accountId: localSidecarAccount(bridge)?.id ?? null,
+        });
+      }
+      adapter = 'sidecar';
+      adapterConfig = { baseUrl: localUrl, apiKey: localKey };
+      if (raw.profile === undefined) profile = 'balanced';
+      if (raw.warmupStartedAt === undefined) warmupStartedAt = Date.now() - 3 * 86_400_000;
+    }
+    if (!adapter) throw unprocessable('adapter_required', '缺少适配器类型');
     const account = await bridge.runtime.createAccount({
       name: body.name,
-      adapter: body.adapter,
-      adapterConfig: body.adapterConfig,
-      profile: body.profile,
+      adapter,
+      adapterConfig,
+      profile,
       limits: body.limits ?? null,
-      warmupStartedAt: body.warmupStartedAt,
+      warmupStartedAt,
     });
     reply.code(201);
     return { account: view(account) };

@@ -13,7 +13,8 @@ export const httpUrlSchema = z.string().max(2000).refine((value) => {
 
 export const accountCreateSchema = z.object({
   name: z.string().trim().min(1).max(60),
-  adapter: z.enum(['sidecar', 'mock']),
+  /** 省略 adapter 时由本地 CLI 注入的本机 sidecar 自动接入（小白化添加账号）。 */
+  adapter: z.enum(['sidecar', 'mock']).optional(),
   adapterConfig: z.record(z.string(), z.unknown()).optional().default({}),
   profile: z.enum(['cautious', 'balanced', 'custom']).optional().default('cautious'),
   limits: governorLimitsSchema.optional(),
