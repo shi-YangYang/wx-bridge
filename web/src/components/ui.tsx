@@ -67,9 +67,10 @@ export function EntityAvatar({
   const query = new URLSearchParams({ accountId: accountId ?? '', kind });
   if (kind !== 'self' && target) query.set('target', target);
   const src = `/api/avatars?${query.toString()}`;
+  const radius = size >= 44 ? 14 : 10;
   if (!canFetch || failed || failedAvatarUrls.has(src)) return <InitialAvatar name={name} seed={seed || target || name} size={size} />;
   return (
-    <span className="wb-avatar" style={{ width: size, height: size, flex: `0 0 ${size}px` }}>
+    <span className="wb-avatar" style={{ width: size, height: size, flex: `0 0 ${size}px`, borderRadius: radius }}>
       <InitialAvatar name={name} seed={seed || target || name} size={size} />
       <img
         className="wb-avatar-img wb-avatar-overlay"
@@ -78,6 +79,7 @@ export function EntityAvatar({
         height={size}
         alt=""
         loading="lazy"
+        style={{ borderRadius: radius }}
         onError={() => {
           failedAvatarUrls.add(src);
           setFailed(true);

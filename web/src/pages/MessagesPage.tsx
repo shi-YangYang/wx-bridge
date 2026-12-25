@@ -2,12 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Button, Input, Spin, Tag } from 'antd';
-import { MessageOutlined, SendOutlined } from '@ant-design/icons';
+import { MessageOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import { formatClock, formatRelative, formatShort, reasonText, truncate } from '@/lib/format';
 import type { ConversationSummary, Message, OutboxItem } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
 import { EmptyState, ErrorState, EntityAvatar, NoAccountState, PageHeader } from '@/components/ui';
+import { ChatComposer } from '@/components/ChatComposer';
 
 const KIND_LABEL: Record<string, string> = {
   image: '图片',
@@ -352,32 +353,14 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                 </div>
 
                 <div className="wb-composer">
-                  <Input.TextArea
+                  <ChatComposer
                     value={draft}
-                    onChange={(event) => setDraft(event.target.value)}
-                    placeholder="输入要发送的消息，⌘ / Ctrl + Enter 发送"
-                    autoSize={{ minRows: 2, maxRows: 5 }}
+                    onChange={setDraft}
+                    onSubmit={submit}
+                    placeholder="输入要发送的消息…"
                     maxLength={4000}
-                    variant="borderless"
-                    style={{ padding: '4px 4px', background: 'transparent', resize: 'none' }}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-                        event.preventDefault();
-                        submit();
-                      }
-                    }}
+                    loading={sendMutation.isPending}
                   />
-                  <div className="wb-composer-foot">
-                    <Button
-                      type="primary"
-                      icon={<SendOutlined />}
-                      loading={sendMutation.isPending}
-                      disabled={!draft.trim()}
-                      onClick={submit}
-                    >
-                      发送
-                    </Button>
-                  </div>
                 </div>
               </>
             ) : (

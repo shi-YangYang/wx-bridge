@@ -22,6 +22,7 @@ import type {
 } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
 import { EmptyState, EntityAvatar, ErrorState, LoadingBlock, PageHeader } from '@/components/ui';
+import { ChatComposer } from '@/components/ChatComposer';
 
 const TOOL_TITLES: Record<string, string> = {
   read: '读取文件',
@@ -455,40 +456,24 @@ function AgentContent({ accountId }: { accountId: string | null }) {
                 </div>
 
                 <div className="wb-composer wb-agent-composer">
-                  <Input.TextArea
+                  <ChatComposer
                     value={composerText}
-                    onChange={(event) => setComposerText(event.target.value)}
+                    onChange={setComposerText}
+                    onSubmit={submitChat}
                     placeholder={activeName ? `给 ${activeName} 发消息…` : '输入消息…'}
-                    autoSize={{ minRows: 2, maxRows: 5 }}
                     maxLength={4000}
-                    variant="borderless"
                     disabled={!canChat || chatMutation.isPending}
-                    style={{ padding: '2px 4px', background: 'transparent', resize: 'none' }}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-                        event.preventDefault();
-                        submitChat();
-                      }
-                    }}
-                  />
-                  <div className="wb-agent-composer-foot">
-                    <div className="wb-agent-deliver">
-                      <Switch size="small" checked={deliver} onChange={setDeliver} disabled={!canChat || chatMutation.isPending} />
-                      <span>同步发送到微信</span>
-                      <Tooltip title="开启后，Agent 的回复会进入发送队列并按微信发送规则投递；关闭则只在控制台查看。">
-                        <InfoCircleOutlined className="wb-agent-info" />
-                      </Tooltip>
-                    </div>
-                    <Button
-                      type="primary"
-                      icon={<SendOutlined />}
                       loading={chatMutation.isPending}
-                      disabled={!canChat || !composerText.trim()}
-                      onClick={submitChat}
-                    >
-                      发送
-                    </Button>
-                  </div>
+                    leftExtra={
+                      <div className="wb-agent-deliver">
+                        <Switch size="small" checked={deliver} onChange={setDeliver} disabled={!canChat || chatMutation.isPending} />
+                        <span>同步发送到微信</span>
+                        <Tooltip title="开启后，Agent 的回复会进入发送队列并按微信发送规则投递；关闭则只在控制台查看。">
+                          <InfoCircleOutlined className="wb-agent-info" />
+                        </Tooltip>
+                      </div>
+                    }
+                  />
                 </div>
               </>
             ) : (

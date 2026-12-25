@@ -1137,20 +1137,6 @@ button, input, textarea, select {
   background: #ffffff;
 }
 
-.wb-composer-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 10px;
-}
-
-.wb-composer-hint {
-  display: none;
-  font-size: 12px;
-  color: var(--wb-muted);
-}
-
 @media (max-width: 960px) {
   .wb-chat {
     grid-template-columns: 1fr;
@@ -1512,10 +1498,10 @@ button, input, textarea, select {
 /* ---------- 头像与 Agent 聊天 ---------- */
 .wb-avatar-img {
   display: block;
-  border-radius: 12px;
+  border: none;
+  border-radius: inherit;
   object-fit: cover;
-  background: #e7f1ec;
-  border: 1px solid rgba(16, 35, 29, 0.06);
+  background: transparent;
 }
 
 .wb-agent-topbar {
@@ -1791,18 +1777,6 @@ button, input, textarea, select {
 
 .wb-agent-composer {
   padding: 14px 20px 18px;
-}
-
-.wb-agent-composer .ant-input {
-  font-size: 14.5px;
-}
-
-.wb-agent-composer-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 10px;
 }
 
 .wb-agent-deliver {
@@ -2126,8 +2100,9 @@ button, input, textarea, select {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 12px;
   flex-shrink: 0;
+  overflow: hidden;
+  border: none;
 }
 
 .wb-avatar-overlay {
@@ -2136,4 +2111,73 @@ button, input, textarea, select {
   width: 100% !important;
   height: 100% !important;
   flex: none !important;
+}
+
+/* 统一聊天输入组件：只保留外层一个圆角边框，内层输入无边框、无聚焦光圈 */
+.wb-chat-composer {
+  padding: 12px 14px 10px;
+  border: 1px solid var(--wb-line);
+  border-radius: 16px;
+  background: #f8fbf9;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+.wb-chat-composer:focus-within {
+  border-color: #8cc4ac;
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(12, 111, 82, 0.08);
+}
+
+.wb-chat-composer.is-disabled {
+  opacity: 0.65;
+}
+
+.wb-chat-composer .wb-chat-composer-input,
+.wb-chat-composer .wb-chat-composer-input.ant-input,
+.wb-chat-composer .wb-chat-composer-input.ant-input-borderless,
+.wb-chat-composer .wb-chat-composer-input:focus,
+.wb-chat-composer .wb-chat-composer-input.ant-input-focused,
+.wb-chat-composer .wb-chat-composer-input:hover {
+  padding: 0 !important;
+  border: none !important;
+  outline: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  resize: none !important;
+  font-size: 14.5px;
+  line-height: 1.6;
+  color: var(--wb-ink);
+}
+
+.wb-chat-composer .wb-chat-composer-input::placeholder {
+  color: #9aa9a3;
+}
+
+.wb-chat-composer-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.wb-chat-composer-leading {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1;
+}
+
+.wb-chat-composer-send {
+  margin-left: auto;
+  border-radius: 999px !important;
+  padding-inline: 18px !important;
+  flex: 0 0 auto;
+}
+
+.wb-agent-composer .wb-agent-deliver {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--wb-ink-2);
 }
