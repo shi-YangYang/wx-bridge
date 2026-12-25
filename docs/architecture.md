@@ -214,12 +214,13 @@ OneBot 事件由 `EventBus` 的入站 `message` 事件转换（`message.private`
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /api/agent/tools` | Agent 启用状态、provider/model 与工具定义 |
+| `GET /api/agent/tools` | Agent 启用状态、全局 `autoReply`、provider/model 与工具定义 |
+| `GET /api/agent/settings`、`PUT /api/agent/settings`（`{autoReply}`） | 读取/切换全局自动回复开关（SQLite `settings.agent.auto_reply`，默认开启）；关闭后 Agent 与规则均不自动回复 |
 | `POST /api/agent/chat` | 同步运行一次 Agent；可传 `deliver` 决定是否将最终回复入队 |
 | `GET /api/agent/sessions`、`GET /api/agent/sessions/:id/messages`、`POST /api/agent/sessions/:id/reset` | 会话列表、消息历史与删除重置 |
 | `GET /api/agent/runs?accountId=&sessionId=&limit=`、`GET /api/agent/runs/:id` | 最近运行列表与单次运行状态/投递信息（控制台 Agent 页“最近运行”使用） |
 
-入站优先级为：内置命令 → AgentService → RuleService。Agent 在 provider 可用时接受文本与图片/文件/语音/视频入站（群聊需 @）；图片经 sidecar `/media` 下载后以 `image_url` 内容块直接送入配置的多模态模型（无需独立视觉模型开关），非图片附件保存到 `inbox/` 并把路径说明写入提示；会话历史不保存图片二进制，但在同会话后续纯文本轮次自动重放最近最多 4 张历史图片，
+入站优先级为：内置命令 → AgentService（全局自动回复开启且 provider 可用时，默认接受所有私聊与群聊，群聊无需 @，消息内的 @机器人昵称会被剥离）→ RuleService（仅在 Agent 不可用且全局自动回复开启时兜底；关闭全局自动回复后两者都不自动回复）。Agent 接受文本与图片/文件/语音/视频入站；图片经 sidecar `/media` 下载后以 `image_url` 内容块直接送入配置的多模态模型（无需独立视觉模型开关），非图片附件保存到 `inbox/` 并把路径说明写入提示；会话历史不保存图片二进制，但在同会话后续纯文本轮次自动重放最近最多 4 张历史图片，
 同一 `(accountId, conversationId)` 串行运行；最终回复（Markdown→微信纯文本、按 `content.maxChars` 分段）与 `wx_send_message`/`wx_send_image`/`wx_send_file`/`wx_send_voice`/`wx_send_video` 工具都调用
 `OutboxService.enqueue(source=api)`，不新增发送旁路；媒体 caption 会被拆为独立文本 outbox 项并经过同一 Governor。工具注册表位于 `server/src/agent/`，包含 DSH 风格
 `read/write/edit/apply_patch/glob/grep/web_fetch`、可选 `bash` 和 wx-bridge 的 `wx_*` 工具（含 `wx_send_image`/`wx_send_file`/`wx_send_voice`/`wx_send_video`/`wx_get_media`）；默认不启用 `bash`。`wx_get_media` 通过 SidecarAdapter 的可选 `fetchMedia` 调用侧车 `POST /media`，把附件写入 Agent 工作目录 `inbox/`。媒体消息仍由 `SendScheduler`/`SendGovernor` 统一限流、风控与记录。

@@ -175,14 +175,15 @@ export class AccountRuntime {
     } catch (error) {
       this.logger.warn({ err: error, accountId }, 'command handling failed');
     }
-    if (!commandHandled) {
+    if (!commandHandled && this.agent.getAutoReplyEnabled()) {
       let agentAccepted = false;
       try {
         agentAccepted = this.agent.acceptInbound(account, result.message);
       } catch (error) {
         this.logger.warn({ err: error, accountId }, 'agent handling failed');
       }
-      if (!agentAccepted) this.rules.onInbound(account, result.message);
+      // Agent 未配置时保留规则引擎回退；Agent 可用时所有聊天默认由 Agent 接管
+      if (!agentAccepted && !this.agent.isAvailable()) this.rules.onInbound(account, result.message);
     }
     this.webhooks.publish('message.inbound', { accountId, message: result.message });
   }

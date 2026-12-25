@@ -11,7 +11,6 @@ import {
   SafetyCertificateOutlined,
   SendOutlined,
   SettingOutlined,
-  ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from '@/lib/api';
 import { STATUS_META } from '@/lib/format';
@@ -21,7 +20,6 @@ import { AppStateProvider, useAppState } from '@/state/AppState';
 import { LoginPage } from '@/pages/LoginPage';
 import { OverviewPage } from '@/pages/OverviewPage';
 import { MessagesPage } from '@/pages/MessagesPage';
-import { RulesPage } from '@/pages/RulesPage';
 import { OutboxPage } from '@/pages/OutboxPage';
 import { RiskPage } from '@/pages/RiskPage';
 import { AccountsPage } from '@/pages/AccountsPage';
@@ -30,7 +28,6 @@ import { AgentPage } from '@/pages/AgentPage';
 const NAV_ITEMS = [
   { to: '/', label: '概览', icon: <DashboardOutlined />, end: true },
   { to: '/messages', label: '消息', icon: <MessageOutlined /> },
-  { to: '/rules', label: '自动回复', icon: <ThunderboltOutlined /> },
   { to: '/agent', label: 'Agent', icon: <DeploymentUnitOutlined /> },
   { to: '/outbox', label: '发送队列', icon: <SendOutlined />, badge: 'pending' as const },
 ];
@@ -162,7 +159,7 @@ function Shell() {
           <Routes>
             <Route path="/" element={<OverviewPage />} />
             <Route path="/messages" element={<MessagesPage />} />
-            <Route path="/rules" element={<RulesPage />} />
+            <Route path="/rules" element={<Navigate to="/agent" replace />} />
             <Route path="/outbox" element={<OutboxPage />} />
             <Route path="/risk" element={<RiskPage />} />
             <Route path="/accounts" element={<AccountsPage />} />

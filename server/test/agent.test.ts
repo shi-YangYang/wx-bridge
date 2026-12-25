@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { createMockAccount, createTestApp } from './helpers.js';
 
-test('Agent 服务端运行时：入站触发 mock LLM，工具调用、会话持久化、规则/命令优先级与群聊 @', async () => {
+test('Agent 服务端运行时：入站触发 mock LLM，工具调用、会话持久化、规则/命令优先级与群聊默认接入', async () => {
   const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
   try {
     const account = await createMockAccount(ctx, { profile: 'balanced' });
@@ -89,19 +89,23 @@ test('Agent 服务端运行时：入站触发 mock LLM，工具调用、会话�
     assert.equal(latestOutbox()?.content, '收到：你好');
     assert.equal(latestOutbox()?.conversation_id, 'wxid_friend');
 
-    // 群聊未 @ 不触发；@ 后由 Agent 接收，且不会落入规则
+    // 群聊未 @ 也默认由 Agent 接收；@ 后仍由 Agent 接收并剥离提及，且不会落入规则
     const beforeGroup = countOutbox();
     await send('群里你好', {
       conversationId: 'room@chatroom', conversationName: '测试群', conversationType: 'group',
       senderId: 'wxid_member', senderName: '群友',
     });
     await ctx.bridge.agent.waitForIdle();
-    assert.equal(countOutbox(), beforeGroup);
+    assert.equal(countOutbox(), beforeGroup + 1);
+    assert.equal(latestOutbox()?.conversation_id, 'room@chatroom');
+    assert.equal(latestOutbox()?.content, '收到：群里你好');
+    assert.ok(JSON.parse(String(latestOutbox()?.meta_json)).agent?.runId);
     await send('@小桥 你好', {
       conversationId: 'room@chatroom', conversationName: '测试群', conversationType: 'group',
       senderId: 'wxid_member', senderName: '群友',
     });
     await ctx.bridge.agent.waitForIdle();
+    assert.equal(countOutbox(), beforeGroup + 2);
     assert.equal(latestOutbox()?.conversation_id, 'room@chatroom');
     assert.equal(latestOutbox()?.content, '收到：你好');
     assert.ok(JSON.parse(String(latestOutbox()?.meta_json)).agent?.runId);

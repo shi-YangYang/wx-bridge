@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, App, Button, Drawer, Modal, Popconfirm, Segmented, Spin, Switch, Tag, Tooltip } from 'antd';
+import { Alert, App, Button, Drawer, Popconfirm, Segmented, Spin, Tag } from 'antd';
 import {
   DeleteOutlined,
   HistoryOutlined,
-  PlusOutlined,
+  PoweroffOutlined,
 } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import { formatClock, formatRelative, truncate } from '@/lib/format';
@@ -129,11 +129,8 @@ function AgentContent({ accountId }: { accountId: string | null }) {
   const { selectedAccount } = useAppState();
   const { message: toast } = App.useApp();
   const queryClient = useQueryClient();
-  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
-  const [newConversationId, setNewConversationId] = useState<string | null>(null);
+  const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
   const [composerText, setComposerText] = useState('');
-  const [deliver, setDeliver] = useState(false);
-  const [newChatOpen, setNewChatOpen] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
   const [detailTab, setDetailTab] = useState<'runs' | 'tools'>('runs');
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
@@ -153,10 +150,15 @@ function AgentContent({ accountId }: { accountId: string | null }) {
     queryFn: () => api<{ sessions: AgentSession[] }>(`/api/agent/sessions?accountId=${encodeURIComponent(accountId!)}&limit=100`),
     enabled: Boolean(accountId),
   });
+  const sessions = useMemo(() => sessionsQuery.data?.sessions ?? [], [sessionsQuery.data]);
+  const selectedSession = useMemo(
+    () => sessions.find((session) => session.conversationId === selectedConversationId) ?? null,
+    [sessions, selectedConversationId],
+  );
   const messagesQuery = useQuery({
-    queryKey: ['agent', 'messages', selectedSessionId],
-    queryFn: () => api<{ messages: AgentMessage[] }>(`/api/agent/sessions/${encodeURIComponent(selectedSessionId!)}/messages?limit=200`),
-    enabled: Boolean(selectedSessionId),
+    queryKey: ['agent', 'messages', selectedSession?.id],
+    queryFn: () => api<{ messages: AgentMessage[] }>(`/api/agent/sessions/${encodeURIComponent(selectedSession!.id)}/messages?limit=200`),
+    enabled: Boolean(selectedSession?.id),
   });
   const runsQuery = useQuery({
     queryKey: ['agent', 'runs', accountId],
@@ -166,28 +168,62 @@ function AgentContent({ accountId }: { accountId: string | null }) {
 
   const conversations = useMemo(() => conversationsQuery.data?.conversations ?? [], [conversationsQuery.data]);
   const conversationMap = useMemo(() => new Map(conversations.map((item) => [item.conversationId, item])), [conversations]);
-  const sessions = useMemo(() => sessionsQuery.data?.sessions ?? [], [sessionsQuery.data]);
   const messages = useMemo(() => messagesQuery.data?.messages ?? [], [messagesQuery.data]);
   const tools = toolsQuery.data?.tools ?? [];
   const provider = toolsQuery.data?.provider;
   const canChat = Boolean(toolsQuery.data?.enabled);
+  const autoReply = toolsQuery.data?.autoReply ?? true;
 
   const nameFor = (conversationId: string, fallback?: string | null) =>
     conversationMap.get(conversationId)?.name || fallback || (conversationId === 'filehelper' ? '文件传输助手' : conversationId);
   const agentName = selectedAccount?.nickname || selectedAccount?.name || '微信桥';
-  const activeSession = sessions.find((session) => session.id === selectedSessionId) ?? null;
-  const activeConversationId = activeSession?.conversationId ?? newConversationId;
+  const activeSession = selectedSession;
+  const activeConversationId = selectedConversationId;
   const activeConversationType = activeSession?.conversationType ?? (activeConversationId ? conversationMap.get(activeConversationId)?.conversationType ?? 'private' : 'private');
   const activeName = activeConversationId ? nameFor(activeConversationId) : null;
 
+  // 所有微信会话都直接出现在 Agent 左侧；有会话记录显示 Agent 对话，没有则等待消息自动接入
+  const chatEntries = useMemo(() => {
+    const sessionMap = new Map(sessions.map((session) => [session.conversationId, session]));
+    const entries = conversations.map((item) => {
+      const session = sessionMap.get(item.conversationId) ?? null;
+      return {
+        conversationId: item.conversationId,
+        conversationType: item.conversationType,
+        name: item.name,
+        session,
+        preview: item.lastMessage?.content ?? '',
+        updatedAt: session?.updatedAt ?? item.lastAt,
+      };
+    });
+    for (const session of sessions) {
+      if (entries.some((entry) => entry.conversationId === session.conversationId)) continue;
+      entries.push({
+        conversationId: session.conversationId,
+        conversationType: session.conversationType,
+        name: conversationMap.get(session.conversationId)?.name || (session.conversationId === 'filehelper' ? '文件传输助手' : session.conversationId),
+        session,
+        preview: '',
+        updatedAt: session.updatedAt,
+      });
+    }
+    return entries.sort((a, b) => b.updatedAt - a.updatedAt);
+  }, [conversations, sessions, conversationMap]);
+
   useEffect(() => {
-    if (!selectedSessionId && !newConversationId && sessions.length > 0) setSelectedSessionId(sessions[0].id);
-  }, [sessions, selectedSessionId, newConversationId]);
+    if (chatEntries.length === 0) {
+      if (selectedConversationId !== null) setSelectedConversationId(null);
+      return;
+    }
+    if (!selectedConversationId || !chatEntries.some((entry) => entry.conversationId === selectedConversationId)) {
+      setSelectedConversationId(chatEntries[0].conversationId);
+    }
+  }, [chatEntries, selectedConversationId]);
 
   useEffect(() => {
     const node = scrollRef.current;
     if (node) node.scrollTop = node.scrollHeight;
-  }, [selectedSessionId, newConversationId, messages.length, messagesQuery.dataUpdatedAt]);
+  }, [selectedConversationId, messages.length, messagesQuery.dataUpdatedAt]);
 
   const refreshAgent = () => {
     void queryClient.invalidateQueries({ queryKey: ['agent', 'sessions'] });
@@ -196,18 +232,27 @@ function AgentContent({ accountId }: { accountId: string | null }) {
     void queryClient.invalidateQueries({ queryKey: ['outbox'] });
   };
 
+  const autoReplyMutation = useMutation({
+    mutationFn: (enabled: boolean) => api<{ autoReply: boolean }>('/api/agent/settings', {
+      method: 'PUT',
+      body: { autoReply: enabled },
+    }),
+    onSuccess: (data) => {
+      queryClient.setQueryData<AgentToolsResponse>(['agent', 'tools'], (old) => (old ? { ...old, autoReply: data.autoReply } : old));
+      toast.success(data.autoReply ? '自动回复已开启，所有聊天由 Agent 自动接管' : '自动回复已关闭');
+      refreshAgent();
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
+
   const chatMutation = useMutation({
-    mutationFn: (payload: { conversationId: string; text: string; deliver: boolean }) =>
+    mutationFn: (payload: { conversationId: string; text: string }) =>
       api<{ result: AgentChatResult }>('/api/agent/chat', {
         method: 'POST',
-        body: { ...payload, ...(accountId ? { accountId } : {}) },
+        body: { ...payload, deliver: false, ...(accountId ? { accountId } : {}) },
       }),
-    onSuccess: (data) => {
+    onSuccess: () => {
       setComposerText('');
-      setNewConversationId(null);
-      setSelectedSessionId(data.result.sessionId);
-      if (data.result.deliveryError) toast.warning(`Agent 已回复，但发送到微信失败：${data.result.deliveryError}`);
-      else if (data.result.outboxId) toast.success('回复已进入微信发送队列');
       refreshAgent();
     },
     onError: (error) => toast.error(errorMessage(error)),
@@ -217,8 +262,6 @@ function AgentContent({ accountId }: { accountId: string | null }) {
     mutationFn: (sessionId: string) =>
       api(`/api/agent/sessions/${encodeURIComponent(sessionId)}/reset`, { method: 'POST', body: {} }),
     onSuccess: (_data, sessionId) => {
-      if (selectedSessionId === sessionId) setSelectedSessionId(null);
-      queryClient.setQueryData(['agent', 'sessions', accountId], { sessions: [] });
       queryClient.removeQueries({ queryKey: ['agent', 'messages', sessionId] });
       refreshAgent();
       toast.success('对话已删除');
@@ -229,18 +272,7 @@ function AgentContent({ accountId }: { accountId: string | null }) {
   const submitChat = () => {
     const content = composerText.trim();
     if (!content || !activeConversationId || chatMutation.isPending) return;
-    chatMutation.mutate({ conversationId: activeConversationId, text: content, deliver });
-  };
-
-  const openNewChat = () => {
-    setNewChatOpen(true);
-  };
-  const startConversation = (conversationId: string) => {
-    if (!conversationId) return;
-    setSelectedSessionId(null);
-    setNewConversationId(conversationId);
-    setComposerText('');
-    setNewChatOpen(false);
+    chatMutation.mutate({ conversationId: activeConversationId, text: content });
   };
 
   const displayItems = useMemo(() => buildDisplayItems(messages), [messages]);
@@ -272,10 +304,17 @@ function AgentContent({ accountId }: { accountId: string | null }) {
         }
         actions={
           <>
-            <Button icon={<HistoryOutlined />} onClick={() => setDetailOpen(true)}>详情</Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={openNewChat} disabled={!canChat}>
-              新对话
+            <Button
+              type={autoReply ? 'primary' : 'default'}
+              className={`wb-auto-reply-btn ${autoReply ? 'on' : ''}`}
+              icon={<PoweroffOutlined />}
+              loading={autoReplyMutation.isPending}
+              aria-pressed={autoReply}
+              onClick={() => autoReplyMutation.mutate(!autoReply)}
+            >
+              自动回复{autoReply ? '已开启' : '已关闭'}
             </Button>
+            <Button icon={<HistoryOutlined />} onClick={() => setDetailOpen(true)}>详情</Button>
           </>
         }
       />
@@ -288,55 +327,59 @@ function AgentContent({ accountId }: { accountId: string | null }) {
         {toolsQuery.isError ? <ErrorState error={toolsQuery.error} onRetry={() => void toolsQuery.refetch()} /> : null}
 
         <div className="wb-card wb-agent-chat">
-          <aside className="wb-agent-sessions" aria-label="对话列表">
+          <aside className="wb-agent-sessions" aria-label="聊天列表">
             <div className="wb-agent-sessions-head">
-              <span>对话</span>
-              <span className="wb-agent-count">{sessions.length}</span>
+              <span>聊天</span>
+              <span className="wb-agent-count">{chatEntries.length}</span>
             </div>
             <div className="wb-agent-sessions-list">
-              {sessionsQuery.isLoading ? (
+              {conversationsQuery.isLoading || sessionsQuery.isLoading ? (
                 <div className="wb-center-pad"><Spin /></div>
-              ) : sessionsQuery.isError ? (
-                <div className="wb-center-pad"><Button size="small" onClick={() => void sessionsQuery.refetch()}>重试加载</Button></div>
-              ) : sessions.length === 0 ? (
+              ) : conversationsQuery.isError || sessionsQuery.isError ? (
+                <div className="wb-center-pad">
+                  <Button size="small" onClick={() => { void conversationsQuery.refetch(); void sessionsQuery.refetch(); }}>重试加载</Button>
+                </div>
+              ) : chatEntries.length === 0 ? (
                 <div className="wb-agent-no-sessions">
-                  <div>还没有对话</div>
-                  <div className="wb-agent-no-sessions-sub">点击右上角「新对话」开始</div>
+                  <div>还没有聊天</div>
+                  <div className="wb-agent-no-sessions-sub">收到微信消息后会自动接入 Agent</div>
                 </div>
               ) : (
-                sessions.map((session) => {
-                  const active = session.id === selectedSessionId && !newConversationId;
-                  const item = conversationMap.get(session.conversationId);
-                  const name = nameFor(session.conversationId);
+                chatEntries.map((entry) => {
+                  const active = entry.conversationId === selectedConversationId;
                   return (
-                    <div key={session.id} className={`wb-agent-session ${active ? 'active' : ''}`}>
-                      <button type="button" className="wb-agent-session-main" onClick={() => { setSelectedSessionId(session.id); setNewConversationId(null); }}>
+                    <div key={entry.conversationId} className={`wb-agent-session ${active ? 'active' : ''}`}>
+                      <button type="button" className="wb-agent-session-main" onClick={() => setSelectedConversationId(entry.conversationId)}>
                         <EntityAvatar
-                          name={name}
-                          seed={session.conversationId}
+                          name={entry.name}
+                          seed={entry.conversationId}
                           size={42}
                           accountId={accountId}
-                          kind={session.conversationType === 'group' ? 'group' : 'contact'}
-                          target={session.conversationId}
+                          kind={entry.conversationType === 'group' ? 'group' : 'contact'}
+                          target={entry.conversationId}
                         />
                         <span className="wb-agent-session-body">
                           <span className="wb-agent-session-top">
-                            <span className="wb-agent-session-name">{name}</span>
-                            <span className="wb-agent-session-time">{formatRelative(session.updatedAt)}</span>
+                            <span className="wb-agent-session-name">{entry.name}</span>
+                            <span className="wb-agent-session-time">{formatRelative(entry.updatedAt)}</span>
                           </span>
                           <span className="wb-agent-session-sub">
-                            {item?.lastMessage?.content ? truncate(item.lastMessage.content, 24) : `${session.conversationType === 'group' ? '群聊' : '私聊'} · ${session.messageCount} 条消息`}
+                            {entry.preview
+                              ? truncate(entry.preview, 24)
+                              : entry.session
+                                ? `${entry.conversationType === 'group' ? '群聊' : '私聊'} · ${entry.session.messageCount} 条消息`
+                                : '等待消息'}
                           </span>
                         </span>
                       </button>
-                      {active ? (
+                      {active && entry.session ? (
                         <Popconfirm
                           title="删除这段对话？"
                           description="聊天记录会一起清除，无法恢复。"
                           okText="删除"
                           cancelText="取消"
                           okButtonProps={{ danger: true }}
-                          onConfirm={() => resetMutation.mutate(session.id)}
+                          onConfirm={() => resetMutation.mutate(entry.session!.id)}
                         >
                           <Button className="wb-agent-session-delete" type="text" danger size="small" icon={<DeleteOutlined />} loading={resetMutation.isPending} aria-label="删除对话" />
                         </Popconfirm>
@@ -364,29 +407,29 @@ function AgentContent({ accountId }: { accountId: string | null }) {
                     <div className="wb-chat-head-name">{activeName}</div>
                     <div className="wb-agent-chat-sub">
                       {activeConversationType === 'group' ? '群聊' : '微信好友'}
-                      {activeSession ? ` · ${activeSession.messageCount} 条消息` : ' · 新对话'}
+                      {activeSession ? ` · ${activeSession.messageCount} 条消息` : ''}
                     </div>
                   </div>
                 </div>
 
                 <div className="wb-chat-msgs wb-agent-msgs" ref={scrollRef}>
-                  {selectedSessionId && messagesQuery.isLoading ? (
+                  {selectedSession && messagesQuery.isLoading ? (
                     <div className="wb-center-pad"><Spin /></div>
                   ) : null}
-                  {selectedSessionId && messagesQuery.isError ? (
+                  {selectedSession && messagesQuery.isError ? (
                     <ErrorState error={messagesQuery.error} onRetry={() => void messagesQuery.refetch()} />
                   ) : null}
-                  {!selectedSessionId && !chatMutation.isPending ? (
+                  {!selectedSession && !chatMutation.isPending ? (
                     <div className="wb-agent-hello">
                       <EntityAvatar name={activeName || activeConversationId} seed={activeConversationId} size={58} accountId={accountId} kind={contactKind} target={activeConversationId} />
-                      <div className="wb-agent-hello-title">和 {activeName} 开始一段新对话</div>
-                      <div className="wb-agent-hello-sub">在下方输入消息开始聊天。</div>
+                      <div className="wb-agent-hello-title">还没有对话记录</div>
+                      <div className="wb-agent-hello-sub">收到消息后会自动接入 Agent，也可以直接在下方发消息。</div>
                     </div>
                   ) : null}
-                  {selectedSessionId && !messagesQuery.isLoading && displayItems.length === 0 ? (
+                  {selectedSession && !messagesQuery.isLoading && displayItems.length === 0 ? (
                     <div className="wb-agent-hello">
                       <div className="wb-agent-hello-title">这段对话还是空的</div>
-                      <div className="wb-agent-hello-sub">在下方输入一条消息开始聊天。</div>
+                      <div className="wb-agent-hello-sub">收到消息后会自动接入 Agent。</div>
                     </div>
                   ) : null}
                   {displayItems.map((item) => {
@@ -449,57 +492,22 @@ function AgentContent({ accountId }: { accountId: string | null }) {
                     value={composerText}
                     onChange={setComposerText}
                     onSubmit={submitChat}
-                    placeholder={activeName ? `给 ${activeName} 发消息…` : '输入消息…'}
+                    placeholder="在控制台问 Agent…"
                     maxLength={4000}
                     disabled={!canChat || chatMutation.isPending}
-                      loading={chatMutation.isPending}
-                    leftExtra={
-                      <div className="wb-agent-deliver">
-                        <Switch size="small" checked={deliver} onChange={setDeliver} disabled={!canChat || chatMutation.isPending} />
-                        <Tooltip title="开启后，Agent 的回复会发送到微信；关闭则只在控制台查看。">
-                          <span className="wb-agent-deliver-label">同步发送到微信</span>
-                        </Tooltip>
-                      </div>
-                    }
+                    loading={chatMutation.isPending}
                   />
                 </div>
               </>
             ) : (
               <div className="wb-agent-empty">
-                <div className="wb-agent-empty-title">选择一个会话开始聊天</div>
-                <div className="wb-agent-empty-sub">点击右上角「新对话」选择微信会话。</div>
+                <div className="wb-agent-empty-title">还没有聊天</div>
+                <div className="wb-agent-empty-sub">收到微信消息后会自动接入 Agent。</div>
               </div>
             )}
           </section>
         </div>
       </div>
-
-      <Modal
-        open={newChatOpen}
-        title="选择会话"
-        footer={null}
-        onCancel={() => setNewChatOpen(false)}
-        destroyOnHidden
-        width={480}
-      >
-        <div className="wb-agent-picker">
-          {conversationsQuery.isLoading ? (
-            <div className="wb-center-pad"><Spin /></div>
-          ) : conversations.length === 0 ? (
-            <div className="wb-agent-picker-empty">暂无微信会话，请先在微信中同步会话。</div>
-          ) : (
-            conversations.map((item) => (
-              <button type="button" key={item.conversationId} className="wb-agent-picker-item" onClick={() => startConversation(item.conversationId)}>
-                <EntityAvatar name={item.name} seed={item.conversationId} size={40} accountId={accountId} kind={item.conversationType === 'group' ? 'group' : 'contact'} target={item.conversationId} />
-                <span className="wb-agent-session-body">
-                  <span className="wb-agent-session-name">{item.name}</span>
-                  <span className="wb-agent-session-sub">{item.conversationType === 'group' ? '群聊' : '微信好友'} · {truncate(item.lastMessage?.content || '暂无消息', 28)}</span>
-                </span>
-              </button>
-            ))
-          )}
-        </div>
-      </Modal>
 
       <Drawer open={detailOpen} onClose={() => setDetailOpen(false)} title="Agent 详情" width={520}>
         <Segmented

@@ -143,7 +143,7 @@ npm run cli -- users forget wxid_friend drink
 
 ## 内置命令系统
 
-命令优先于自动回复规则执行；回复仍经过 `outbox → Governor → sidecar`，不会绕过发送治理。
+命令优先于自动回复规则执行；回复仍经过 `outbox → Governor → sidecar`，不会绕过发送治理。控制台已移除规则页，统一由 Agent 页面的「自动回复」按钮控制（默认开启并接管所有聊天，关闭后 Agent 与规则都不自动回复）；CLI 规则管理仅作兼容保留。
 未识别的斜杠文本会继续交给普通规则，因此可以自定义 `/xxx` 规则。命令前缀固定为 `/`。
 
 | 命令 | 范围 | 说明 |
@@ -275,7 +275,7 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 ```bash
 npm run test:cli     # 13 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置、fake 核心发送、db path、users、onebot、agent、图片/语音/视频发送、help/version）
 cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py   # 15 项 sidecar 测试
-npm test             # 89 项服务端测试（apply_patch、wx 工具、Agent 全媒体入站/历史图片/多模态、消息自身回声乱序去重、本机多账号扫码登录编排、视频 Range 预览、runs API、文本格式化/分段、媒体与 caption 独立入队、哈希/签名守卫、Base64 上传、sidecar 媒体请求、OneBot 混排/多图/语音/视频/文件段/远程 URL SSRF 防护、v6→v11 迁移、仅名称本地多账号建号、独立 wx alias/端口/sidecar 扫码登录、视频预览与 Range、稳定 requestId 重试测试）
+npm test             # 90 项服务端测试（apply_patch、wx 工具、Agent 全媒体入站/历史图片/多模态、消息自身回声乱序去重、本机多账号扫码登录编排、视频 Range 预览、Agent 全局自动回复开关与全聊天默认接入、runs API、文本格式化/分段、媒体与 caption 独立入队、哈希/签名守卫、Base64 上传、sidecar 媒体请求、OneBot 混排/多图/语音/视频/文件段/远程 URL SSRF 防护、v6→v11 迁移、仅名称本地多账号建号、独立 wx alias/端口/sidecar 扫码登录、视频预览与 Range、稳定 requestId 重试测试）
 npm run typecheck
 ```
 

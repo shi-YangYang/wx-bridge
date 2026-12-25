@@ -155,6 +155,7 @@ export interface AgentToolInfo {
 export interface AgentToolsResponse {
   enabled: boolean;
   configured: boolean;
+  autoReply: boolean;
   provider: AgentProviderInfo;
   tools: AgentToolInfo[];
 }

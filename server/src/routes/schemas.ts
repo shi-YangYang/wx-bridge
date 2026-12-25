@@ -121,6 +121,10 @@ export const agentChatSchema = z.object({
   imageMessageIds: z.array(z.string().trim().min(1).max(200)).max(4).optional(),
 });
 
+export const agentSettingsSchema = z.object({
+  autoReply: z.boolean(),
+}).strict();
+
 export const webhookCreateSchema = z.object({
   url: httpUrlSchema,
   events: z.array(z.enum(WEBHOOK_EVENTS)).min(1).optional().default(['message.inbound']),

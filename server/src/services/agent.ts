@@ -162,6 +162,22 @@ export class AgentService {
       && (this.deps.config.agentProvider === 'mock' || Boolean(this.deps.config.agentApiKey));
   }
 
+  /** 全局自动回复开关（持久化在 settings 表）；默认开启，开启时所有聊天默认接入 Agent。 */
+  getAutoReplyEnabled(): boolean {
+    const row = this.deps.db.prepare('SELECT value FROM settings WHERE key = ?').get('agent.auto_reply') as { value?: string } | undefined;
+    if (!row) return true;
+    return row.value !== '0' && row.value !== 'false';
+  }
+
+  setAutoReplyEnabled(enabled: boolean): boolean {
+    this.deps.db.prepare(`
+      INSERT INTO settings (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `).run('agent.auto_reply', enabled ? '1' : '0');
+    this.deps.events.emit('agent', { action: 'settings', autoReply: enabled });
+    return enabled;
+  }
+
   providerInfo(): { name: string; model: string; baseUrl: string | null } {
     return {
       name: this.deps.config.agentProvider,
@@ -414,6 +430,7 @@ export class AgentService {
    */
   acceptInbound(account: Account, message: Message): boolean {
     if (!this.isAvailable()) return false;
+    if (!this.getAutoReplyEnabled()) return false;
     if (!account.enabled || account.status !== 'online') return false;
     if (message.isSelf) return false;
     const mediaPlaceholders: Record<string, string> = {
@@ -428,11 +445,11 @@ export class AgentService {
     if (this.deps.config.agentAllowedWxids.length > 0 && !this.deps.config.agentAllowedWxids.includes(message.senderId)) {
       return false;
     }
-    const limits = effectiveLimits(account, this.deps.config.timezone);
     const botName = account.nickname?.trim() || account.name;
-    const extracted = extractTextForMatching(message.content, message.conversationType, limits.group.requireMention, botName);
-    if (isText && !extracted) return false;
-    if (isMedia && message.conversationType === 'group' && limits.group.requireMention && !extracted) return false;
+    // 默认所有聊天都接入 Agent：群聊不要求 @；如果文本里带了 @机器人昵称，仍剥离提及前缀
+    const extracted = extractTextForMatching(message.content, message.conversationType, true, botName)
+      ?? extractTextForMatching(message.content, message.conversationType, false, botName);
+    if (isText && !extracted?.text.trim()) return false;
     const text = (extracted?.text.trim() || '') || (isMedia ? mediaPlaceholders[message.kind] : '');
     if (!text) return false;
     try {

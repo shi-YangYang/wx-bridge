@@ -1,16 +1,32 @@
 import type { FastifyInstance } from 'fastify';
 import type { Bridge } from '../bridge.js';
 import { parseBody, queryInt, queryString } from './helpers.js';
-import { agentChatSchema } from './schemas.js';
+import { agentChatSchema, agentSettingsSchema } from './schemas.js';
 
 /** 服务端 Agent API：对话、工具目录、会话/消息与运行记录（管理端认证）。 */
 export function registerAgentRoutes(app: FastifyInstance, bridge: Bridge): void {
   app.get('/api/agent/tools', async () => ({
     enabled: bridge.agent.isAvailable(),
     configured: bridge.agent.isConfigured(),
+    autoReply: bridge.agent.getAutoReplyEnabled(),
     provider: bridge.agent.providerInfo(),
     tools: bridge.agent.listTools(),
   }));
+
+  app.get('/api/agent/settings', async () => ({
+    autoReply: bridge.agent.getAutoReplyEnabled(),
+    available: bridge.agent.isAvailable(),
+    configured: bridge.agent.isConfigured(),
+  }));
+
+  app.put('/api/agent/settings', async (request) => {
+    const body = parseBody(agentSettingsSchema, request.body);
+    return {
+      autoReply: bridge.agent.setAutoReplyEnabled(body.autoReply),
+      available: bridge.agent.isAvailable(),
+      configured: bridge.agent.isConfigured(),
+    };
+  });
 
   app.post('/api/agent/chat', async (request) => {
     const body = parseBody(agentChatSchema, request.body);
