@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AppConfig } from '../config.js';
+import type { AdapterRegistry } from '../adapters/registry.js';
 import { effectiveLimits } from '../governor/profiles.js';
 import type { MessageService } from '../services/messages.js';
 import type { OutboxService } from '../services/outbox.js';
@@ -8,12 +9,14 @@ import type { UserService } from '../services/users.js';
 import type { AgentToolDefinition, AgentToolContext, JsonObject } from './types.js';
 import { toolArgNumber, toolArgString, truncateText } from './types.js';
 import { enqueueWechatText } from './text-format.js';
+import { assertImageContent } from '../services/media.js';
 
 export interface WxToolDeps {
   messages: MessageService;
   users: UserService;
   outbox: OutboxService;
   config: AppConfig;
+  adapters: AdapterRegistry;
 }
 
 function json(value: unknown): string {
@@ -165,6 +168,7 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
         search,
         limit,
       }).map((message) => ({
+        message_id: message.id,
         conversation_id: message.conversationId,
         conversation_type: message.conversationType,
         sender_id: message.senderId,
@@ -176,6 +180,70 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
         is_self: message.isSelf,
       }));
       return json(messages);
+    },
+  };
+
+  const getMedia: AgentToolDefinition = {
+    name: 'wx_get_media',
+    description:
+      'Download the attachment of a non-text message (image/file/voice/video) into the agent workspace inbox using a message_id from wx_get_messages. Requires a sidecar account; size is capped by the media limit. The returned saved_path is relative to the workspace and can be sent with wx_send_image/wx_send_file when appropriate.',
+    parameters: {
+      type: 'object',
+      properties: {
+        message_id: { type: 'string', description: 'wx-bridge message_id returned by wx_get_messages.' },
+      },
+      required: ['message_id'],
+    },
+    source: 'wx-bridge',
+    async execute(args: JsonObject, context: AgentToolContext): Promise<string> {
+      const messageId = toolArgString(args, 'message_id')!.trim();
+      const message = deps.messages.findById(messageId);
+      if (!message || message.accountId !== context.accountId) throw new Error('消息不存在或不属于当前账号');
+      if (message.kind === 'text') throw new Error('文本消息没有可下载附件');
+      if (!message.externalId) throw new Error('该消息没有可下载的外部消息 ID');
+      const adapter = deps.adapters.get(context.account.adapter);
+      if (typeof adapter.fetchMedia !== 'function') throw new Error('当前适配器不支持媒体下载（仅 sidecar）');
+      const downloaded = await adapter.fetchMedia(context.account, {
+        conversationId: message.conversationId,
+        messageId: message.externalId,
+        maxBytes: deps.config.mediaMaxBytes,
+      });
+      const mimeExt: Record<string, string> = {
+        'image/png': '.png',
+        'image/jpeg': '.jpg',
+        'image/jpg': '.jpg',
+        'image/gif': '.gif',
+        'image/webp': '.webp',
+        'application/pdf': '.pdf',
+        'text/plain': '.txt',
+        'video/mp4': '.mp4',
+      };
+      let ext = mimeExt[downloaded.contentType.split(';')[0].trim().toLowerCase()] || '';
+      if (!ext && downloaded.filename) {
+        const candidate = path.extname(path.basename(downloaded.filename)).toLowerCase();
+        if (/^\.[a-z0-9]{1,8}$/.test(candidate)) ext = candidate;
+      }
+      if (!ext) ext = message.kind === 'image' ? '.png' : message.kind === 'video' ? '.mp4' : message.kind === 'voice' ? '.silk' : '.bin';
+      if (message.kind === 'image') assertImageContent(downloaded.bytes, ext);
+      let workspaceRoot = path.resolve(deps.config.agentWorkspace);
+      try {
+        workspaceRoot = fs.realpathSync(workspaceRoot);
+      } catch {
+        // 工作目录尚未创建时使用解析后的绝对路径
+      }
+      const inboxDir = path.join(workspaceRoot, 'inbox');
+      fs.mkdirSync(inboxDir, { recursive: true, mode: 0o700 });
+      const fileName = `${message.id.replace(/[^A-Za-z0-9_-]/g, '_')}${ext}`;
+      const target = path.join(inboxDir, fileName);
+      fs.writeFileSync(target, downloaded.bytes, { mode: 0o600 });
+      return json({
+        saved_path: `inbox/${fileName}`,
+        message_id: message.id,
+        kind: message.kind,
+        content_type: downloaded.contentType,
+        size: downloaded.size,
+        sha256: downloaded.sha256,
+      });
     },
   };
 
@@ -309,6 +377,7 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
     sendMessage,
     listConversations,
     getMessages,
+    getMedia,
     getUserProfile,
     remember,
     updateProfile,

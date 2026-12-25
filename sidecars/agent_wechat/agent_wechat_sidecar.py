@@ -22,11 +22,14 @@ Agent WeChat 的 `wx` CLI/daemon 负责真实微信协议；本进程只把它�
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import json
 import os
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -603,6 +606,43 @@ class AgentWechatDriver:
             raise SidecarSendError("transient", "wx 已返回但缺少可用的消息 ID")
         return {"messageId": str(message_id)}
 
+    def fetch_media(self, conversation_id: str, message_id: str, max_bytes: int = 25 * 1024 * 1024) -> dict:
+        """下载一条消息的附件并返回 Base64；临时文件在返回前删除，不保留原聊天附件。"""
+        if not conversation_id or not message_id:
+            raise SidecarSendError("invalid", "conversationId 与 messageId 不能为空")
+        try:
+            max_bytes = int(max_bytes)
+        except (TypeError, ValueError):
+            raise SidecarSendError("invalid", "maxBytes 必须是整数")
+        if max_bytes <= 0:
+            raise SidecarSendError("invalid", "maxBytes 必须大于 0")
+        with tempfile.TemporaryDirectory(prefix="wxbridge-media-") as tmp_dir:
+            target = os.path.join(tmp_dir, "attachment")
+            args = ["messages", "media", conversation_id, message_id, "--output", target, "--wait", "20"]
+            try:
+                payload, _ = self._run_json(args, timeout=min(45.0, max(self.command_timeout, 30.0)))
+            except CliFailure as exc:
+                raise SidecarSendError(classify_error(exc.code, exc.message), exc.message)
+            state = str(payload.get("state") or "").lower()
+            if payload.get("errorCode") or state in ("failed", "rejected", "cancelled", "canceled"):
+                message = str(payload.get("errorCode") or payload.get("error") or "wx 媒体下载失败（state={}）".format(state or "未知"))
+                raise SidecarSendError(classify_error(str(payload.get("errorCode") or ""), message), message)
+            saved = str(payload.get("output") or target)
+            if not os.path.isfile(saved):
+                raise SidecarSendError("transient", "wx 媒体下载未产生输出文件")
+            size = os.path.getsize(saved)
+            if size > max_bytes:
+                raise SidecarSendError("invalid", "媒体文件超过上限 {} 字节".format(max_bytes))
+            with open(saved, "rb") as fh:
+                data = fh.read()
+            return {
+                "contentBase64": base64.b64encode(data).decode("ascii"),
+                "contentType": str(payload.get("contentType") or "application/octet-stream"),
+                "size": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "filename": str(payload.get("filename") or ""),
+            }
+
 
 # --------------------------------------------------------------------------- #
 # HTTP 服务
@@ -713,7 +753,7 @@ class SidecarApp:
 
             def do_POST(self):
                 path = self.path.split("?", 1)[0]
-                if path != "/messages":
+                if path not in ("/messages", "/media"):
                     self._send_json(404, {"ok": False, "error": {"code": "unsupported", "message": "not found"}})
                     return
                 if not self._check_auth():
@@ -724,6 +764,23 @@ class SidecarApp:
                     body = json.loads(raw.decode("utf-8") or "{}")
                 except Exception:
                     self._send_json(400, {"ok": False, "error": {"code": "invalid", "message": "invalid JSON body"}})
+                    return
+                if path == "/media":
+                    conversation_id = str(body.get("conversationId") or "").strip()
+                    message_id = str(body.get("messageId") or "").strip()
+                    if not conversation_id or not message_id:
+                        self._send_json(200, {"ok": False, "error": {"code": "invalid", "message": "conversationId 与 messageId 不能为空"}})
+                        return
+                    if not hasattr(app.driver, "fetch_media"):
+                        self._send_json(200, {"ok": False, "error": {"code": "unsupported", "message": "当前驱动不支持媒体下载"}})
+                        return
+                    try:
+                        media = app.driver.fetch_media(conversation_id, message_id, body.get("maxBytes", 25 * 1024 * 1024))
+                        self._send_json(200, {"ok": True, "media": media})
+                    except SidecarSendError as exc:
+                        self._send_json(200, {"ok": False, "error": {"code": exc.code, "message": exc.message}})
+                    except Exception as exc:
+                        self._send_json(200, {"ok": False, "error": {"code": "transient", "message": str(exc)}})
                     return
                 conversation_id = str(body.get("conversationId") or "").strip()
                 content = body.get("content")

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { AppConfig } from '../config.js';
 import type { LoggerLike } from '../domain/logger.js';
 import { newId } from '../domain/ids.js';
@@ -13,7 +14,7 @@ import {
   type SendResult,
   type SidecarConfig,
 } from '../domain/types.js';
-import type { MessagingAdapter } from './types.js';
+import type { DownloadedMedia, MessagingAdapter } from './types.js';
 
 export interface SseEvent {
   event: string;
@@ -314,6 +315,55 @@ export class SidecarAdapter implements MessagingAdapter {
       throw new AdapterSendError(errorBody.code, message);
     }
     // 无法识别的错误结构按 HTTP 状态归类
+    throw new AdapterSendError(response.status >= 500 ? 'transient' : 'invalid', message);
+  }
+
+  /** 从 sidecar 下载消息附件（Base64 响应），只负责传输，大小/落盘由调用方校验。 */
+  async fetchMedia(
+    account: Account,
+    request: { conversationId: string; messageId: string; maxBytes?: number },
+  ): Promise<DownloadedMedia> {
+    const conn = this.conns.get(account.id);
+    if (!conn || !conn.connected) throw new AdapterSendError('offline', 'sidecar 未连接');
+    let response: Response;
+    try {
+      response = await fetch(`${conn.baseUrl}/media`, {
+        method: 'POST',
+        headers: this.headers(conn, { 'content-type': 'application/json' }),
+        body: JSON.stringify(request),
+        signal: AbortSignal.timeout(45_000),
+      });
+    } catch (error) {
+      throw new AdapterSendError('transient', `sidecar 媒体请求失败：${(error as Error).message}`);
+    }
+    let body: Record<string, unknown> | null = null;
+    try {
+      body = (await response.json()) as Record<string, unknown>;
+    } catch {
+      body = null;
+    }
+    const errorBody = (body?.error ?? {}) as { code?: string; message?: string };
+    if (response.ok && body && body.ok === true) {
+      const media = body.media as { contentBase64?: unknown; contentType?: unknown; filename?: unknown; sha256?: unknown } | undefined;
+      if (!media || typeof media.contentBase64 !== 'string') {
+        throw new AdapterSendError('transient', 'sidecar 媒体响应缺少 contentBase64');
+      }
+      const bytes = Buffer.from(media.contentBase64, 'base64');
+      const maxBytes = request.maxBytes ?? 25 * 1024 * 1024;
+      if (bytes.length === 0) throw new AdapterSendError('invalid', '下载的媒体为空');
+      if (bytes.length > maxBytes) throw new AdapterSendError('invalid', `媒体文件超过上限 ${maxBytes} 字节`);
+      return {
+        bytes,
+        contentType: typeof media.contentType === 'string' ? media.contentType : 'application/octet-stream',
+        filename: typeof media.filename === 'string' ? media.filename : '',
+        size: bytes.length,
+        sha256: typeof media.sha256 === 'string' ? media.sha256 : createHash('sha256').update(bytes).digest('hex'),
+      };
+    }
+    const message = typeof errorBody.message === 'string' ? errorBody.message : `sidecar 返回 HTTP ${response.status}`;
+    if (errorBody.code === 'risk' || errorBody.code === 'transient' || errorBody.code === 'invalid' || errorBody.code === 'offline' || errorBody.code === 'unsupported') {
+      throw new AdapterSendError(errorBody.code, message);
+    }
     throw new AdapterSendError(response.status >= 500 ? 'transient' : 'invalid', message);
   }
 

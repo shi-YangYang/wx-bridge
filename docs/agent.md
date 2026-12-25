@@ -131,7 +131,8 @@ curl -s -X POST http://127.0.0.1:8789/api/agent/chat \
 | --- | --- |
 | `wx_send_message` | 经 `outbox.enqueue` 向指定会话发送文本（用于主动通知/跨会话发送；最终回答会自动回复当前会话，勿重复发送） |
 | `wx_list_conversations` | 查看最近会话与最后一条消息（limit 1–50） |
-| `wx_get_messages` | 读取当前或指定会话的最近消息，可按关键词过滤（limit 1–100） |
+| `wx_get_messages` | 读取当前或指定会话的最近消息，可按关键词过滤（limit 1–100）；返回 `message_id` |
+| `wx_get_media` | 通过 sidecar 下载非文本消息（图片/文件/语音/视频）的附件到工作目录 `inbox/<message_id>.<ext>`，返回 `saved_path`（相对工作目录，可再交给 `wx_send_image`/`wx_send_file`）；需传入 `wx_get_messages` 返回的 `message_id`，仅 sidecar 账号支持，大小受 `WX_BRIDGE_MEDIA_MAX_BYTES` 限制 |
 | `wx_get_user_profile` | 读取当前发送者的画像、标签、备注与记忆（只能读取当前发送者） |
 | `wx_remember` | 为当前发送者保存记忆（可选 key，同 key 更新） |
 | `wx_update_profile` | 更新当前发送者的 `note` / `tags` / `profile` |
@@ -140,11 +141,11 @@ curl -s -X POST http://127.0.0.1:8789/api/agent/chat \
 
 所有发送（最终回答、`wx_send_message` 以及 `wx_send_image`/`wx_send_file`）都只调用 `OutboxService.enqueue(source="api")`，不会绕过 `SendScheduler` / `SendGovernor`。outbox 的 `meta_json.agent` 记录 `runId / sessionId / replyToMessageId` 等上下文，便于审计。若账号暂停、重复/群发守卫拦截等导致入队失败，运行记录仍为 completed，但 `delivery_error` 保存原因，不会重试直发。
 
-默认工具集（`WX_BRIDGE_AGENT_TOOLS` 为空，共 15 个）：
+默认工具集（`WX_BRIDGE_AGENT_TOOLS` 为空，共 16 个）：
 
 ```text
 read, write, edit, apply_patch, glob, grep, web_fetch,
-wx_send_message, wx_list_conversations, wx_get_messages,
+wx_send_message, wx_list_conversations, wx_get_messages, wx_get_media,
 wx_get_user_profile, wx_remember, wx_update_profile,
 wx_send_image, wx_send_file
 ```
@@ -181,7 +182,9 @@ npm run cli -- send wxid_friend --file ./report.pdf
 
 CLI 会把本地文件复制到 `<coreDataDir>/media/`（0600）再交给核心校验；Agent 的 `wx_send_image`/`wx_send_file` 只能读取自己的 Agent 工作目录。远程 API 调用方（没有服务端本地路径访问权）可以先调用管理 API `POST /api/media`，请求体 `{fileName, kind: "image"|"file", contentBase64}`（支持 `data:...;base64,` 前缀），返回 `{media: {mediaPath, name, size, sha256}}`，再用返回的 `mediaPath` 调用 `/api/messages/send` 或 `/api/v1/messages`。上传写入 `<mediaDir>/uploads/`（0600），同样受扩展名/大小校验；控制台发送队列页的“发送图片/文件”弹窗即使用该上传流程。队列中的图片可用管理端 `GET /api/outbox/:id/media` 预览（按 outbox 记录读取并重新校验目录/格式/大小，不暴露任意路径读取）。
 
-**尚未支持的媒体能力**：Agent 入站图片尚未下载/送入视觉模型（仍只入库，不触发 Agent/规则）；OneBot 图片段发送仍不支持；媒体 caption 不作为独立文本消息发送；音频/视频外发未开放。
+**入站附件下载**：sidecar 新增 `POST /media`（`{conversationId, messageId, maxBytes}` → `{media:{contentBase64, contentType, size, sha256, filename}}`）；核心 SidecarAdapter 下载后由 `wx_get_media` 校验图片魔数、写入 `<workspace>/inbox/<message_id>.<ext>`（0600）并返回相对路径。`wx_get_messages` 返回 `message_id` 供其使用；`wx_get_media` 仅支持 sidecar 账号，且需要消息已有上游 `externalId`。这是附件搬运/转发能力，**不是视觉理解**；Agent 入站仍只在文本消息上触发。
+
+**尚未支持的媒体能力**：Agent 入站图片不会自动触发 Agent、不送入视觉模型（可手动调用 `wx_get_media` 下载后再用 `wx_send_image`/`wx_send_file` 转发）；OneBot 入站仍不提供附件下载，OneBot 文件/语音/视频段外发未开放；媒体 caption 不作为独立文本消息发送；音频/视频外发未开放。
 
 ## 6. Provider 与测试
 
@@ -192,7 +195,7 @@ CLI 会把本地文件复制到 `<coreDataDir>/media/`（0600）再交给核心�
 WX_BRIDGE_AGENT_ENABLED=1 WX_BRIDGE_AGENT_PROVIDER=mock WX_BRIDGE_ENABLE_DEV_ROUTES=1 npm run dev
 ```
 
-自动化测试覆盖：工具 schema/路径安全/文件/apply_patch/bash/web_fetch、mock provider 端到端（入站→工具→outbox→持久化）、wx_* 工具、wx_send_image/wx_send_file、OpenAI-compatible HTTP 请求形状与两步工具回传、5xx 自动重试、命令优先于 Agent、Agent 优先于规则、群聊 @、白名单与默认关闭；媒体测试覆盖路径越界、扩展名/大小、哈希去重与群发拦截、mock/sidecar 发送、Agent 文本格式化/分段；CLI 另有 `agent status/chat`、`send --image` 测试。LLM 请求遇到网络错误、429 或 5xx 时默认重试 `WX_BRIDGE_AGENT_MAX_RETRIES=2` 次（200ms、400ms 退避），400/401/403 等参数或认证错误不重试。**真实链路已用 CLI 向文件传输助手发送图片验证通过；真实 DeepSeek/OpenAI API 调用与真实微信 Agent 入站回复未执行**，需要配置真实 Key/模型后按 `docs/real-device-test.md` 验收。
+自动化测试覆盖：工具 schema/路径安全/文件/apply_patch/bash/web_fetch、mock provider 端到端（入站→工具→outbox→持久化）、wx_* 工具、wx_send_image/wx_send_file/wx_get_media、OpenAI-compatible HTTP 请求形状与两步工具回传、5xx 自动重试、命令优先于 Agent、Agent 优先于规则、群聊 @、白名单与默认关闭；媒体测试覆盖路径越界、扩展名/大小、哈希去重与群发拦截、mock/sidecar 发送、wx_get_media 经假 sidecar 下载并再发送、Agent 文本格式化/分段；CLI 另有 `agent status/chat`、`send --image` 测试。LLM 请求遇到网络错误、429 或 5xx 时默认重试 `WX_BRIDGE_AGENT_MAX_RETRIES=2` 次（200ms、400ms 退避），400/401/403 等参数或认证错误不重试。**真实链路已用 CLI 与管理 API Base64 上传向文件传输助手发送图片验证通过；真实 DeepSeek/OpenAI API 调用与真实微信 Agent 入站回复未执行**，需要配置真实 Key/模型后按 `docs/real-device-test.md` 验收。
 
 ## 7. CLI 快捷操作
 
@@ -213,7 +216,7 @@ npm run cli -- send wxid_friend --file ./report.pdf
 
 ## 8. 当前限制
 
-- 入站只处理文本；图片/文件/语音不进入 Agent，视觉理解尚未接入；外发已支持文本、图片与文件；
+- 入站只在文本消息上触发 Agent；图片/文件/语音不会自动触发，也无视觉理解；但可用 `wx_get_media`（sidecar 账号）把非文本附件下载到工作目录 inbox 再转发/处理；外发已支持文本、图片与文件；
 - 媒体 caption 不随媒体由 sidecar 单独发送（仅作为 outbox/messages 记录）；
 - 工具串行执行，无并行工具调用、无子 Agent、无流式输出；
 - 无审批/交互式确认机制，也没有按会话的权限分级；`bash` 属于高风险工具，默认关闭；

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, wr
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { createMockAccount, createTestApp, tick } from './helpers.js';
+import { FakeSidecar, createMockAccount, createTestApp, tick, waitFor } from './helpers.js';
 
 test('媒体外发：图片/文件校验、mock 发送、按文件哈希去重与群发拦截', async () => {
   const outsideDir = mkdtempSync(path.join(tmpdir(), 'wxbridge-media-outside-'));
@@ -245,6 +245,83 @@ test('媒体内容签名：伪装扩展名的图片与可执行/脚本文件被�
     assert.equal(jpeg.statusCode, 202, jpeg.body);
     assert.equal(jpeg.json().outbox.kind, 'image');
   } finally {
+    await ctx.close();
+  }
+});
+
+test('Agent wx_get_media：经 sidecar 下载非文本附件到 inbox，并可用 saved_path 再发送', async () => {
+  const sidecar = await FakeSidecar.start();
+  const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
+  try {
+    const created = await ctx.api('POST', '/api/accounts', {
+      name: '媒体侧车',
+      adapter: 'sidecar',
+      adapterConfig: { baseUrl: `${sidecar.baseUrl}/`, apiKey: 'sc-secret-key' },
+      profile: 'balanced',
+      warmupStartedAt: null,
+    });
+    assert.equal(created.statusCode, 201, created.body);
+    const account = created.json().account;
+    await waitFor(async () => {
+      const current = await ctx.api('GET', `/api/accounts/${account.id}`);
+      return current.json().account.status === 'online';
+    });
+    sidecar.emit('message', {
+      conversationId: 'wxid_media_in',
+      conversationName: '朋友',
+      conversationType: 'private',
+      senderId: 'wxid_media_in',
+      senderName: '朋友',
+      kind: 'image',
+      content: '',
+      externalId: 'sc_img_1',
+    });
+    let inbound: ReturnType<typeof ctx.bridge.messages.list>[number] | undefined;
+    await waitFor(() => {
+      inbound = ctx.bridge.messages.list({ accountId: account.id, conversationId: 'wxid_media_in', limit: 10 })
+        .find((message) => message.externalId === 'sc_img_1');
+      return Boolean(inbound);
+    });
+    assert.ok(inbound);
+    const fetched = await ctx.api('POST', '/api/agent/chat', {
+      accountId: account.id,
+      conversationId: 'wxid_media_in',
+      senderId: 'wxid_media_in',
+      senderName: '朋友',
+      text: `CALL wx_get_media {"message_id":"${inbound.id}"}`,
+      deliver: false,
+    });
+    assert.equal(fetched.statusCode, 200, fetched.body);
+    const toolCall = fetched.json().result.toolCalls[0];
+    assert.equal(toolCall.name, 'wx_get_media');
+    assert.equal(toolCall.ok, true, toolCall.output);
+    const saved = JSON.parse(toolCall.output);
+    assert.match(String(saved.saved_path), /^inbox\/.+\.png$/);
+    const savedFile = path.join(ctx.config.agentWorkspace, String(saved.saved_path));
+    assert.equal(realpathSync(savedFile).startsWith(realpathSync(ctx.config.agentWorkspace)), true);
+    assert.equal(statSync(savedFile).mode & 0o777, 0o600);
+    const mediaRequest = sidecar.requests.find((request) => request.method === 'POST' && request.path === '/media');
+    assert.ok(mediaRequest);
+    assert.equal(mediaRequest.json.conversationId, 'wxid_media_in');
+    assert.equal(mediaRequest.json.messageId, 'sc_img_1');
+    assert.equal(mediaRequest.json.maxBytes, ctx.config.mediaMaxBytes);
+
+    const resent = await ctx.api('POST', '/api/agent/chat', {
+      accountId: account.id,
+      conversationId: 'wxid_media_in',
+      senderId: 'wxid_media_in',
+      text: `CALL wx_send_image {"conversation_id":"wxid_media_forward","image_path":"${saved.saved_path}","caption":"转发的图片"}`,
+      deliver: false,
+    });
+    assert.equal(resent.statusCode, 200, resent.body);
+    assert.equal(resent.json().result.toolCalls[0].ok, true, resent.json().result.toolCalls[0].output);
+    const forwarded = ctx.bridge.db.prepare("SELECT * FROM outbox WHERE account_id = ? AND conversation_id = 'wxid_media_forward'")
+      .get(account.id) as Record<string, unknown>;
+    assert.equal(forwarded.kind, 'image');
+    assert.equal(forwarded.content, '转发的图片');
+    assert.ok(String(forwarded.media_path).endsWith('.png'));
+  } finally {
+    await sidecar.close();
     await ctx.close();
   }
 });

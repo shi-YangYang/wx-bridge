@@ -176,13 +176,14 @@ curl -X POST http://127.0.0.1:8787/api/accounts \
 - **发送**：`POST /messages` 支持 `kind=text|image|file`；文本调用 `wx --json messages send <thread> --text <content> --idempotency-key <requestId>`；图片/文件需要 `mediaPath`（本机存在的普通文件），分别调用 `--image <path>` / `--file <path>`，成功后返回 Agent WeChat 的
   `serverId`（缺失时退回 `id`/`localMessageId`）。失败不重试，直接按 `risk/offline/invalid/unsupported/transient`
   返回，由 wx-bridge 的 Governor/调度器决定熔断、退避或失败。
+- **媒体下载**：`POST /media` 接收 `{conversationId, messageId, maxBytes}`，调用 `wx messages media <thread> <id> --output <临时文件> --wait 20`，返回 `{media:{contentBase64, contentType, size, sha256, filename}}`；临时文件随请求清理，超过 `maxBytes` 返回 `invalid`。仅按需调用，不自动下载所有入站媒体。
 - **健康与状态**：`/health` 调 `wx auth status` + `wx me get`；后台轮询 `auth status`，状态变化时通过 SSE
   发送 `status` 事件（`online` + `wxid` + `nickname`）。
 - **心跳**：SSE 每 15 秒发送注释心跳；HTTP 全部 JSON UTF-8，Bearer 鉴权在启用 API Key 时生效。
 
 ### 已知限制（如实说明）
 
-- **媒体范围**：本适配器支持发送文本、图片和文件；语音/视频等仍不支持通过本适配器发送。入站媒体只入库为对应 kind，不做内容解析。`content` 在媒体发送中只作为 caption 记录，不会额外作为文本发送；wx-bridge 的 outbox 已支持 `kind=text|image|file`，媒体仍经过 outbox / SendGovernor 与文件哈希守卫。
+- **媒体范围**：本适配器支持发送文本、图片和文件；语音/视频等仍不支持通过本适配器发送。入站媒体入库为对应 kind，不做内容解析/自动下载；可通过 `POST /media` 按需下载附件（由核心 `wx_get_media` 工具写入 Agent 工作目录 `inbox/`）。`content` 在媒体发送中只作为 caption 记录，不会额外作为文本发送；wx-bridge 的 outbox 支持 `kind=text|image|file`，媒体仍经过 outbox / SendGovernor 与文件哈希守卫。
 - **依赖 `wx` CLI 的 JSON 契约**：上游 CLI 字段改变时需要更新 `AgentWechatDriver` 的映射与测试；版本固定为 4.15.0。
 - **SSE 无事件回放**：消息 watcher 的游标文件保证 sidecar 进程重启后能从游标续读；但如果只有 SSE 客户端短暂断开、
   sidecar 进程仍存活，断开期间的实时事件不会重播。核心重连后会依靠健康检查恢复账号在线；短暂窗口内的消息可能
@@ -200,8 +201,8 @@ cd sidecars/agent_wechat
 python3 -m unittest -v test_sidecar.py
 ```
 
-覆盖：JSON 回执尾行解析、消息/回声映射、群聊 @ 补全、错误分类、`health`/`send` CLI 参数与幂等键、
-未在线状态、watcher 取消息并发布 SSE、HTTP 鉴权与 503、发送参数校验、SSE 消息帧转发。
+覆盖：JSON 回执尾行解析、消息/回声映射、群聊 @ 补全、错误分类、`health`/`send`/`media` CLI 参数与幂等键、
+未在线状态、watcher 取消息并发布 SSE、HTTP 鉴权与 503、发送参数校验、`POST /media` 下载、SSE 消息帧转发。
 
 ## 7. 真实测试记录
 

@@ -186,7 +186,7 @@ curl -s http://127.0.0.1:8789/api/agent/tools \
   -H "Authorization: Bearer <admin-token>"
 ```
 
-常用环境变量：`WX_BRIDGE_AGENT_PROVIDER`（默认 `openai`，可设 `mock`）、`WX_BRIDGE_AGENT_BASE_URL`、`WX_BRIDGE_AGENT_MODEL`、`WX_BRIDGE_AGENT_TOOLS`（默认 15 个安全工具，含 `apply_patch`/`wx_send_image`/`wx_send_file`；`all` 启用 `bash`）、`WX_BRIDGE_AGENT_ALLOWED_WXIDS`、`WX_BRIDGE_AGENT_WORKSPACE`。完整配置、API、工具与限制见 [docs/agent.md](../docs/agent.md)。
+常用环境变量：`WX_BRIDGE_AGENT_PROVIDER`（默认 `openai`，可设 `mock`）、`WX_BRIDGE_AGENT_BASE_URL`、`WX_BRIDGE_AGENT_MODEL`、`WX_BRIDGE_AGENT_TOOLS`（默认 16 个安全工具，含 `apply_patch`/`wx_send_image`/`wx_send_file`/`wx_get_media`；`all` 启用 `bash`）、`WX_BRIDGE_AGENT_ALLOWED_WXIDS`、`WX_BRIDGE_AGENT_WORKSPACE`。完整配置、API、工具与限制见 [docs/agent.md](../docs/agent.md)。
 
 CLI 的 Agent 子命令：
 
@@ -264,8 +264,8 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 
 ```bash
 npm run test:cli     # 12 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置、fake 核心发送、db path、users、onebot、agent、图片发送、help/version）
-cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py   # 13 项 sidecar 测试
-npm test             # 74 项服务端测试（新增 apply_patch、wx 工具、Agent、文本格式化/分段、媒体外发/哈希守卫/内容签名校验、链接扩散守卫、Base64 上传、sidecar 媒体请求、v6→v7 迁移与稳定 requestId 重试测试）
+cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py   # 14 项 sidecar 测试
+npm test             # 75 项服务端测试（新增 apply_patch、wx 工具、Agent、文本格式化/分段、媒体外发/哈希守卫/内容签名校验、wx_get_media 下载、链接扩散守卫、Base64 上传、sidecar 媒体请求、OneBot 图片段、v6→v7 迁移与稳定 requestId 重试测试）
 npm run typecheck
 ```
 

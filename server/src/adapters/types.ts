@@ -12,5 +12,18 @@ export interface MessagingAdapter {
     options?: { kind?: OutboxKind; mediaPath?: string | null; requestId?: string },
   ): Promise<SendResult>;
   isConnected(accountId: string): boolean;
+  /** 可选：下载会话中某条消息的附件（目前仅 sidecar 支持）。 */
+  fetchMedia?(
+    account: Account,
+    request: { conversationId: string; messageId: string; maxBytes?: number },
+  ): Promise<DownloadedMedia>;
   stopAll(): Promise<void> | void;
+}
+
+export interface DownloadedMedia {
+  bytes: Buffer;
+  contentType: string;
+  filename: string;
+  size: number;
+  sha256: string;
 }

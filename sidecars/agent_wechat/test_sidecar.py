@@ -4,6 +4,7 @@
 运行：cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py
 """
 
+import base64
 import json
 import os
 import queue
@@ -44,6 +45,12 @@ elif "groups" in args and "get" in args:
     print(json.dumps({"id": target, "displayName": "测试群"}))
 elif "messages" in args and "get" in args:
     print(os.environ.get("FAKE_WX_MESSAGE", "{}"))
+elif "messages" in args and "media" in args:
+    out = args[args.index("--output") + 1]
+    data = b"\x89PNG\r\n\x1a\nfake-download"
+    with open(out, "wb") as fh:
+        fh.write(data)
+    print(json.dumps({"state": "completed", "output": out, "contentType": "image/png", "byteLength": len(data)}))
 elif "messages" in args and "watch" in args:
     print(json.dumps({"kind": "message.committed", "data": {"messageId": "msg-1", "threadId": "filehelper", "direction": "incoming"}}), flush=True)
     time.sleep(2)
@@ -82,6 +89,7 @@ class FakeDriver:
         self.online = online
         self.fail = fail
         self.sent = []
+        self.media_calls = []
         self.started = False
 
     def start(self):
@@ -100,6 +108,19 @@ class FakeDriver:
             raise sc.SidecarSendError(self.fail[0], self.fail[1])
         self.sent.append((conversation_id, content, request_id, kind, media_path))
         return {"messageId": "wxmsg_1"}
+
+    def fetch_media(self, conversation_id, message_id, max_bytes=25 * 1024 * 1024):
+        if self.fail:
+            raise sc.SidecarSendError(self.fail[0], self.fail[1])
+        self.media_calls.append((conversation_id, message_id, max_bytes))
+        data = b"\x89PNG\r\n\x1a\n-downloaded"
+        return {
+            "contentBase64": base64.b64encode(data).decode("ascii"),
+            "contentType": "image/png",
+            "size": len(data),
+            "sha256": "0" * 64,
+            "filename": "download.png",
+        }
 
 
 class ConversionTest(unittest.TestCase):
@@ -246,6 +267,19 @@ class DriverCliTest(unittest.TestCase):
         sends = [c for c in self.calls() if "send" in c]
         self.assertEqual(len(sends), 1)
 
+    def test_fetch_media_invokes_cli_and_returns_base64(self):
+        result = self.driver.fetch_media("filehelper", "msg-1", 1024)
+        self.assertEqual(result["contentType"], "image/png")
+        decoded = base64.b64decode(result["contentBase64"])
+        self.assertTrue(decoded.startswith(b"\x89PNG"))
+        self.assertEqual(result["size"], len(decoded))
+        media_calls = [c for c in self.calls() if "media" in c]
+        self.assertEqual(len(media_calls), 1)
+        args = media_calls[0]
+        self.assertIn("messages", args)
+        self.assertIn("filehelper", args)
+        self.assertIn("msg-1", args)
+
     def test_health_reports_offline_when_account_disconnected(self):
         os.environ["FAKE_WX_OFFLINE"] = "1"
         ok, info = self.driver.health()
@@ -343,6 +377,15 @@ class HttpAppTest(unittest.TestCase):
         _, body = call(self.base + "/messages", "POST", {"conversationId": "filehelper", "kind": "text", "content": "x"})
         self.assertEqual(body["error"]["code"], "risk")
         status, _ = call(self.base + "/messages", "POST", {"conversationId": "filehelper", "kind": "text", "content": "x"}, token=None)
+        self.assertEqual(status, 401)
+        self.driver.fail = None
+        _, body = call(self.base + "/media", "POST", {"conversationId": "filehelper", "messageId": "m1", "maxBytes": 1024})
+        self.assertTrue(body["ok"])
+        self.assertEqual(self.driver.media_calls[-1], ("filehelper", "m1", 1024))
+        self.assertTrue(base64.b64decode(body["media"]["contentBase64"]).startswith(b"\x89PNG"))
+        _, body = call(self.base + "/media", "POST", {"conversationId": "filehelper"})
+        self.assertEqual(body["error"]["code"], "invalid")
+        status, _ = call(self.base + "/media", "POST", {"conversationId": "filehelper", "messageId": "m1"}, token=None)
         self.assertEqual(status, 401)
 
     def test_sse_forwards_message_and_status_events(self):

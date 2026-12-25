@@ -165,6 +165,22 @@ export class FakeSidecar {
   account: { wxid: string; nickname: string } = { wxid: 'wxid_sidecar_1', nickname: '侧车号' };
   healthOk = true;
   sendHandler: (body: any) => { status: number; body: unknown } = () => ({ status: 200, body: { ok: true, messageId: 'sc_msg_1' } });
+  mediaHandler: (body: any) => { status: number; body: unknown } = () => {
+    const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x73, 0x63, 0x2d, 0x6d, 0x65, 0x64, 0x69, 0x61]);
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        media: {
+          contentBase64: bytes.toString('base64'),
+          contentType: 'image/png',
+          filename: 'media.png',
+          size: bytes.length,
+          sha256: 'a'.repeat(64),
+        },
+      },
+    };
+  };
   private server: ReturnType<typeof createServer> | null = null;
 
   static async start(): Promise<FakeSidecar> {
@@ -208,6 +224,11 @@ export class FakeSidecar {
     }
     if (req.method === 'POST' && pathName === '/messages') {
       const reply = this.sendHandler(json ?? {});
+      sendJson(res, reply.status, reply.body);
+      return;
+    }
+    if (req.method === 'POST' && pathName === '/media') {
+      const reply = this.mediaHandler(json ?? {});
       sendJson(res, reply.status, reply.body);
       return;
     }

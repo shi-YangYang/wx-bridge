@@ -22,6 +22,7 @@ import type { AccountService } from './accounts.js';
 import type { EventBus } from './events.js';
 import type { MessageService } from './messages.js';
 import type { OutboxService } from './outbox.js';
+import type { AdapterRegistry } from '../adapters/registry.js';
 import { extractTextForMatching } from './rules.js';
 import type { UserService } from './users.js';
 import type { Row } from './mappers.js';
@@ -94,6 +95,7 @@ export interface AgentServiceDeps {
   messages: MessageService;
   users: UserService;
   outbox: OutboxService;
+  adapters: AdapterRegistry;
   events: EventBus;
   logger: LoggerLike;
 }
@@ -138,6 +140,7 @@ export class AgentService {
       users: deps.users,
       outbox: deps.outbox,
       config: deps.config,
+      adapters: deps.adapters,
     });
     this.tools = selectAgentTools(allTools, deps.config.agentTools);
     this.toolMap = new Map(this.tools.map((tool) => [tool.name, tool]));

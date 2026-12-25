@@ -3,7 +3,7 @@
 wx-bridge 核心不直接实现微信协议。**sidecar** 是运行在微信所在环境中的小服务，负责登录、收消息、发消息；核心服务作为 HTTP 客户端主动连接 sidecar。本协议版本为 `v1`，当前原生协议适配器见 [`sidecars/agent_wechat/`](../sidecars/agent_wechat/)。
 
 - 传输：HTTP/1.1 + Server-Sent Events（SSE）。
-- 认证：可选 Bearer。账号配置里的 `adapterConfig.apiKey` 会作为 `Authorization: Bearer <apiKey>` 发送到 sidecar 的三个端点。
+- 认证：可选 Bearer。账号配置里的 `adapterConfig.apiKey` 会作为 `Authorization: Bearer <apiKey>` 发送到 sidecar 的四个端点（`/health`、`/events`、`/messages`、`/media`）。
 - 编码：JSON UTF-8；时间戳为 Unix 毫秒。
 - 核心侧实现：`server/src/adapters/sidecar.ts`；协议级测试：`server/test/sidecar.test.ts`、`sidecars/agent_wechat/test_sidecar.py`。
 
@@ -133,6 +133,27 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 
 兜底规则：响应无法解析出 `error.code` 时，HTTP 5xx 视为 `transient`，HTTP 4xx 视为 `invalid`；网络错误或 15 秒超时视为 `transient`。
 
+### `POST /media`
+
+按需下载一条消息的附件（图片/文件/语音/视频）并返回 Base64；供核心 Agent `wx_get_media` 等显式调用，不是自动拉取。**v1 向后兼容新增端点**，旧侧车未实现时核心会得到 404 并报告不支持。
+
+请求：
+
+```json
+{ "conversationId": "wxid_friend", "messageId": "sc_img_123", "maxBytes": 26214400 }
+```
+
+- `messageId` 为入站 `message` 事件中的 `externalId`；`maxBytes` 可选（核心传 `WX_BRIDGE_MEDIA_MAX_BYTES`）。
+- sidecar 调用 `wx messages media <conversationId> <messageId> --output <临时文件> --wait 20`，读取后删除临时文件，再返回 Base64。
+
+成功响应（HTTP 200）：
+
+```json
+{ "ok": true, "media": { "contentBase64": "...", "contentType": "image/png", "size": 69, "sha256": "...", "filename": "download.png" } }
+```
+
+失败响应沿用 `{ok:false,error:{code,message}}` 结构；文件超过 `maxBytes` 返回 `invalid`。核心对 `/media` 的 fetch 超时 45 秒、sidecar 子进程超时 30–45 秒；失败不重试发送队列，直接作为工具错误返回给 Agent。下载的字节由核心校验大小并写入 Agent 工作目录 `inbox/`，不保存原始聊天附件。
+
 ## 2. 连接生命周期
 
 ```text
@@ -156,7 +177,7 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 
 ## 3. 实现清单（自建 sidecar）
 
-1. 三个端点 + 一个 SSE 流；JSON UTF-8；时间戳毫秒。
+1. 四个端点（`/health`、`/messages`、`/media`，以及一个 SSE `/events` 流）；JSON UTF-8；时间戳毫秒。`/media` 为可选能力，不实现时返回 404。
 2. 若使用 API Key，校验 `Authorization: Bearer <key>`；不匹配返回 401。
 3. `/events` 保持长连接，建议每 15 秒发送 `: ping` 注释；每条事件以空行结束，`data` 内不能有未转义的换行。
 4. 发送失败时给出最具体的 `error.code`：风控相关务必返回 `risk`，让核心及时熔断，而不是让 sidecar 自己无限重试；同一失败不要再额外发布 SSE `risk`。
@@ -166,4 +187,4 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 ## 4. 版本与兼容
 
 - 当前仅有 `v1`；字段新增保持向后兼容（核心忽略未知字段）。破坏性变更将使用 `/v2` 前缀或新的协议版本号并在 `CHANGELOG` 记录。
-- 当前适配器 `sidecars/agent_wechat` 已通过 13 项单元测试，并在 macOS arm64 上通过真实 Agent WeChat 账号联调（健康检查、SSE 入站/回声、经 outbox 发送）；完整验证记录见 [real-device-test.md](real-device-test.md)。
+- 当前适配器 `sidecars/agent_wechat` 已通过 14 项单元测试，并在 macOS arm64 上通过真实 Agent WeChat 账号联调（健康检查、SSE 入站/回声、经 outbox 发送文本/图片）；完整验证记录见 [real-device-test.md](real-device-test.md)。

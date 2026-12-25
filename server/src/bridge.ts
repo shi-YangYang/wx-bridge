@@ -66,6 +66,11 @@ export class Bridge {
     this.rules = new RuleService(this.db, this.clock, this.events, this.accounts, this.outbox, this.config);
     this.users = new UserService(this.db, this.clock, this.events);
     this.commands = new CommandService(this.accounts, this.users, this.outbox, this.clock, this.config, this.events);
+    this.mock = new MockAdapter(this.config);
+    this.sidecar = new SidecarAdapter(this.config, this.logger);
+    this.adapters = new AdapterRegistry();
+    this.adapters.register(this.mock);
+    this.adapters.register(this.sidecar);
     this.agent = new AgentService({
       db: this.db,
       clock: this.clock,
@@ -74,16 +79,12 @@ export class Bridge {
       messages: this.messages,
       users: this.users,
       outbox: this.outbox,
+      adapters: this.adapters,
       events: this.events,
       logger: this.logger,
     });
     this.tokens = new TokenService(this.db, this.clock);
     this.webhooks = new WebhookService(this.db, this.clock, this.config, this.events, this.logger);
-    this.mock = new MockAdapter(this.config);
-    this.sidecar = new SidecarAdapter(this.config, this.logger);
-    this.adapters = new AdapterRegistry();
-    this.adapters.register(this.mock);
-    this.adapters.register(this.sidecar);
     this.runtime = new AccountRuntime(
       this.accounts,
       this.adapters,
