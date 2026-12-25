@@ -73,6 +73,9 @@ export const sendMessageSchema = z.object({
   text: z.string().max(20_000).optional(),
   mediaPath: z.string().trim().min(1).max(1000).optional(),
   idempotencyKey: z.string().max(200).optional(),
+  replyToMessageId: z.string().trim().min(1).max(200).optional(),
+  mentions: z.array(z.string().trim().min(1).max(128)).max(20).optional(),
+  mentionAll: z.boolean().optional(),
 }).superRefine((value, ctx) => {
   const kind = value.kind ?? 'text';
   if (kind === 'text' && !(value.text && value.text.trim())) {
@@ -84,6 +87,24 @@ export const sendMessageSchema = z.object({
   if (kind !== 'text' && !value.mediaPath) {
     ctx.addIssue({ code: 'custom', path: ['mediaPath'], message: `${kind} 消息需要 mediaPath` });
   }
+});
+
+export const stickerSendSchema = z.object({
+  accountId: z.string().trim().min(1).max(80).optional(),
+  conversationId: z.string().trim().min(1).max(128),
+  stickerId: z.string().trim().min(1).max(200),
+  stickerPack: z.string().trim().min(1).max(200).optional(),
+});
+
+export const chatActionSchema = z.object({
+  accountId: z.string().trim().min(1).max(80).optional(),
+  conversationId: z.string().trim().min(1).max(128),
+  action: z.enum(['get', 'read', 'unread', 'mute', 'unmute', 'pin', 'unpin']),
+});
+
+export const recallMessageSchema = z.object({
+  accountId: z.string().trim().min(1).max(80).optional(),
+  messageId: z.string().trim().min(1).max(200),
 });
 
 export const mediaUploadSchema = z.object({

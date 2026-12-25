@@ -96,6 +96,7 @@ export interface EnqueueWechatTextOptions {
   humanDelay?: boolean;
   maxParts?: number;
   meta?: Record<string, unknown>;
+  sendOptions?: Record<string, unknown>;
 }
 
 export interface EnqueueWechatTextResult {
@@ -123,6 +124,7 @@ export function enqueueWechatText(options: EnqueueWechatTextOptions): EnqueueWec
         humanDelay: index === 0 ? Boolean(options.humanDelay) : false,
         meta: {
           ...(options.meta ?? {}),
+          ...(index === 0 && options.sendOptions ? { sendOptions: options.sendOptions } : {}),
           format: { part: index + 1, parts: parts.length, source: 'agent-text' },
         },
       });

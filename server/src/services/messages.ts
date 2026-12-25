@@ -15,7 +15,7 @@ import type { Db } from '../db/index.js';
 import type { EventBus } from './events.js';
 import { mapContact, mapMessage, mapUserIdentity, type Row } from './mappers.js';
 
-const MESSAGE_KINDS: readonly MessageKind[] = ['text', 'image', 'file', 'voice', 'video', 'other'];
+const MESSAGE_KINDS: readonly MessageKind[] = ['text', 'image', 'file', 'voice', 'video', 'sticker', 'other'];
 
 export interface IngestResult {
   message: Message;

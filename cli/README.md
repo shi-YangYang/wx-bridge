@@ -191,7 +191,7 @@ curl -s http://127.0.0.1:8789/api/agent/tools \
   -H "Authorization: Bearer <admin-token>"
 ```
 
-常用环境变量：`WX_BRIDGE_AGENT_PROVIDER`（默认 `openai`，可设 `mock`）、`WX_BRIDGE_AGENT_BASE_URL`、`WX_BRIDGE_AGENT_MODEL`、`WX_BRIDGE_AGENT_HEADERS`（额外 LLM 请求头 JSON，支持 `{sessionId}`/`{requestId}` 占位符）、`WX_BRIDGE_AGENT_TOOLS`（默认 18 个安全工具，含 `apply_patch`/`wx_send_image`/`wx_send_file`/`wx_send_voice`/`wx_send_video`/`wx_get_media`；`all` 启用 `bash`）、`WX_BRIDGE_AGENT_ALLOWED_WXIDS`、`WX_BRIDGE_AGENT_WORKSPACE`。完整配置、API、工具与限制见 [docs/agent.md](../docs/agent.md)。
+常用环境变量：`WX_BRIDGE_AGENT_PROVIDER`（默认 `openai`，可设 `mock`）、`WX_BRIDGE_AGENT_BASE_URL`、`WX_BRIDGE_AGENT_MODEL`、`WX_BRIDGE_AGENT_HEADERS`（额外 LLM 请求头 JSON，支持 `{sessionId}`/`{requestId}` 占位符）、`WX_BRIDGE_AGENT_TOOLS`（默认 25 个安全工具，含 `apply_patch`/`wx_send_image`/`wx_send_file`/`wx_send_voice`/`wx_send_video`/`wx_get_media`；`all` 启用 `bash`）、`WX_BRIDGE_AGENT_ALLOWED_WXIDS`、`WX_BRIDGE_AGENT_WORKSPACE`。完整配置、API、工具与限制见 [docs/agent.md](../docs/agent.md)。
 
 CLI 的 Agent 子命令：
 
@@ -274,8 +274,8 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 
 ```bash
 npm run test:cli     # 13 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置、fake 核心发送、db path、users、onebot、agent、图片/语音/视频发送、help/version）
-cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py   # 15 项 sidecar 测试
-npm test             # 90 项服务端测试（apply_patch、wx 工具、Agent 全媒体入站/历史图片/多模态、消息自身回声乱序去重、本机多账号扫码登录编排、视频 Range 预览、Agent 全局自动回复开关与全聊天默认接入、runs API、文本格式化/分段、媒体与 caption 独立入队、哈希/签名守卫、Base64 上传、sidecar 媒体请求、OneBot 混排/多图/语音/视频/文件段/远程 URL SSRF 防护、v6→v11 迁移、仅名称本地多账号建号、独立 wx alias/端口/sidecar 扫码登录、视频预览与 Range、稳定 requestId 重试测试）
+cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py   # 17 项 sidecar 测试
+npm test             # 91 项服务端测试（apply_patch、wx 工具、Agent 全媒体入站/历史图片/多模态、消息自身回声乱序去重、本机多账号扫码登录编排、视频 Range 预览、Agent 全局自动回复开关与全聊天默认接入、表情包 sticker 入站/外发与协议工具、引用/提及、会话状态/群成员/撤回、runs API、文本格式化/分段、媒体与 caption 独立入队、哈希/签名守卫、Base64 上传、sidecar 媒体请求、OneBot 混排/多图/语音/视频/文件段/远程 URL SSRF 防护、v6→v12 迁移、仅名称本地多账号建号、独立 wx alias/端口/sidecar 扫码登录、视频预览与 Range、稳定 requestId 重试测试）
 npm run typecheck
 ```
 

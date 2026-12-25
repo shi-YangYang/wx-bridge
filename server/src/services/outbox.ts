@@ -82,10 +82,18 @@ export class OutboxService {
     if (!conversationId) throw unprocessable('invalid_conversation', 'conversationId 不能为空');
     const limits = effectiveLimits(account, this.config.timezone);
     const kind: OutboxKind = input.kind ?? 'text';
-    if (!['text', 'image', 'file', 'voice', 'video'].includes(kind)) throw unprocessable('invalid_message_kind', 'kind 只能是 text / image / file / voice / video');
+    if (!['text', 'sticker', 'image', 'file', 'voice', 'video'].includes(kind)) throw unprocessable('invalid_message_kind', 'kind 只能是 text / sticker / image / file / voice / video');
     let media: ResolvedMedia | null = null;
+    let sticker: { id: string; pack?: string } | null = null;
     if (kind === 'text' && input.mediaPath) throw unprocessable('media_path_not_allowed', '文本消息不能携带 mediaPath');
-    if (kind !== 'text') {
+    if (kind === 'sticker') {
+      if (input.mediaPath) throw unprocessable('media_path_not_allowed', '表情消息使用 stickerId，不能携带 mediaPath');
+      const rawSticker = input.meta?.sticker && typeof input.meta.sticker === 'object' ? input.meta.sticker as Record<string, unknown> : {};
+      const stickerId = String(rawSticker.id ?? '').trim();
+      if (!stickerId || stickerId.length > 200) throw unprocessable('sticker_id_required', '表情消息必须提供有效的 stickerId');
+      const pack = typeof rawSticker.pack === 'string' ? rawSticker.pack.trim() : '';
+      sticker = { id: stickerId, ...(pack ? { pack: pack.slice(0, 200) } : {}) };
+    } else if (kind !== 'text') {
       media = resolveSendableMedia(
         String(input.mediaPath ?? ''),
         kind,
@@ -94,6 +102,7 @@ export class OutboxService {
       );
     }
     let content = String(input.content ?? '').replace(/\r\n/g, '\n').trim();
+    if (!content && sticker) content = '[表情]';
     if (!content && media) content = `[${kind === 'image' ? '图片' : kind === 'file' ? '文件' : kind === 'voice' ? '语音' : '视频'}] ${media.name}`;
     if (!content) throw unprocessable('empty_content', '消息内容不能为空');
     const length = [...content].length;
@@ -104,9 +113,11 @@ export class OutboxService {
     if (media) {
       meta.media = { kind: media.kind, path: media.path, name: media.name, size: media.size, sha256: media.sha256 };
     }
+    if (sticker) meta.sticker = sticker;
     const queueInput: EnqueueInput = { ...input, content, kind, ...(media ? { mediaPath: media.path } : {}) };
 
     // 静态守卫 1：同会话重复内容
+    const fingerprint = sticker?.id ?? media?.sha256 ?? '';
     if (limits.content.duplicateWindowMs > 0) {
       const duplicate = kind === 'text'
         ? this.db.prepare(`
@@ -115,12 +126,19 @@ export class OutboxService {
               AND status IN ('pending', 'sending', 'sent') AND created_at > ?
             ORDER BY created_at DESC LIMIT 1
           `).get(account.id, conversationId, content, now - limits.content.duplicateWindowMs) as { id: string } | undefined
-        : this.db.prepare(`
-            SELECT id FROM outbox
-            WHERE account_id = ? AND conversation_id = ? AND kind = ? AND json_extract(meta_json, '$.media.sha256') = ?
-              AND status IN ('pending', 'sending', 'sent') AND created_at > ?
-            ORDER BY created_at DESC LIMIT 1
-          `).get(account.id, conversationId, kind, media!.sha256, now - limits.content.duplicateWindowMs) as { id: string } | undefined;
+        : kind === 'sticker'
+          ? this.db.prepare(`
+              SELECT id FROM outbox
+              WHERE account_id = ? AND conversation_id = ? AND kind = 'sticker' AND json_extract(meta_json, '$.sticker.id') = ?
+                AND status IN ('pending', 'sending', 'sent') AND created_at > ?
+              ORDER BY created_at DESC LIMIT 1
+            `).get(account.id, conversationId, fingerprint, now - limits.content.duplicateWindowMs) as { id: string } | undefined
+          : this.db.prepare(`
+              SELECT id FROM outbox
+              WHERE account_id = ? AND conversation_id = ? AND kind = ? AND json_extract(meta_json, '$.media.sha256') = ?
+                AND status IN ('pending', 'sending', 'sent') AND created_at > ?
+              ORDER BY created_at DESC LIMIT 1
+            `).get(account.id, conversationId, kind, fingerprint, now - limits.content.duplicateWindowMs) as { id: string } | undefined;
       if (duplicate) {
         const blocked = this.recordBlocked(account.id, conversationId, content, queueInput, 'duplicate_content', now, { existingId: duplicate.id }, meta);
         throw tooMany(
@@ -138,11 +156,17 @@ export class OutboxService {
             SELECT COUNT(DISTINCT conversation_id) AS conversations FROM outbox
             WHERE account_id = ? AND kind = 'text' AND content = ? AND status IN ('pending', 'sending', 'sent') AND created_at > ?
           `).get(account.id, content, now - limits.content.broadcastWindowMs) as { conversations: number }
-        : this.db.prepare(`
-            SELECT COUNT(DISTINCT conversation_id) AS conversations FROM outbox
-            WHERE account_id = ? AND kind = ? AND json_extract(meta_json, '$.media.sha256') = ?
-              AND status IN ('pending', 'sending', 'sent') AND created_at > ?
-          `).get(account.id, kind, media!.sha256, now - limits.content.broadcastWindowMs) as { conversations: number };
+        : kind === 'sticker'
+          ? this.db.prepare(`
+              SELECT COUNT(DISTINCT conversation_id) AS conversations FROM outbox
+              WHERE account_id = ? AND kind = 'sticker' AND json_extract(meta_json, '$.sticker.id') = ?
+                AND status IN ('pending', 'sending', 'sent') AND created_at > ?
+            `).get(account.id, fingerprint, now - limits.content.broadcastWindowMs) as { conversations: number }
+          : this.db.prepare(`
+              SELECT COUNT(DISTINCT conversation_id) AS conversations FROM outbox
+              WHERE account_id = ? AND kind = ? AND json_extract(meta_json, '$.media.sha256') = ?
+                AND status IN ('pending', 'sending', 'sent') AND created_at > ?
+            `).get(account.id, kind, fingerprint, now - limits.content.broadcastWindowMs) as { conversations: number };
       if (row.conversations >= limits.content.broadcastDistinctConversations) {
         const blocked = this.recordBlocked(account.id, conversationId, content, queueInput, 'broadcast_pattern', now, { conversations: row.conversations }, meta);
         throw tooMany('broadcast_pattern', kind === 'text' ? '相同内容在短时间内发往多个会话，疑似群发，已拦截' : '相同媒体在短时间内发往多个会话，疑似群发，已拦截', {
@@ -182,7 +206,7 @@ export class OutboxService {
 
     let notBefore = Math.max(now, input.notBefore ?? now);
     if (input.humanDelay) {
-      const mediaExtra = kind === 'image' ? 1500 : kind === 'file' ? 3000 : kind === 'voice' ? 3000 : kind === 'video' ? 4000 : 0;
+      const mediaExtra = kind === 'sticker' ? 1500 : kind === 'image' ? 1500 : kind === 'file' ? 3000 : kind === 'voice' ? 3000 : kind === 'video' ? 4000 : 0;
       notBefore += computeTypingDelay(limits, content, this.rng) + mediaExtra;
     }
     const id = newId('out');

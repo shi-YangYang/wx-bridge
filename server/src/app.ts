@@ -26,6 +26,7 @@ import { registerOutboxRoutes } from './routes/outbox.js';
 import { registerOverviewRoutes } from './routes/overview.js';
 import { registerOnboardingRoutes } from './routes/onboarding.js';
 import { registerRuleRoutes } from './routes/rules.js';
+import { registerProtocolRoutes } from './routes/protocol.js';
 import { registerUserRoutes } from './routes/users.js';
 import { LocalLoginService } from './services/local-login.js';
 import { OneBotService } from './services/onebot.js';
@@ -184,6 +185,7 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
   registerOnboardingRoutes(app, bridge, localLogin);
   registerMessageRoutes(app, bridge);
   registerMediaRoutes(app, bridge);
+  registerProtocolRoutes(app, bridge);
   registerUserRoutes(app, bridge);
   registerAgentRoutes(app, bridge);
   registerRuleRoutes(app, bridge);

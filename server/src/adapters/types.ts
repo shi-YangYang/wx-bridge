@@ -9,7 +9,7 @@ export interface MessagingAdapter {
     account: Account,
     to: string,
     content: string,
-    options?: { kind?: OutboxKind; mediaPath?: string | null; requestId?: string },
+    options?: { kind?: OutboxKind; mediaPath?: string | null; requestId?: string; meta?: Record<string, unknown> },
   ): Promise<SendResult>;
   isConnected(accountId: string): boolean;
   /** 可选：下载会话中某条消息的附件（目前仅 sidecar 支持）。 */
@@ -21,7 +21,39 @@ export interface MessagingAdapter {
     account: Account,
     request: { kind: 'self' | 'contact' | 'group'; target?: string },
   ): Promise<DownloadedAvatar>;
+  /** 可选协议能力：已保存表情包列表、预览、会话状态、群成员、撤回。 */
+  listStickers?(account: Account): Promise<{ items: StickerSummary[] }>;
+  previewSticker?(account: Account, stickerId: string): Promise<DownloadedAvatar>;
+  chatAction?(
+    account: Account,
+    request: { conversationId: string; action: ChatAction },
+  ): Promise<{ action: string; chat?: Record<string, unknown>; result?: Record<string, unknown> }>;
+  groupMembers?(
+    account: Account,
+    request: { conversationId: string; limit?: number },
+  ): Promise<{ items: GroupMemberSummary[] }>;
+  recallMessage?(
+    account: Account,
+    request: { conversationId: string; messageId: string },
+  ): Promise<{ recalled: boolean; messageId: string; state?: string }>;
   stopAll(): Promise<void> | void;
+}
+
+export interface StickerSummary {
+  id: string;
+  caption?: string;
+  pack?: string;
+}
+
+export type ChatAction = 'get' | 'read' | 'unread' | 'mute' | 'unmute' | 'pin' | 'unpin';
+
+export interface GroupMemberSummary {
+  id: string;
+  displayName?: string;
+  nickname?: string;
+  roomDisplayName?: string;
+  mentionName?: string;
+  alias?: string;
 }
 
 export interface DownloadedMedia {

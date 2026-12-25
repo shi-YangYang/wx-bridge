@@ -1,6 +1,6 @@
 export type AdapterType = 'mock' | 'sidecar';
 export type AccountStatus = 'online' | 'offline' | 'paused' | 'risk_paused';
-export type MessageKind = 'text' | 'image' | 'file' | 'voice' | 'video' | 'other';
+export type MessageKind = 'text' | 'image' | 'file' | 'voice' | 'video' | 'sticker' | 'other';
 export type MessageDirection = 'in' | 'out';
 export type ConversationType = 'private' | 'group';
 export type RuleMatchType = 'exact' | 'contains' | 'prefix' | 'regex' | 'any';
@@ -127,7 +127,7 @@ export interface OutboxItem {
   sentAt: number | null;
 }
 
-export type OutboxKind = 'text' | 'image' | 'file' | 'voice' | 'video';
+export type OutboxKind = 'text' | 'sticker' | 'image' | 'file' | 'voice' | 'video';
 
 export interface ApiToken {
   id: string;

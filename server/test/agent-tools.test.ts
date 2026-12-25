@@ -136,7 +136,7 @@ test('工具注册表：默认安全集合包含 DSH 文件/抓取与 wx-bridge 
   });
   assert.deepEqual(
     all.map((tool) => tool.name).sort(),
-    ['apply_patch', 'bash', 'edit', 'glob', 'grep', 'read', 'web_fetch', 'write', 'wx_get_media', 'wx_get_messages', 'wx_get_user_profile', 'wx_list_conversations', 'wx_remember', 'wx_send_file', 'wx_send_image', 'wx_send_message', 'wx_send_video', 'wx_send_voice', 'wx_update_profile'],
+    ['apply_patch', 'bash', 'edit', 'glob', 'grep', 'read', 'web_fetch', 'write', 'wx_get_chat_info', 'wx_get_group_members', 'wx_get_media', 'wx_get_messages', 'wx_get_user_profile', 'wx_list_conversations', 'wx_list_stickers', 'wx_recall_message', 'wx_remember', 'wx_reply_message', 'wx_send_file', 'wx_send_image', 'wx_send_message', 'wx_send_sticker', 'wx_send_video', 'wx_send_voice', 'wx_set_chat_state', 'wx_update_profile'],
   );
   const defaults = selectAgentTools(all, []).map((tool) => tool.name);
   assert.equal(defaults.includes('bash'), false);
@@ -153,7 +153,7 @@ test('工具注册表：默认安全集合包含 DSH 文件/抓取与 wx-bridge 
   assert.deepEqual(chosen.sort(), ['read', 'wx_get_user_profile']);
   const byName = new Map(all.map((tool) => [tool.name, tool]));
   const defs: AgentToolDefinition[] = all;
-  assert.equal(defs.length, 19);
+  assert.equal(defs.length, 26);
   assert.equal(byName.get('read')?.source, 'dsh-sdk');
   assert.equal(byName.get('wx_remember')?.source, 'wx-bridge');
 });

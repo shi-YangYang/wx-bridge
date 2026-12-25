@@ -37,7 +37,7 @@ wx-bridge 是一个单进程、自托管的 Node.js 服务，前端为同源托�
                        └──────────────────────────┘
 ```
 
-`server/src/db/` 使用 Node 24 内置 `node:sqlite`（`DatabaseSync`，WAL，外键开启）；迁移为 `PRAGMA user_version` 驱动的有序 SQL 列表（`migrations.ts`），每个迁移在事务中执行。数据库文件默认 `data/wx-bridge.sqlite`（CLI 管理时为 `~/.local/share/wx-bridge/core/wx-bridge.sqlite`）。当前 schema 版本 11（v2 新增 `rule_once` 表与 `webhook_deliveries.next_attempt_at` 持久化重试计划；v3 新增以 `(account_id, wxid)` 为主键的 `users` 用户目录、旧消息回填与消息插入触发器；v4 新增 `users` 的 `note/tags_json/profile_json` 与 `user_memories` 用户记忆表；v5 新增 `onebot_entities` OneBot v11 数字 ID 映射表；v6 新增 `agent_sessions`、`agent_messages`、`agent_runs`；v7 重建 `outbox`，扩展 `kind` 为 `text/image/file` 并增加 `media_path`；v8 为 `messages` 增加 `media_path` 供出站图片预览；v9 扩展 `outbox.kind` 支持 `voice/video`；v10 为 `agent_runs` 增加 `attachment_message_ids` 保存运行附件 ID 以支持多轮图片上下文；v11 合并历史出站消息与自身回声重复并回填 external_id）。
+`server/src/db/` 使用 Node 24 内置 `node:sqlite`（`DatabaseSync`，WAL，外键开启）；迁移为 `PRAGMA user_version` 驱动的有序 SQL 列表（`migrations.ts`），每个迁移在事务中执行。数据库文件默认 `data/wx-bridge.sqlite`（CLI 管理时为 `~/.local/share/wx-bridge/core/wx-bridge.sqlite`）。当前 schema 版本 12（v2 新增 `rule_once` 表与 `webhook_deliveries.next_attempt_at` 持久化重试计划；v3 新增以 `(account_id, wxid)` 为主键的 `users` 用户目录、旧消息回填与消息插入触发器；v4 新增 `users` 的 `note/tags_json/profile_json` 与 `user_memories` 用户记忆表；v5 新增 `onebot_entities` OneBot v11 数字 ID 映射表；v6 新增 `agent_sessions`、`agent_messages`、`agent_runs`；v7 重建 `outbox`，扩展 `kind` 为 `text/image/file` 并增加 `media_path`；v8 为 `messages` 增加 `media_path` 供出站图片预览；v9 扩展 `outbox.kind` 支持 `voice/video`；v10 为 `agent_runs` 增加 `attachment_message_ids` 保存运行附件 ID 以支持多轮图片上下文；v11 合并历史出站消息与自身回声重复并回填 external_id；v12 重建 outbox 扩展 `kind=sticker` 并保留外键级联删除）。
 
 ## 2. 关键数据流
 
@@ -136,7 +136,7 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 | `rules` | 自动回复规则 | 主键 `id` |
 | `rule_hits` | 规则命中历史（冷却/日上限/一次性判定依据） | `(rule_id, conversation_id, hit_at)`、`(rule_id, hit_at)`，规则级联删除 |
 | `rule_once` | 一次性规则（`oncePerConversation`）的永久命中标记，与滚动清理的 `rule_hits` 分离 | 主键 `(rule_id, conversation_id)`，`rule_id` 级联删除；删除账号时清理该账号会话的记录 |
-| `outbox` | 发送队列与审计（`kind=text/image/file/voice/video`；媒体有 `media_path` 与 `meta_json.media.{sha256,size,name}`；caption 为独立文本项并由媒体 `meta.captionOutboxId` 关联） | 唯一 `(account_id, idempotency_key)` 部分索引（blocked 记录同样保留幂等键）；`(status, next_attempt_at)`；`(account_id, status, sent_at)`；`(account_id, conversation_id, created_at)`；`(account_id, created_at)` |
+| `outbox` | 发送队列与审计（`kind=text/sticker/image/file/voice/video`；本地媒体有 `media_path` 与 `meta_json.media.{sha256,size,name}`；表情包在 `meta_json.sticker.{id,pack}` 保存稳定身份；caption 为独立文本项并由 `meta.captionOutboxId` 关联） | 唯一 `(account_id, idempotency_key)` 部分索引（blocked 记录同样保留幂等键）；`(status, next_attempt_at)`；`(account_id, status, sent_at)`；`(account_id, conversation_id, created_at)`；`(account_id, created_at)` |
 | `api_tokens` | Bot API 令牌元数据与哈希 | 唯一 `token_hash` |
 | `webhooks` | Webhook 订阅（URL、密钥、事件、启用） | 主键 `id` |
 | `webhook_deliveries` | 投递记录（状态、尝试次数、状态码、错误、payload、`next_attempt_at` 重试计划） | `(webhook_id, created_at)`、`(status, next_attempt_at)`，Webhook 级联删除 |
@@ -182,7 +182,9 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 | `GET /api/outbox/:id`、`POST /api/outbox/:id/{cancel,retry}` | 队列详情/取消 pending/重试 failed |
 | `GET /api/outbox/:id/media` | 管理端图片预览（仅 image 且 mediaPath 仍在允许目录/大小/格式内；返回二进制流；供 Outbox 页缩略图与点击查看） |
 | `GET /api/outbox/:id/file` | 管理端文件附件下载：仅 file，按 outbox `media_path` 重新校验目录/大小/可执行签名后返回 `Content-Disposition: attachment` 二进制流 |
-| `GET /api/messages/:id/media` | 管理端图片/视频消息预览：出站媒体按 `messages.media_path` 校验目录/魔数后流式返回；入站图片/视频按 `externalId` 经 sidecar `POST /media` 按需下载返回二进制（不落盘）；视频支持单段 HTTP Range（`Accept-Ranges: bytes`、`206`/`416`） |
+| `GET /api/stickers?accountId=`、`GET /api/stickers/:id/preview?accountId=`、`POST /api/stickers/send` | 已保存表情列表/PNG 预览（经 sidecar；预览 PNG 私有缓存 1h）；按 stickerId 以 outbox `kind=sticker` 入队（202） |
+| `GET /api/chats/info`、`POST /api/chats/action`、`GET /api/groups/members`、`POST /api/messages/recall` | 通过 sidecar 读取会话信息、变更会话状态（read/unread/mute/unmute/pin/unpin）、读取群成员、撤回自己的消息；仅 sidecar 支持，其他适配器返回 422 |
+| `GET /api/messages/:id/media` | 管理端图片/视频/表情消息预览：出站媒体按 `messages.media_path` 校验目录/魔数后流式返回；入站图片/视频/表情按 `externalId` 经 sidecar `POST /media` 按需下载返回二进制（不落盘）；视频支持单段 HTTP Range（`Accept-Ranges: bytes`、`206`/`416`）；表情返回原始 contentType（JPEG/GIF/WebP/PNG/MP4） |
 | `GET /api/avatars?accountId=&kind=self\|contact\|group&target=` | 管理端真实头像：通过 SidecarAdapter `fetchAvatar` 调用侧车 `POST /avatar`，返回图片二进制并带私有缓存；不可用时前端回退首字母头像 |
 | `GET/POST /api/rules`、`PUT/DELETE /api/rules/:id` | 规则 CRUD |
 | `POST /api/rules/test` `{text, conversationType, nickname?, conversationId?, accountId?}` | 规则试跑：与线上相同的 @ 提及处理、账号昵称/时区渲染与会话范围匹配；有多个账号时必须传 `accountId`；未 @ 时返回 `note` |

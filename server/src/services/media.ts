@@ -12,7 +12,7 @@ export const BLOCKED_FILE_EXTENSIONS = new Set([
   '.sh', '.bash', '.zsh', '.command', '.app', '.dmg', '.pkg', '.deb', '.rpm', '.apk', '.jar',
 ]);
 
-export type MediaKind = Exclude<OutboxKind, 'text'>;
+export type MediaKind = Exclude<OutboxKind, 'text' | 'sticker'>;
 
 export interface ResolvedMedia {
   kind: MediaKind;

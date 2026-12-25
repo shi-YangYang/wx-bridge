@@ -62,7 +62,7 @@ export interface AccountView extends Account {
   connected: boolean;
 }
 
-export type MessageKind = 'text' | 'image' | 'file' | 'voice' | 'video' | 'other';
+export type MessageKind = 'text' | 'image' | 'file' | 'voice' | 'video' | 'sticker' | 'other';
 
 export interface Message {
   id: string;
@@ -119,7 +119,7 @@ export interface OutboxItem {
   id: string;
   accountId: string;
   conversationId: string;
-  kind: 'text' | 'image' | 'file' | 'voice' | 'video';
+  kind: 'text' | 'sticker' | 'image' | 'file' | 'voice' | 'video';
   content: string;
   mediaPath: string | null;
   source: OutboxSource;
@@ -150,6 +150,12 @@ export interface AgentToolInfo {
   description: string;
   source: 'dsh-sdk' | 'wx-bridge';
   parameters: Record<string, unknown>;
+}
+
+export interface StickerInfo {
+  id: string;
+  caption?: string;
+  pack?: string;
 }
 
 export interface AgentToolsResponse {

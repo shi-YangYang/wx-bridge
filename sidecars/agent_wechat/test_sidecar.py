@@ -49,6 +49,25 @@ elif "contacts" in args and "get" in args:
 elif "groups" in args and "get" in args:
     target = args[args.index("get") + 1]
     print(json.dumps({"id": target, "displayName": "测试群"}))
+elif "stickers" in args and "list" in args:
+    print(json.dumps({"items": [{"id": "stk-1", "caption": "笑脸", "pack": None}, {"id": "stk-2"}]}))
+elif "stickers" in args and "preview" in args:
+    out = args[args.index("--output") + 1]
+    data = b"\x89PNG\r\n\x1a\nfake-sticker-preview"
+    with open(out, "wb") as fh:
+        fh.write(data)
+    print(json.dumps({"state": "completed", "output": out}))
+elif "stickers" in args and "send" in args:
+    print(json.dumps({"state": "accepted", "serverId": "sticker-srv-1"}))
+elif "chats" in args and "get" in args:
+    target = args[args.index("get") + 1]
+    print(json.dumps({"id": target, "displayName": "测试聊天", "kind": "group", "unreadCount": 2, "muted": False, "pinned": False, "markedUnread": False, "readStateVersion": "rv-1"}))
+elif "chats" in args and any(name in args for name in ("read", "unread", "mute", "unmute", "pin", "unpin")):
+    print(json.dumps({"state": "completed", "ok": True}))
+elif "groups" in args and "members" in args:
+    print(json.dumps({"items": [{"id": "wxid_member", "displayName": "群友", "nickname": "群友昵称", "mentionName": "群友"}]}))
+elif "messages" in args and "recall" in args:
+    print(json.dumps({"state": "completed"}))
 elif "messages" in args and "get" in args:
     print(os.environ.get("FAKE_WX_MESSAGE", "{}"))
 elif "messages" in args and "media" in args:
@@ -109,11 +128,30 @@ class FakeDriver:
             return True, {"wxid": "wxid_bot", "nickname": "小桥"}
         return False, {}
 
-    def send(self, conversation_id, content="", request_id="", kind="text", media_path=""):
+    def send(self, conversation_id, content="", request_id="", kind="text", media_path="", sticker_id="", sticker_pack="", options=None):
         if self.fail:
             raise sc.SidecarSendError(self.fail[0], self.fail[1])
         self.sent.append((conversation_id, content, request_id, kind, media_path))
+        self.last_send = {"sticker_id": sticker_id, "sticker_pack": sticker_pack, "options": options or {}}
         return {"messageId": "wxmsg_1"}
+
+    def list_stickers(self):
+        return {"items": [{"id": "stk-1", "caption": "笑脸"}]}
+
+    def preview_sticker(self, sticker_id):
+        data = b"\x89PNG\r\n\x1a\nfake-sticker-preview"
+        return {"contentBase64": base64.b64encode(data).decode("ascii"), "contentType": "image/png", "size": len(data)}
+
+    def chat_action(self, conversation_id, action):
+        if action == "get":
+            return {"action": "get", "chat": {"id": conversation_id, "displayName": "测试聊天", "unreadCount": 2}}
+        return {"action": action, "result": {"state": "completed"}}
+
+    def group_members(self, conversation_id, limit=100):
+        return {"items": [{"id": "wxid_member", "displayName": "群友"}]}
+
+    def recall_message(self, conversation_id, message_id):
+        return {"recalled": True, "messageId": message_id, "state": "completed"}
 
     def fetch_media(self, conversation_id, message_id, max_bytes=25 * 1024 * 1024):
         if self.fail:
@@ -188,6 +226,9 @@ class ConversionTest(unittest.TestCase):
         self.assertEqual(event["kind"], "other")
         self.assertEqual(event["content"], "")
         self.assertFalse(event["isSelf"])
+        sticker = sc.convert_message({"id": "m47", "threadId": "filehelper", "direction": "incoming", "type": 47, "body": None})
+        self.assertEqual(sticker["kind"], "sticker")
+        self.assertEqual(sticker["content"], "[表情]")
 
     def test_classify_error(self):
         self.assertEqual(sc.classify_error("rate_limited", "操作频繁"), "risk")
@@ -350,6 +391,51 @@ class DriverCliTest(unittest.TestCase):
         self.assertFalse(data["isSelf"])
         self.assertEqual(data["conversationType"], "private")
 
+    def test_quote_mentions_sticker_and_protocol_calls(self):
+        result = self.driver.send(
+            "room@chatroom", "@阿明 看这里", "req-reply", options={"quoteMessageId": "m1", "mentions": ["wxid_member"], "mentionAll": False},
+        )
+        self.assertEqual(result, {"messageId": "srv-1"})
+        args = [c for c in self.calls() if "messages" in c and "send" in c][-1]
+        self.assertIn("--quote-message-id", args)
+        self.assertEqual(args[args.index("--quote-message-id") + 1], "m1")
+        self.assertEqual(args.count("--mention"), 1)
+        self.assertEqual(args[args.index("--mention") + 1], "wxid_member")
+        self.assertNotIn("--mention-all", args)
+
+        result = self.driver.send("filehelper", "", "req-sticker", kind="sticker", sticker_id="stk-1", options=None)
+        self.assertEqual(result, {"messageId": "sticker-srv-1"})
+        sticker_args = [c for c in self.calls() if "stickers" in c and "send" in c][-1]
+        self.assertEqual(sticker_args[sticker_args.index("--to") + 1], "filehelper")
+        self.assertIn("stk-1", sticker_args)
+        self.assertEqual(sticker_args[sticker_args.index("--idempotency-key") + 1], "req-sticker")
+
+        stickers = self.driver.list_stickers()
+        self.assertEqual(stickers["items"][0], {"id": "stk-1", "caption": "笑脸"})
+        self.assertEqual(len(stickers["items"]), 2)
+        preview = self.driver.preview_sticker("stk-1")
+        self.assertEqual(preview["contentType"], "image/png")
+        self.assertTrue(base64.b64decode(preview["contentBase64"]).startswith(b"\x89PNG"))
+
+        chat = self.driver.chat_action("room@chatroom", "get")
+        self.assertEqual(chat["chat"]["unreadCount"], 2)
+        self.assertEqual(chat["chat"]["displayName"], "测试聊天")
+        self.driver.chat_action("room@chatroom", "read")
+        read_args = [c for c in self.calls() if "chats" in c and "read" in c][-1]
+        self.assertEqual(read_args[read_args.index("--expected-version") + 1], "rv-1")
+        self.driver.chat_action("room@chatroom", "mute")
+        self.assertTrue(any("chats" in c and "mute" in c for c in self.calls()))
+        members = self.driver.group_members("room@chatroom", 10)
+        self.assertEqual(members["items"][0]["id"], "wxid_member")
+        self.assertEqual(members["items"][0]["mentionName"], "群友")
+
+        os.environ["FAKE_WX_MESSAGE"] = json.dumps({"id": "m1", "serverId": "srv-1"})
+        recalled = self.driver.recall_message("filehelper", "m1")
+        self.assertTrue(recalled["recalled"])
+        recall_args = [c for c in self.calls() if "messages" in c and "recall" in c][-1]
+        self.assertEqual(recall_args[recall_args.index("--server-id") + 1], "srv-1")
+
+
 
 class HttpAppTest(unittest.TestCase):
     def setUp(self):
@@ -415,6 +501,43 @@ class HttpAppTest(unittest.TestCase):
         self.assertEqual(body["error"]["code"], "invalid")
         status, _ = call(self.base + "/media", "POST", {"conversationId": "filehelper", "messageId": "m1"}, token=None)
         self.assertEqual(status, 401)
+    def test_sticker_and_protocol_endpoints(self):
+        status, body = call(self.base + "/stickers")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["items"][0]["id"], "stk-1")
+        status, body = call(self.base + "/stickers/preview", "POST", {"id": "stk-1"})
+        self.assertTrue(body["ok"])
+        self.assertTrue(base64.b64decode(body["preview"]["contentBase64"]).startswith(b"\x89PNG"))
+        _, body = call(self.base + "/messages", "POST", {"conversationId": "filehelper", "kind": "sticker"})
+        self.assertEqual(body["error"]["code"], "invalid")
+        _, body = call(self.base + "/messages", "POST", {"conversationId": "filehelper", "kind": "sticker", "stickerId": "stk-1", "requestId": "r-stk"})
+        self.assertTrue(body["ok"])
+        self.assertEqual(self.driver.last_send["sticker_id"], "stk-1")
+        self.assertEqual(self.driver.sent[-1][3], "sticker")
+
+        _, body = call(self.base + "/messages", "POST", {
+            "conversationId": "filehelper", "kind": "text", "content": "回复",
+            "quoteMessageId": "m1", "mentions": ["wxid_member"], "mentionAll": True,
+        })
+        self.assertEqual(self.driver.last_send["options"]["quoteMessageId"], "m1")
+        self.assertEqual(self.driver.last_send["options"]["mentions"], ["wxid_member"])
+        self.assertTrue(self.driver.last_send["options"]["mentionAll"])
+
+        _, body = call(self.base + "/chats", "POST", {"conversationId": "room@chatroom", "action": "get"})
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["chat"]["displayName"], "测试聊天")
+        _, body = call(self.base + "/chats", "POST", {"conversationId": "room@chatroom", "action": "unread"})
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["result"]["state"], "completed")
+        _, body = call(self.base + "/group-members", "POST", {"conversationId": "room@chatroom", "limit": 10})
+        self.assertEqual(body["items"][0]["id"], "wxid_member")
+        _, body = call(self.base + "/messages/recall", "POST", {"conversationId": "filehelper", "messageId": "m1"})
+        self.assertTrue(body["recalled"])
+        status, _ = call(self.base + "/stickers", token=None)
+        self.assertEqual(status, 401)
+
+
 
     def test_sse_forwards_message_and_status_events(self):
         import http.client

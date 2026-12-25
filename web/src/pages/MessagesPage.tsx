@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Button, Input, Popconfirm, Segmented, Spin, Tag } from 'antd';
-import { DeleteOutlined, HistoryOutlined, MessageOutlined, PoweroffOutlined } from '@ant-design/icons';
+import { DeleteOutlined, HistoryOutlined, MessageOutlined, PoweroffOutlined, SmileOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import { formatClock, formatRelative, formatShort, reasonText, truncate } from '@/lib/format';
-import type { AgentChatResult, AgentMessage, AgentRun, AgentSession, AgentToolsResponse, ConversationSummary, Message, OutboxItem } from '@/lib/types';
+import type { AgentChatResult, AgentMessage, AgentRun, AgentSession, AgentToolsResponse, ConversationSummary, Message, OutboxItem, StickerInfo } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
 import { EmptyState, ErrorState, EntityAvatar, NoAccountState, PageHeader } from '@/components/ui';
 import { ChatComposer } from '@/components/ChatComposer';
@@ -16,9 +16,47 @@ const KIND_LABEL: Record<string, string> = {
   file: '文件',
   voice: '语音',
   video: '视频',
+  sticker: '表情',
   other: '其他消息',
   text: '',
 };
+
+/** 入站表情多数为 JPEG/GIF/WebP/PNG；动图表情可能是 MP4，视频解码失败时回退提示。 */
+function StickerMedia({ message }: { message: Message }) {
+  const [mode, setMode] = useState<'image' | 'video' | 'failed'>('image');
+  const url = `/api/messages/${encodeURIComponent(message.id)}/media`;
+  if (mode === 'failed') {
+    return (
+      <div className="wb-media-fallback">
+        <a href={url} target="_blank" rel="noreferrer">[表情] 点击查看</a>
+      </div>
+    );
+  }
+  if (mode === 'video') {
+    return (
+      <video
+        className="wb-sticker-video"
+        src={url}
+        autoPlay
+        loop
+        muted
+        playsInline
+        preload="metadata"
+        onError={() => setMode('failed')}
+      />
+    );
+  }
+  return (
+    <img
+      className="wb-sticker-image"
+      src={url}
+      alt={message.content && message.content !== '[表情]' ? message.content : '表情包'}
+      loading="lazy"
+      draggable={false}
+      onError={() => setMode('video')}
+    />
+  );
+}
 
 function MessageImage({ message }: { message: Message }) {
   const [failed, setFailed] = useState(false);
@@ -76,7 +114,9 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
   const [agentDraft, setAgentDraft] = useState('');
   const [view, setView] = useState<'wechat' | 'agent'>('wechat');
   const [detailOpen, setDetailOpen] = useState(false);
+  const [stickerOpen, setStickerOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const stickerPickerRef = useRef<HTMLDivElement>(null);
 
   const toolsQuery = useQuery({
     queryKey: ['agent', 'tools'],
@@ -109,6 +149,16 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
     [sessions, selectedConversation],
   );
 
+  useEffect(() => setStickerOpen(false), [selectedConversation]);
+  useEffect(() => {
+    if (!stickerOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (!stickerPickerRef.current?.contains(event.target as Node)) setStickerOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [stickerOpen]);
+
   const messagesQuery = useQuery({
     queryKey: ['messages', accountId, selectedConversation],
     queryFn: () =>
@@ -126,6 +176,11 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
     queryKey: ['agent', 'messages', selectedSession?.id],
     queryFn: () => api<{ messages: AgentMessage[] }>(`/api/agent/sessions/${encodeURIComponent(selectedSession!.id)}/messages?limit=200`),
     enabled: Boolean(selectedSession?.id),
+  });
+  const stickersQuery = useQuery({
+    queryKey: ['stickers', accountId],
+    queryFn: () => api<{ items: StickerInfo[]; supported: boolean }>(`/api/stickers?accountId=${encodeURIComponent(accountId)}`),
+    enabled: stickerOpen,
   });
   const runsQuery = useQuery({
     queryKey: ['agent', 'runs', accountId],
@@ -198,6 +253,20 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
     onSuccess: () => {
       setDraft('');
       toast.success('已进入发送队列，系统会按额度与间隔投递');
+      void queryClient.invalidateQueries({ queryKey: ['outbox'] });
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
+
+  const stickerSendMutation = useMutation({
+    mutationFn: (sticker: StickerInfo) =>
+      api('/api/stickers/send', {
+        method: 'POST',
+        body: { accountId, conversationId: selectedConversation, stickerId: sticker.id, ...(sticker.pack ? { stickerPack: sticker.pack } : {}) },
+      }),
+    onSuccess: () => {
+      setStickerOpen(false);
+      toast.success('表情已进入发送队列');
       void queryClient.invalidateQueries({ queryKey: ['outbox'] });
     },
     onError: (error) => toast.error(errorMessage(error)),
@@ -461,8 +530,9 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                         const body = item.kind === 'text' ? item.content : `[${KIND_LABEL[item.kind] ?? '消息'}]`;
                         const hasImagePreview = item.kind === 'image' && Boolean(item.externalId || item.mediaPath);
                         const hasVideoPreview = item.kind === 'video' && Boolean(item.externalId || item.mediaPath);
-                        const hasMediaPreview = hasImagePreview || hasVideoPreview;
-                        const mediaCaption = hasMediaPreview && !/^\[(图片|视频)\](?:\s|$)/.test(item.content.trim()) ? item.content : '';
+                        const hasStickerPreview = item.kind === 'sticker' && Boolean(item.externalId || item.mediaPath);
+                        const hasMediaPreview = hasImagePreview || hasVideoPreview || hasStickerPreview;
+                        const mediaCaption = hasMediaPreview && item.kind !== 'sticker' && !/^\[(图片|视频)\](?:\s|$)/.test(item.content.trim()) ? item.content : '';
                         return (
                           <div className={`wb-bubble-row ${outgoing ? 'out' : 'in'}${isGroupInbound ? ' has-sender' : ''}`} key={item.id}>
                             {outgoing ? (
@@ -474,8 +544,10 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                             )}
                             <div className="wb-bubble-wrap">
                               {isGroupInbound ? <div className="wb-sender">{item.senderName || item.senderId}</div> : null}
-                              <div className={hasMediaPreview ? 'wb-media-message' : 'wb-bubble'}>
-                                {hasMediaPreview ? (
+                              <div className={hasStickerPreview ? 'wb-sticker-message' : hasMediaPreview ? 'wb-media-message' : 'wb-bubble'}>
+                                {hasStickerPreview ? (
+                                  <StickerMedia message={item} />
+                                ) : hasMediaPreview ? (
                                   <>
                                     {hasImagePreview ? <MessageImage message={item} /> : <VideoPlayer src={`/api/messages/${encodeURIComponent(item.id)}/media`} />}
                                     {mediaCaption ? <div className="wb-media-caption">{mediaCaption}</div> : null}
@@ -519,6 +591,63 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                       placeholder="输入要发送的消息…"
                       maxLength={4000}
                       loading={sendMutation.isPending}
+                      leftExtra={
+                        <div className="wb-sticker-trigger" ref={stickerPickerRef}>
+                          <Button
+                            type="text"
+                            size="small"
+                            className="wb-sticker-btn"
+                            icon={<SmileOutlined />}
+                            onClick={() => setStickerOpen((open) => !open)}
+                            aria-expanded={stickerOpen}
+                            aria-haspopup="dialog"
+                          >
+                            表情包
+                          </Button>
+                          {stickerOpen ? (
+                            <div className="wb-sticker-pop" role="dialog" aria-label="选择表情包">
+                              <div className="wb-sticker-pop-head">
+                                <span>已保存表情</span>
+                                {stickersQuery.data ? <span className="wb-sticker-pop-count">{stickersQuery.data.items.length}</span> : null}
+                              </div>
+                              {stickersQuery.isLoading ? (
+                                <div className="wb-sticker-pop-state"><Spin size="small" /></div>
+                              ) : stickersQuery.isError ? (
+                                <div className="wb-sticker-pop-state">
+                                  表情包加载失败
+                                  <Button size="small" type="text" onClick={() => void stickersQuery.refetch()}>重试</Button>
+                                </div>
+                              ) : stickersQuery.data && !stickersQuery.data.supported ? (
+                                <div className="wb-sticker-pop-state">当前适配器不支持表情包</div>
+                              ) : (stickersQuery.data?.items ?? []).length === 0 ? (
+                                <div className="wb-sticker-pop-state">还没有已保存的表情包</div>
+                              ) : (
+                                <div className="wb-sticker-grid">
+                                  {(stickersQuery.data?.items ?? []).map((sticker, index) => (
+                                    <button
+                                      type="button"
+                                      key={sticker.id}
+                                      className="wb-sticker-item"
+                                      title={sticker.caption || `表情 ${index + 1}`}
+                                      aria-label={`发送表情 ${sticker.caption || index + 1}`}
+                                      disabled={stickerSendMutation.isPending}
+                                      onClick={() => stickerSendMutation.mutate(sticker)}
+                                    >
+                                      <img
+                                        src={`/api/stickers/${encodeURIComponent(sticker.id)}/preview?accountId=${encodeURIComponent(accountId)}`}
+                                        alt={sticker.caption || `表情 ${index + 1}`}
+                                        loading="lazy"
+                                        draggable={false}
+                                        onError={(event) => { event.currentTarget.style.visibility = 'hidden'; }}
+                                      />
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          ) : null}
+                        </div>
+                      }
                     />
                   ) : (
                     <ChatComposer

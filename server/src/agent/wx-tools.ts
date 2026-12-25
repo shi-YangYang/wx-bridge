@@ -7,7 +7,7 @@ import type { MessageService } from '../services/messages.js';
 import type { OutboxService } from '../services/outbox.js';
 import type { UserService } from '../services/users.js';
 import type { AgentToolDefinition, AgentToolContext, JsonObject } from './types.js';
-import { toolArgNumber, toolArgString, truncateText } from './types.js';
+import { toolArgBoolean, toolArgNumber, toolArgString, truncateText } from './types.js';
 import { enqueueWechatText } from './text-format.js';
 import { assertImageContent } from '../services/media.js';
 
@@ -80,12 +80,15 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
   const sendMessage: AgentToolDefinition = {
     name: 'wx_send_message',
     description:
-      'Send a text message through wx-bridge to a conversation (wxid for private chat or group ID). The final assistant answer is already delivered to the current conversation; use this only for proactive or cross-conversation sending.',
+      'Send a text message through wx-bridge to a conversation (wxid for private chat or group ID). Supports quoting an existing message and @mentioning group members. The final assistant answer is already delivered to the current conversation; use this only for proactive or cross-conversation sending.',
     parameters: {
       type: 'object',
       properties: {
         conversation_id: { type: 'string', description: 'Target conversation ID: peer wxid or group conversation ID.' },
         text: { type: 'string', description: 'Text content to enqueue through outbox and SendGovernor.' },
+        reply_to_message_id: { type: 'string', description: 'Optional wx-bridge message_id (from wx_get_messages) to quote in this conversation.' },
+        mentions: { type: 'array', items: { type: 'string' }, description: 'Optional group member account IDs to @mention (max 20).' },
+        mention_all: { type: 'boolean', description: 'Optional: @all group members (subject to account permission).' },
       },
       required: ['conversation_id', 'text'],
     },
@@ -95,6 +98,21 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
       const text = toolArgString(args, 'text')!.trim();
       if (!conversationId) throw new Error('conversation_id 不能为空');
       if (!text) throw new Error('text 不能为空');
+      const sendOptions: Record<string, unknown> = {};
+      const replyId = toolArgString(args, 'reply_to_message_id', false)?.trim();
+      if (replyId) {
+        const target = deps.messages.findById(replyId);
+        if (!target || target.accountId !== context.accountId) throw new Error('引用的消息不存在或不属于当前账号');
+        if (target.conversationId !== conversationId) throw new Error('引用的消息不属于目标会话');
+        if (!target.externalId) throw new Error('引用的消息缺少外部消息 ID');
+        sendOptions.quoteMessageId = target.externalId;
+      }
+      if (args.mentions !== undefined) {
+        if (!Array.isArray(args.mentions) || args.mentions.some((item) => typeof item !== 'string')) throw new Error('mentions 必须是字符串数组');
+        const mentions = [...new Set((args.mentions as string[]).map((item) => item.trim()).filter(Boolean))].slice(0, 20);
+        if (mentions.length > 0) sendOptions.mentions = mentions;
+      }
+      if (toolArgBoolean(args, 'mention_all', false)) sendOptions.mentionAll = true;
       const delivery = enqueueWechatText({
         outbox: deps.outbox,
         account: context.account,
@@ -105,6 +123,7 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
         priority: 5,
         maxParts: 4,
         humanDelay: true,
+        ...(Object.keys(sendOptions).length > 0 ? { sendOptions } : {}),
         meta: { agent: { runId: context.runId, sessionId: context.sessionId, tool: 'wx_send_message' } },
       });
       if (delivery.outboxIds.length === 0) throw new Error(delivery.deliveryError || '消息入队失败');
@@ -186,7 +205,7 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
   const getMedia: AgentToolDefinition = {
     name: 'wx_get_media',
     description:
-      'Download the attachment of a non-text message (image/file/voice/video) into the agent workspace inbox using a message_id from wx_get_messages. Requires a sidecar account; size is capped by the media limit. The returned saved_path is relative to the workspace and can be sent with wx_send_image/wx_send_file when appropriate.',
+      'Download the attachment of a non-text message (image/sticker/file/voice/video) into the agent workspace inbox using a message_id from wx_get_messages. Requires a sidecar account; size is capped by the media limit. The returned saved_path is relative to the workspace and can be sent with wx_send_image/wx_send_file when appropriate.',
     parameters: {
       type: 'object',
       properties: {
@@ -223,7 +242,7 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
         const candidate = path.extname(path.basename(downloaded.filename)).toLowerCase();
         if (/^\.[a-z0-9]{1,8}$/.test(candidate)) ext = candidate;
       }
-      if (!ext) ext = message.kind === 'image' ? '.png' : message.kind === 'video' ? '.mp4' : message.kind === 'voice' ? '.silk' : '.bin';
+      if (!ext) ext = message.kind === 'image' ? '.png' : message.kind === 'sticker' ? '.sticker' : message.kind === 'video' ? '.mp4' : message.kind === 'voice' ? '.silk' : '.bin';
       if (message.kind === 'image') assertImageContent(downloaded.bytes, ext);
       let workspaceRoot = path.resolve(deps.config.agentWorkspace);
       try {
@@ -390,8 +409,208 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
     };
   };
 
+  const listStickers: AgentToolDefinition = {
+    name: 'wx_list_stickers',
+    description: 'List saved WeChat stickers (stable sticker_id, optional caption/pack) that can be sent with wx_send_sticker. Read-only.',
+    parameters: {
+      type: 'object',
+      properties: {
+        limit: { type: 'number', description: 'Maximum number of stickers to return (1-200, default 50).' },
+      },
+    },
+    source: 'wx-bridge',
+    async execute(args: JsonObject, context: AgentToolContext): Promise<string> {
+      const adapter = deps.adapters.get(context.account.adapter);
+      if (typeof adapter.listStickers !== 'function') throw new Error('当前适配器不支持表情包列表（仅 sidecar）');
+      const result = await adapter.listStickers(context.account);
+      const limit = Math.min(200, Math.max(1, Math.floor(toolArgNumber(args, 'limit', 50) ?? 50)));
+      return json({ items: result.items.slice(0, limit), total: result.items.length });
+    },
+  };
+
+  const sendSticker: AgentToolDefinition = {
+    name: 'wx_send_sticker',
+    description: 'Send a saved WeChat sticker by sticker_id from wx_list_stickers. Defaults to the current conversation. Enqueued as outbox kind sticker and delivered through SendGovernor.',
+    parameters: {
+      type: 'object',
+      properties: {
+        sticker_id: { type: 'string', description: 'Stable sticker ID returned by wx_list_stickers.' },
+        conversation_id: { type: 'string', description: 'Target conversation ID. Defaults to the current conversation.' },
+        sticker_pack: { type: 'string', description: 'Optional pack identity if the sticker comes from an added official pack.' },
+        caption: { type: 'string', description: 'Optional caption sent as a separate governed text message.' },
+      },
+      required: ['sticker_id'],
+    },
+    source: 'wx-bridge',
+    async execute(args: JsonObject, context: AgentToolContext): Promise<string> {
+      const stickerId = toolArgString(args, 'sticker_id')!.trim();
+      if (!stickerId) throw new Error('sticker_id 不能为空');
+      const conversationId = (toolArgString(args, 'conversation_id', false) || context.conversationId).trim();
+      if (!conversationId) throw new Error('conversation_id 不能为空');
+      const pack = toolArgString(args, 'sticker_pack', false)?.trim();
+      const caption = toolArgString(args, 'caption', false)?.trim() || '';
+      const item = deps.outbox.enqueue({
+        accountId: context.accountId,
+        conversationId,
+        kind: 'sticker',
+        content: caption,
+        source: 'api',
+        priority: 5,
+        humanDelay: true,
+        meta: {
+          agent: { runId: context.runId, sessionId: context.sessionId, tool: 'wx_send_sticker' },
+          sticker: { id: stickerId, ...(pack ? { pack } : {}) },
+        },
+      });
+      return json({
+        queued: true,
+        outbox_id: item.id,
+        kind: item.kind,
+        conversation_id: conversationId,
+        sticker_id: stickerId,
+        ...(item.meta?.captionOutboxId ? { caption_outbox_id: item.meta.captionOutboxId } : {}),
+      });
+    },
+  };
+
+  const replyMessage: AgentToolDefinition = {
+    name: 'wx_reply_message',
+    description: 'Reply to a specific wx-bridge message (from wx_get_messages) in the same conversation, quoting it in WeChat. Text is enqueued through outbox and SendGovernor.',
+    parameters: {
+      type: 'object',
+      properties: {
+        message_id: { type: 'string', description: 'wx-bridge message_id to quote.' },
+        text: { type: 'string', description: 'Reply text.' },
+      },
+      required: ['message_id', 'text'],
+    },
+    source: 'wx-bridge',
+    async execute(args: JsonObject, context: AgentToolContext): Promise<string> {
+      const messageId = toolArgString(args, 'message_id')!.trim();
+      const text = toolArgString(args, 'text')!.trim();
+      const target = deps.messages.findById(messageId);
+      if (!target || target.accountId !== context.accountId) throw new Error('消息不存在或不属于当前账号');
+      if (!target.externalId) throw new Error('引用的消息缺少外部消息 ID');
+      if (!text) throw new Error('text 不能为空');
+      const delivery = enqueueWechatText({
+        outbox: deps.outbox,
+        account: context.account,
+        conversationId: target.conversationId,
+        text,
+        source: 'api',
+        maxChars: effectiveLimits(context.account, deps.config.timezone).content.maxChars,
+        priority: 5,
+        maxParts: 4,
+        humanDelay: true,
+        sendOptions: { quoteMessageId: target.externalId },
+        meta: { agent: { runId: context.runId, sessionId: context.sessionId, tool: 'wx_reply_message' } },
+      });
+      if (delivery.outboxIds.length === 0) throw new Error(delivery.deliveryError || '回复入队失败');
+      return json({ queued: true, outbox_ids: delivery.outboxIds, replied_to: messageId, conversation_id: target.conversationId });
+    },
+  };
+
+  const getChatInfo: AgentToolDefinition = {
+    name: 'wx_get_chat_info',
+    description: 'Read live WeChat chat metadata (display name, kind, unread count, muted/pinned flags) via sidecar.',
+    parameters: {
+      type: 'object',
+      properties: {
+        conversation_id: { type: 'string', description: 'Conversation ID. Defaults to the current conversation.' },
+      },
+    },
+    source: 'wx-bridge',
+    async execute(args: JsonObject, context: AgentToolContext): Promise<string> {
+      const conversationId = (toolArgString(args, 'conversation_id', false) || context.conversationId).trim();
+      if (!conversationId) throw new Error('conversation_id 不能为空');
+      const adapter = deps.adapters.get(context.account.adapter);
+      if (typeof adapter.chatAction !== 'function') throw new Error('当前适配器不支持会话状态操作（仅 sidecar）');
+      const result = await adapter.chatAction(context.account, { conversationId, action: 'get' });
+      return json({ conversation_id: conversationId, chat: result.chat ?? {} });
+    },
+  };
+
+  const CHAT_ACTIONS = ['read', 'unread', 'mute', 'unmute', 'pin', 'unpin'] as const;
+  const setChatState: AgentToolDefinition = {
+    name: 'wx_set_chat_state',
+    description: 'Change a WeChat chat state via sidecar: read, unread, mute, unmute, pin or unpin. Defaults to the current conversation.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: [...CHAT_ACTIONS], description: 'State action to apply.' },
+        conversation_id: { type: 'string', description: 'Conversation ID. Defaults to the current conversation.' },
+      },
+      required: ['action'],
+    },
+    source: 'wx-bridge',
+    async execute(args: JsonObject, context: AgentToolContext): Promise<string> {
+      const rawAction = toolArgString(args, 'action')!.trim();
+      if (!CHAT_ACTIONS.includes(rawAction as typeof CHAT_ACTIONS[number])) throw new Error('action 不受支持');
+      const action = rawAction as typeof CHAT_ACTIONS[number];
+      const conversationId = (toolArgString(args, 'conversation_id', false) || context.conversationId).trim();
+      if (!conversationId) throw new Error('conversation_id 不能为空');
+      const adapter = deps.adapters.get(context.account.adapter);
+      if (typeof adapter.chatAction !== 'function') throw new Error('当前适配器不支持会话状态操作（仅 sidecar）');
+      const result = await adapter.chatAction(context.account, { conversationId, action });
+      return json({ conversation_id: conversationId, ...result });
+    },
+  };
+
+  const getGroupMembers: AgentToolDefinition = {
+    name: 'wx_get_group_members',
+    description: 'List members of a WeChat group (id, display name, nickname, mention name) via sidecar. Defaults to the current conversation.',
+    parameters: {
+      type: 'object',
+      properties: {
+        conversation_id: { type: 'string', description: 'Group conversation ID. Defaults to the current conversation.' },
+        limit: { type: 'number', description: 'Maximum members to return (1-200, default 100).' },
+      },
+    },
+    source: 'wx-bridge',
+    async execute(args: JsonObject, context: AgentToolContext): Promise<string> {
+      const conversationId = (toolArgString(args, 'conversation_id', false) || context.conversationId).trim();
+      if (!conversationId) throw new Error('conversation_id 不能为空');
+      const limit = Math.min(200, Math.max(1, Math.floor(toolArgNumber(args, 'limit', 100) ?? 100)));
+      const adapter = deps.adapters.get(context.account.adapter);
+      if (typeof adapter.groupMembers !== 'function') throw new Error('当前适配器不支持群成员读取（仅 sidecar）');
+      const result = await adapter.groupMembers(context.account, { conversationId, limit });
+      return json({ conversation_id: conversationId, items: result.items });
+    },
+  };
+
+  const recallMessage: AgentToolDefinition = {
+    name: 'wx_recall_message',
+    description: 'Recall a message sent by this account (from wx_get_messages) using its wx-bridge message_id. Only own outgoing messages can be recalled.',
+    parameters: {
+      type: 'object',
+      properties: {
+        message_id: { type: 'string', description: 'wx-bridge message_id of an outgoing message.' },
+      },
+      required: ['message_id'],
+    },
+    source: 'wx-bridge',
+    async execute(args: JsonObject, context: AgentToolContext): Promise<string> {
+      const messageId = toolArgString(args, 'message_id')!.trim();
+      const message = deps.messages.findById(messageId);
+      if (!message || message.accountId !== context.accountId) throw new Error('消息不存在或不属于当前账号');
+      if (!message.isSelf && message.direction !== 'out') throw new Error('只能撤回自己发送的消息');
+      if (!message.externalId) throw new Error('该消息缺少外部消息 ID，无法撤回');
+      const adapter = deps.adapters.get(context.account.adapter);
+      if (typeof adapter.recallMessage !== 'function') throw new Error('当前适配器不支持消息撤回（仅 sidecar）');
+      const result = await adapter.recallMessage(context.account, { conversationId: message.conversationId, messageId: message.externalId });
+      return json({ ...result, local_message_id: messageId });
+    },
+  };
+
   return [
     sendMessage,
+    listStickers,
+    sendSticker,
+    replyMessage,
+    getChatInfo,
+    setChatState,
+    getGroupMembers,
+    recallMessage,
     listConversations,
     getMessages,
     getMedia,

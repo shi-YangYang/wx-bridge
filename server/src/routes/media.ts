@@ -84,8 +84,52 @@ export function registerMediaRoutes(app: FastifyInstance, bridge: Bridge): void 
   app.get('/api/messages/:id/media', async (request, reply) => {
     const { id } = request.params as { id: string };
     const message = bridge.messages.findById(id);
-    if (!message || (message.kind !== 'image' && message.kind !== 'video')) {
+    if (!message || (message.kind !== 'image' && message.kind !== 'video' && message.kind !== 'sticker')) {
       throw notFound('message_media_not_found', '该消息没有可预览的媒体附件');
+    }
+    if (message.kind === 'sticker') {
+      if (message.mediaPath) {
+        const media = resolveSendableMedia(
+          message.mediaPath,
+          'image',
+          [bridge.config.agentWorkspace, bridge.config.mediaDir],
+          bridge.config.mediaMaxBytes,
+        );
+        reply.header('Cache-Control', 'private, max-age=300');
+        reply.type(imageMime[path.extname(media.name).toLowerCase()] ?? 'image/png');
+        return reply.send(fs.createReadStream(media.path));
+      }
+      if (!message.externalId) throw notFound('message_media_not_found', '该消息没有可预览的表情附件');
+      const account = bridge.accounts.get(message.accountId);
+      const adapter = bridge.adapters.get(account.adapter);
+      if (typeof adapter.fetchMedia !== 'function') {
+        throw unprocessable('media_download_unsupported', '当前适配器不支持媒体下载');
+      }
+      try {
+        const downloaded = await adapter.fetchMedia(account, {
+          conversationId: message.conversationId,
+          messageId: message.externalId,
+          maxBytes: bridge.config.mediaMaxBytes,
+        });
+        let contentType = downloaded.contentType && downloaded.contentType !== 'application/octet-stream'
+          ? downloaded.contentType.split(';')[0].trim().toLowerCase()
+          : '';
+        if (!contentType) {
+          const head = downloaded.bytes.subarray(0, 12);
+          if (head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) contentType = 'image/png';
+          else if (head[0] === 0xff && head[1] === 0xd8) contentType = 'image/jpeg';
+          else if (['GIF87a', 'GIF89a'].includes(head.subarray(0, 6).toString('ascii'))) contentType = 'image/gif';
+          else if (head.subarray(0, 4).toString('ascii') === 'RIFF' && head.subarray(8, 12).toString('ascii') === 'WEBP') contentType = 'image/webp';
+          else if (head.subarray(4, 8).toString('ascii') === 'ftyp') contentType = 'video/mp4';
+          else contentType = 'application/octet-stream';
+        }
+        reply.header('Cache-Control', 'private, max-age=300');
+        reply.type(contentType);
+        return reply.send(downloaded.bytes);
+      } catch (error) {
+        if (error instanceof AdapterSendError) throw unprocessable('media_download_failed', error.message);
+        throw error;
+      }
     }
     if (message.kind === 'video') {
       reply.header('Accept-Ranges', 'bytes');

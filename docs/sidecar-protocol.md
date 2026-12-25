@@ -3,7 +3,7 @@
 wx-bridge 核心不直接实现微信协议。**sidecar** 是运行在微信所在环境中的小服务，负责登录、收消息、发消息；核心服务作为 HTTP 客户端主动连接 sidecar。本协议版本为 `v1`，当前原生协议适配器见 [`sidecars/agent_wechat/`](../sidecars/agent_wechat/)。
 
 - 传输：HTTP/1.1 + Server-Sent Events（SSE）。
-- 认证：可选 Bearer。账号配置里的 `adapterConfig.apiKey` 会作为 `Authorization: Bearer <apiKey>` 发送到 sidecar 的四个端点（`/health`、`/events`、`/messages`、`/media`）。
+- 认证：可选 Bearer。账号配置里的 `adapterConfig.apiKey` 会作为 `Authorization: Bearer <apiKey>` 发送到 sidecar：`/health`、`/events`、`/messages`、`/media`、`/avatar`，以及可选的 `/stickers`、`/stickers/preview`、`/chats`、`/group-members`、`/messages/recall`。
 - 编码：JSON UTF-8；时间戳为 Unix 毫秒。
 - 核心侧实现：`server/src/adapters/sidecar.ts`；协议级测试：`server/test/sidecar.test.ts`、`sidecars/agent_wechat/test_sidecar.py`。
 
@@ -52,7 +52,7 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 | `conversationName` | string | 否 | 会话显示名 |
 | `senderId` | string | 否（默认 = conversationId） | 发送者标识；群聊为群成员标识 |
 | `senderName` | string | 否 | 发送者显示名（用于规则模板 `{{nickname}}`） |
-| `kind` | `text \| image \| file \| voice \| video \| other` | 否（默认 other） | 仅 `text` 参与自动回复规则 |
+| `kind` | `text \| image \| file \| voice \| video \| sticker \| other` | 否（默认 other） | `sticker` 为表情包（type 47，content 可为 `[表情]`）；仅 `text` 参与自动回复规则 |
 | `content` | string | 是（可为空串） | 文本内容；非文本可为空或描述 |
 | `isSelf` | boolean | 否（默认 false） | 自己账号发出的回声。`true` 时只入库，不触发规则与 Webhook |
 | `externalId` | string | 否 | 消息唯一标识，用于去重：`(accountId, externalId)` 重复时只处理一次 |
@@ -102,7 +102,8 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 { "conversationId": "wxid_friend", "kind": "image", "mediaPath": "/path/to/photo.png", "content": "图片说明", "requestId": "req_img_xxx" }
 ```
 
-- `text`：`content` 非空；sidecar 调用 `wx messages send <thread> --text <content> --idempotency-key <requestId>`。
+- `text`：`content` 非空；sidecar 调用 `wx messages send <thread> --text <content> --idempotency-key <requestId>`。可选发送参数：`quoteMessageId` / `quoteServerId` / `quoteText` / `quoteOccurrence`（引用存储消息，至少提供 quoteMessageId 或 quoteServerId）、`mentions`（成员账号 ID 数组，映射重复 `--mention`）、`mentionAll`（映射 `--mention-all`）。
+- `sticker`：请求体需 `stickerId`（由 `GET /stickers` 返回）与可选 `stickerPack`；sidecar 调用 `wx stickers send --to <thread> <stickerId> [--pack <pack>] --wait 30 --idempotency-key <requestId>`，不需要 `mediaPath`，核心按 `meta.sticker.id` 做防重/群发守卫。
 - `image`：`mediaPath` 必填且文件存在；sidecar 调用 `wx messages send <thread> --image <mediaPath> --idempotency-key <requestId>`。
 - `file`：同上，调用 `--file <mediaPath>`；可执行/脚本扩展名由核心入队守卫拒绝。
 - `voice`（record）：调用 `--voice <mediaPath>`；支持 silk/amr/mp3/wav/m4a/ogg。
@@ -146,7 +147,7 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 
 ### `POST /media`
 
-按需下载一条消息的附件（图片/文件/语音/视频）并返回 Base64。核心 Agent 运行时会自动调用：图片以 `image_url` 送入多模态模型，文件/语音/视频保存到 Agent `inbox/`；`wx_get_media` 仍可显式调用下载任意附件。**v1 向后兼容新增端点**，旧侧车未实现时核心会得到 404 并报告不支持。
+按需下载一条消息的附件（图片/文件/语音/视频/表情包）并返回 Base64。核心 Agent 运行时会自动调用：图片以 `image_url` 送入多模态模型，文件/语音/视频保存到 Agent `inbox/`；`wx_get_media` 仍可显式调用下载任意附件；表情包（type 47）下载返回原始 JPEG/PNG/GIF/WebP 或 MP4 sticker。**v1 向后兼容新增端点**，旧侧车未实现时核心会得到 404 并报告不支持。
 
 请求：
 
@@ -164,6 +165,18 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 ```
 
 失败响应沿用 `{ok:false,error:{code,message}}` 结构；文件超过 `maxBytes` 返回 `invalid`。核心对 `/media` 的 fetch 超时 45 秒、sidecar 子进程超时 30–45 秒；失败不重试发送队列，直接作为工具错误返回给 Agent。下载的字节由核心校验大小并写入 Agent 工作目录 `inbox/`，不保存原始聊天附件。
+
+### 扩展端点（v1 向后兼容新增）
+
+以下端点均先通过 Bearer 鉴权；未实现时返回 404（或 JSON `ok:false, error.code=unsupported`），核心将其报告为当前适配器不支持。成功响应统一为 `{ok:true, ...}`，失败为 `{ok:false, error:{code, message}}`。
+
+- `GET /stickers`：列出已保存表情，返回 `{ok:true, items:[{id, caption?, pack?}]}`；id 是稳定内容身份，用于发送与预览。
+- `POST /stickers/preview`：请求 `{id}`，返回 `{ok:true, preview:{contentBase64, contentType:"image/png", size}}`。原生适配器调用 `wx stickers preview <id> --output <临时png>`；新保存表情首次可能提示 "Saved visual preview unavailable; download it first"，sidecar 会自动短暂重试，临时文件返回前删除。
+- `POST /chats`：请求 `{conversationId, action}`，action 为 `get | read | unread | mute | unmute | pin | unpin`；`get` 返回 `{ok:true, action:"get", chat:{id, displayName, kind, unreadCount, muted, pinned, folded, markedUnread}}`（原生实现读取 `wx chats get`），状态变更返回 `{ok:true, action, result}`（`read` 先取 `readStateVersion` 并传 `--expected-version`）。原生侧调用 `wx chats <action>`。
+- `POST /group-members`：请求 `{conversationId, limit?}`，返回 `{ok:true, items:[{id, displayName?, nickname?, roomDisplayName?, mentionName?, alias?}]}`；原生侧调用 `wx groups members list <id> --limit N`。
+- `POST /messages/recall`：请求 `{conversationId, messageId}`（messageId 为入站 message 的 externalId/wx 存储消息 ID），sidecar 先 `wx messages get` 取得 `serverId`，再调用 `wx messages recall <id> --server-id <serverId> --wait 15`，返回 `{ok:true, recalled:true, messageId, state}`。核心只允许撤回当前账号自己发出的消息。
+
+核心对应端点：`GET /api/stickers`、`GET /api/stickers/:id/preview`、`POST /api/stickers/send`、`GET /api/chats/info`、`POST /api/chats/action`、`GET /api/groups/members`、`POST /api/messages/recall`；这些均为可选能力，自建 sidecar 可按需实现。
 
 ## 2. 连接生命周期
 
@@ -188,7 +201,7 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 
 ## 3. 实现清单（自建 sidecar）
 
-1. 四个端点（`/health`、`/messages`、`/media`，以及一个 SSE `/events` 流）；JSON UTF-8；时间戳毫秒。`/media` 为可选能力，不实现时返回 404。
+1. 基础端点（`/health`、`/messages`、`/media`，以及一个 SSE `/events` 流）；JSON UTF-8；时间戳毫秒。`/media`、`/avatar`、`/stickers*`、`/chats`、`/group-members`、`/messages/recall` 为可选能力，未实现时返回 404。
 2. 若使用 API Key，校验 `Authorization: Bearer <key>`；不匹配返回 401。
 3. `/events` 保持长连接，建议每 15 秒发送 `: ping` 注释；每条事件以空行结束，`data` 内不能有未转义的换行。
 4. 发送失败时给出最具体的 `error.code`：风控相关务必返回 `risk`，让核心及时熔断，而不是让 sidecar 自己无限重试；同一失败不要再额外发布 SSE `risk`。
@@ -198,4 +211,4 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 ## 4. 版本与兼容
 
 - 当前仅有 `v1`；字段新增保持向后兼容（核心忽略未知字段）。破坏性变更将使用 `/v2` 前缀或新的协议版本号并在 `CHANGELOG` 记录。
-- 当前适配器 `sidecars/agent_wechat` 已通过 14 项单元测试，并在 macOS arm64 上通过真实 Agent WeChat 账号联调（健康检查、SSE 入站/回声、经 outbox 发送文本/图片）；完整验证记录见 [real-device-test.md](real-device-test.md)。
+- 当前适配器 `sidecars/agent_wechat` 已通过 17 项单元测试，并在 macOS arm64 上通过真实 Agent WeChat 账号联调（健康检查、SSE 入站/回声、经 outbox 发送文本/图片/视频，以及表情包列表/PNG 预览/GIF 表情外发与回显）；完整验证记录见 [real-device-test.md](real-device-test.md)。

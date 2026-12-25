@@ -12,9 +12,16 @@ Agent WeChat 的 `wx` CLI/daemon 负责真实微信协议；本进程只把它�
       --port 8791 --api-key "<SIDE CAR KEY>"
 
 端点（由 wx-bridge 核心主动连接）：
-    GET  /health    健康检查 + 账号信息
-    GET  /events    SSE：message / status
-    POST /messages  发送文本、图片或文件（经 wx messages send）
+    GET  /health             健康检查 + 账号信息
+    GET  /events             SSE：message / status
+    POST /messages           发送文本/表情/图片/文件/语音/视频（支持引用、@成员）
+    POST /media              按需下载消息附件（含 47 表情包原文件）
+    POST /avatar             读取头像
+    GET  /stickers           已保存表情列表（稳定 ID）
+    POST /stickers/preview   已保存表情的 PNG 预览
+    POST /chats              会话信息与状态（get/read/unread/mute/unmute/pin/unpin）
+    POST /group-members      群成员列表
+    POST /messages/recall    撤回自己发送的消息
 
 只依赖 Python 标准库；不保存、不打印 wx API token 或消息内容到文件。
 """
@@ -45,6 +52,7 @@ MESSAGE_TYPE_KIND = {
     3: "image",
     34: "voice",
     43: "video",
+    47: "sticker",
     49: "file",
 }
 
@@ -215,6 +223,9 @@ def convert_message(
     content = message.get("body") or ""
     if not isinstance(content, str):
         content = str(content)
+    kind = MESSAGE_TYPE_KIND.get(message.get("type"), "other")
+    if kind == "sticker" and not content.strip():
+        content = "[表情]"
     mentions = message.get("mentions")
     mentions = mentions if isinstance(mentions, dict) else {}
     # Agent WeChat 用 mentions.self 表示是否 @ 了账号本人。Sidecar Protocol v1
@@ -235,7 +246,7 @@ def convert_message(
         "conversationType": conversation_type,
         "senderId": sender_id,
         "senderName": sender_name or (conversation_name or sender_id),
-        "kind": MESSAGE_TYPE_KIND.get(message.get("type"), "other"),
+        "kind": kind,
         "content": content,
         "isSelf": direction == "outgoing",
         "timestamp": parse_timestamp(message.get("createdAt")),
@@ -576,12 +587,56 @@ class AgentWechatDriver:
                 pass
 
     # ---- 发送 --------------------------------------------------------------
-    def send(self, conversation_id: str, content: str = "", request_id: str = "", kind: str = "text", media_path: str = "") -> dict:
+    @staticmethod
+    def _raise_for_failed_payload(payload: dict, action: str) -> None:
+        state = str(payload.get("state") or "").lower()
+        if payload.get("errorCode") or state in ("failed", "rejected", "cancelled", "canceled"):
+            message = str(payload.get("errorCode") or payload.get("error") or "wx {}失败（state={}）".format(action, state or "未知"))
+            raise SidecarSendError(classify_error(str(payload.get("errorCode") or ""), message), message)
+
+    def send(
+        self,
+        conversation_id: str,
+        content: str = "",
+        request_id: str = "",
+        kind: str = "text",
+        media_path: str = "",
+        sticker_id: str = "",
+        sticker_pack: str = "",
+        options: dict = None,
+    ) -> dict:
         kind = str(kind or "text")
-        if kind == "text":
+        options = options if isinstance(options, dict) else {}
+        if kind == "sticker":
+            if not sticker_id:
+                raise SidecarSendError("invalid", "stickerId 不能为空")
+            args = ["stickers", "send", "--to", conversation_id, str(sticker_id)]
+            if sticker_pack:
+                args += ["--pack", str(sticker_pack)]
+            args += ["--wait", "30"]
+        elif kind == "text":
             if not content:
                 raise SidecarSendError("invalid", "content 不能为空")
             args = ["messages", "send", conversation_id, "--text", content]
+            quote_message_id = options.get("quoteMessageId")
+            quote_server_id = options.get("quoteServerId")
+            quote_text = options.get("quoteText")
+            quote_occurrence = options.get("quoteOccurrence")
+            if isinstance(quote_message_id, str) and quote_message_id.strip():
+                args += ["--quote-message-id", quote_message_id.strip()]
+            if isinstance(quote_server_id, str) and quote_server_id.strip():
+                args += ["--quote-server-id", quote_server_id.strip()]
+            if isinstance(quote_text, str) and quote_text:
+                args += ["--quote-text", quote_text]
+            if isinstance(quote_occurrence, int) and quote_occurrence >= 1:
+                args += ["--quote-occurrence", str(quote_occurrence)]
+            mentions = options.get("mentions")
+            if isinstance(mentions, list):
+                for mention in mentions[:20]:
+                    if isinstance(mention, str) and mention.strip():
+                        args += ["--mention", mention.strip()]
+            if options.get("mentionAll") is True:
+                args += ["--mention-all"]
         elif kind in ("image", "file", "voice", "video"):
             if not media_path:
                 raise SidecarSendError("invalid", "mediaPath 不能为空")
@@ -590,22 +645,154 @@ class AgentWechatDriver:
             flag = {"image": "--image", "file": "--file", "voice": "--voice", "video": "--video"}[kind]
             args = ["messages", "send", conversation_id, flag, media_path]
         else:
-            raise SidecarSendError("unsupported", "仅支持发送 text / image / file / voice / video 消息")
+            raise SidecarSendError("unsupported", "仅支持发送 text / sticker / image / file / voice / video 消息")
         if request_id:
             args += ["--idempotency-key", str(request_id)[:200]]
         try:
-            timeout = min(45.0, max(self.command_timeout, 30.0)) if kind in ("image", "file", "voice", "video") else min(12.0, self.command_timeout)
+            timeout = min(45.0, max(self.command_timeout, 30.0)) if kind in ("sticker", "image", "file", "voice", "video") else min(12.0, self.command_timeout)
             payload, _ = self._run_json(args, timeout=timeout)
         except CliFailure as exc:
             raise SidecarSendError(classify_error(exc.code, exc.message), exc.message)
-        state = str(payload.get("state") or "").lower()
-        if payload.get("errorCode") or state in ("failed", "rejected", "cancelled", "canceled"):
-            message = str(payload.get("errorCode") or payload.get("error") or "wx 发送失败（state={}）".format(state or "未知"))
-            raise SidecarSendError(classify_error(str(payload.get("errorCode") or ""), message), message)
-        message_id = payload.get("serverId") or payload.get("id") or payload.get("localMessageId")
+        self._raise_for_failed_payload(payload, "发送")
+        message_id = payload.get("serverId") or payload.get("id") or payload.get("localMessageId") or payload.get("messageId")
         if not message_id:
             raise SidecarSendError("transient", "wx 已返回但缺少可用的消息 ID")
         return {"messageId": str(message_id)}
+
+    def list_stickers(self) -> dict:
+        """列出已保存表情包的稳定 ID 与说明（不返回本地路径/账号信息）。"""
+        try:
+            payload, _ = self._run_json(["stickers", "list"], timeout=min(20.0, max(self.command_timeout, 15.0)))
+        except CliFailure as exc:
+            raise SidecarSendError(classify_error(exc.code, exc.message), exc.message)
+        items = []
+        for item in payload.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            sticker_id = str(item.get("id") or "").strip()
+            if not sticker_id:
+                continue
+            entry = {"id": sticker_id}
+            if item.get("caption"):
+                entry["caption"] = str(item["caption"])[:200]
+            if item.get("pack"):
+                entry["pack"] = str(item["pack"])[:200]
+            items.append(entry)
+        return {"items": items}
+
+    def preview_sticker(self, sticker_id: str) -> dict:
+        """把已保存表情转为展示用 PNG（不保存新表情、不发送）。"""
+        sticker_id = str(sticker_id or "").strip()
+        if not sticker_id:
+            raise SidecarSendError("invalid", "stickerId 不能为空")
+        with tempfile.TemporaryDirectory(prefix="wxbridge-sticker-preview-") as tmp_dir:
+            output = os.path.join(tmp_dir, "preview.png")
+            payload = None
+            for attempt in range(5):
+                try:
+                    payload, _ = self._run_json(["stickers", "preview", sticker_id, "--output", output], timeout=min(35.0, max(self.command_timeout, 20.0)))
+                    break
+                except CliFailure as exc:
+                    message = str(exc.message or "")
+                    lowered = message.lower()
+                    # 新保存/尚未生成视觉预览的表情：首次调用会触发后台准备，短暂重试即可拿到 PNG。
+                    if attempt < 4 and ("preview unavailable" in lowered or "download it first" in lowered):
+                        time.sleep(0.8 + attempt * 0.8)
+                        continue
+                    raise SidecarSendError(classify_error(exc.code, message), message)
+            if payload is None:
+                raise SidecarSendError("transient", "wx 表情预览未返回结果")
+            self._raise_for_failed_payload(payload, "表情预览")
+            saved = str(payload.get("output") or output)
+            if not os.path.isfile(saved):
+                raise SidecarSendError("transient", "wx 表情预览未产生输出文件")
+            size = os.path.getsize(saved)
+            if size <= 0 or size > 10 * 1024 * 1024:
+                raise SidecarSendError("invalid", "表情预览文件大小异常")
+            with open(saved, "rb") as fh:
+                data = fh.read()
+            return {
+                "contentBase64": base64.b64encode(data).decode("ascii"),
+                "contentType": "image/png",
+                "size": len(data),
+            }
+
+    @staticmethod
+    def _public_chat(payload: dict) -> dict:
+        result = {}
+        for key in ("id", "displayName", "kind", "peerId", "unreadCount", "muted", "pinned", "folded", "markedUnread"):
+            value = payload.get(key)
+            if value is not None and isinstance(value, (str, int, bool)):
+                result[key] = value
+        return result
+
+    def chat_action(self, conversation_id: str, action: str) -> dict:
+        """读取或变更单个微信会话状态：get/read/unread/mute/unmute/pin/unpin。"""
+        action = str(action or "").strip().lower()
+        conversation_id = str(conversation_id or "").strip()
+        if not conversation_id:
+            raise SidecarSendError("invalid", "conversationId 不能为空")
+        if action not in ("get", "read", "unread", "mute", "unmute", "pin", "unpin"):
+            raise SidecarSendError("invalid", "不支持的会话操作")
+        try:
+            if action == "get":
+                payload, _ = self._run_json(["chats", "get", conversation_id], timeout=min(20.0, max(self.command_timeout, 15.0)))
+                return {"action": action, "chat": self._public_chat(payload)}
+            args = ["chats", action, conversation_id]
+            if action == "read":
+                chat, _ = self._run_json(["chats", "get", conversation_id], timeout=min(20.0, max(self.command_timeout, 15.0)))
+                version = str(chat.get("readStateVersion") or "").strip()
+                if not version:
+                    raise SidecarSendError("transient", "wx 未返回会话 readStateVersion")
+                args += ["--expected-version", version]
+            elif action in ("mute", "unmute", "pin", "unpin"):
+                args += ["--wait", "15"]
+            payload, _ = self._run_json(args, timeout=min(35.0, max(self.command_timeout, 20.0)))
+            self._raise_for_failed_payload(payload, "会话状态变更")
+            return {"action": action, "result": payload}
+        except CliFailure as exc:
+            raise SidecarSendError(classify_error(exc.code, exc.message), exc.message)
+
+    def group_members(self, conversation_id: str, limit: int = 100) -> dict:
+        conversation_id = str(conversation_id or "").strip()
+        if not conversation_id:
+            raise SidecarSendError("invalid", "conversationId 不能为空")
+        try:
+            limit = max(1, min(200, int(limit)))
+        except (TypeError, ValueError):
+            raise SidecarSendError("invalid", "limit 必须是整数")
+        try:
+            payload, _ = self._run_json(["groups", "members", "list", conversation_id, "--limit", str(limit)], timeout=min(25.0, max(self.command_timeout, 15.0)))
+        except CliFailure as exc:
+            raise SidecarSendError(classify_error(exc.code, exc.message), exc.message)
+        items = []
+        for item in (payload.get("items") or [])[:limit]:
+            if not isinstance(item, dict):
+                continue
+            member = {}
+            for key in ("id", "displayName", "nickname", "roomDisplayName", "mentionName", "alias"):
+                value = item.get(key)
+                if isinstance(value, str) and value:
+                    member[key] = value
+            if member.get("id"):
+                items.append(member)
+        return {"items": items}
+
+    def recall_message(self, conversation_id: str, message_id: str) -> dict:
+        conversation_id = str(conversation_id or "").strip()
+        message_id = str(message_id or "").strip()
+        if not conversation_id or not message_id:
+            raise SidecarSendError("invalid", "conversationId 与 messageId 不能为空")
+        try:
+            message, _ = self._run_json(["messages", "get", conversation_id, message_id], timeout=min(20.0, max(self.command_timeout, 15.0)))
+            server_id = str(message.get("serverId") or "").strip()
+            if not server_id:
+                raise SidecarSendError("invalid", "wx 消息缺少 serverId，无法撤回")
+            payload, _ = self._run_json(["messages", "recall", message_id, "--server-id", server_id, "--wait", "15"], timeout=min(35.0, max(self.command_timeout, 20.0)))
+        except CliFailure as exc:
+            raise SidecarSendError(classify_error(exc.code, exc.message), exc.message)
+        self._raise_for_failed_payload(payload, "撤回")
+        return {"recalled": True, "messageId": message_id, "state": str(payload.get("state") or "completed")}
 
     def fetch_media(self, conversation_id: str, message_id: str, max_bytes: int = 25 * 1024 * 1024) -> dict:
         """下载一条消息的附件并返回 Base64；临时文件在返回前删除，不保留原聊天附件。"""
@@ -799,6 +986,17 @@ class SidecarApp:
                         return
                     self._serve_events()
                     return
+                if path == "/stickers":
+                    if not self._check_auth():
+                        return
+                    try:
+                        result = app.driver.list_stickers()
+                        self._send_json(200, {"ok": True, **(result or {})})
+                    except SidecarSendError as exc:
+                        self._send_json(200, {"ok": False, "error": {"code": exc.code, "message": exc.message}})
+                    except Exception as exc:
+                        self._send_json(200, {"ok": False, "error": {"code": "transient", "message": str(exc)}})
+                    return
                 self._send_json(404, {"ok": False, "error": {"code": "unsupported", "message": "not found"}})
 
             def _serve_events(self):
@@ -828,7 +1026,7 @@ class SidecarApp:
 
             def do_POST(self):
                 path = self.path.split("?", 1)[0]
-                if path not in ("/messages", "/media", "/avatar"):
+                if path not in ("/messages", "/media", "/avatar", "/stickers/preview", "/chats", "/group-members", "/messages/recall"):
                     self._send_json(404, {"ok": False, "error": {"code": "unsupported", "message": "not found"}})
                     return
                 if not self._check_auth():
@@ -839,6 +1037,55 @@ class SidecarApp:
                     body = json.loads(raw.decode("utf-8") or "{}")
                 except Exception:
                     self._send_json(400, {"ok": False, "error": {"code": "invalid", "message": "invalid JSON body"}})
+                    return
+                if path == "/stickers/preview":
+                    sticker_id = str(body.get("id") or "").strip()
+                    if not hasattr(app.driver, "preview_sticker"):
+                        self._send_json(200, {"ok": False, "error": {"code": "unsupported", "message": "当前驱动不支持表情预览"}})
+                        return
+                    try:
+                        preview = app.driver.preview_sticker(sticker_id)
+                        self._send_json(200, {"ok": True, "preview": preview})
+                    except SidecarSendError as exc:
+                        self._send_json(200, {"ok": False, "error": {"code": exc.code, "message": exc.message}})
+                    except Exception as exc:
+                        self._send_json(200, {"ok": False, "error": {"code": "transient", "message": str(exc)}})
+                    return
+                if path == "/chats":
+                    if not hasattr(app.driver, "chat_action"):
+                        self._send_json(200, {"ok": False, "error": {"code": "unsupported", "message": "当前驱动不支持会话状态操作"}})
+                        return
+                    try:
+                        result = app.driver.chat_action(str(body.get("conversationId") or ""), str(body.get("action") or "get"))
+                        self._send_json(200, {"ok": True, **(result or {})})
+                    except SidecarSendError as exc:
+                        self._send_json(200, {"ok": False, "error": {"code": exc.code, "message": exc.message}})
+                    except Exception as exc:
+                        self._send_json(200, {"ok": False, "error": {"code": "transient", "message": str(exc)}})
+                    return
+                if path == "/group-members":
+                    if not hasattr(app.driver, "group_members"):
+                        self._send_json(200, {"ok": False, "error": {"code": "unsupported", "message": "当前驱动不支持群成员读取"}})
+                        return
+                    try:
+                        result = app.driver.group_members(str(body.get("conversationId") or ""), body.get("limit", 100))
+                        self._send_json(200, {"ok": True, **(result or {})})
+                    except SidecarSendError as exc:
+                        self._send_json(200, {"ok": False, "error": {"code": exc.code, "message": exc.message}})
+                    except Exception as exc:
+                        self._send_json(200, {"ok": False, "error": {"code": "transient", "message": str(exc)}})
+                    return
+                if path == "/messages/recall":
+                    if not hasattr(app.driver, "recall_message"):
+                        self._send_json(200, {"ok": False, "error": {"code": "unsupported", "message": "当前驱动不支持消息撤回"}})
+                        return
+                    try:
+                        result = app.driver.recall_message(str(body.get("conversationId") or ""), str(body.get("messageId") or ""))
+                        self._send_json(200, {"ok": True, **(result or {})})
+                    except SidecarSendError as exc:
+                        self._send_json(200, {"ok": False, "error": {"code": exc.code, "message": exc.message}})
+                    except Exception as exc:
+                        self._send_json(200, {"ok": False, "error": {"code": "transient", "message": str(exc)}})
                     return
                 if path == "/media":
                     conversation_id = str(body.get("conversationId") or "").strip()
@@ -883,12 +1130,23 @@ class SidecarApp:
                 if kind == "text" and not content:
                     self._send_json(200, {"ok": False, "error": {"code": "invalid", "message": "文本消息内容不能为空"}})
                     return
-                if kind not in ("text", "image", "file", "voice", "video"):
-                    self._send_json(200, {"ok": False, "error": {"code": "unsupported", "message": "仅支持发送 text / image / file / voice / video 消息"}})
+                if kind not in ("text", "sticker", "image", "file", "voice", "video"):
+                    self._send_json(200, {"ok": False, "error": {"code": "unsupported", "message": "仅支持发送 text / sticker / image / file / voice / video 消息"}})
+                    return
+                sticker_id = body.get("stickerId")
+                sticker_id = sticker_id if isinstance(sticker_id, str) else ""
+                sticker_pack = body.get("stickerPack")
+                sticker_pack = sticker_pack if isinstance(sticker_pack, str) else ""
+                if kind == "sticker" and not sticker_id.strip():
+                    self._send_json(200, {"ok": False, "error": {"code": "invalid", "message": "表情消息必须提供 stickerId"}})
                     return
                 if kind in ("image", "file", "voice", "video") and (not media_path or not os.path.isfile(media_path)):
                     self._send_json(200, {"ok": False, "error": {"code": "invalid", "message": "媒体文件不存在或未提供 mediaPath"}})
                     return
+                send_options = {}
+                for key in ("quoteMessageId", "quoteServerId", "quoteText", "quoteOccurrence", "mentions", "mentionAll"):
+                    if key in body:
+                        send_options[key] = body.get(key)
                 try:
                     result = app.driver.send(
                         conversation_id,
@@ -896,6 +1154,9 @@ class SidecarApp:
                         str(body.get("requestId") or ""),
                         kind=kind,
                         media_path=media_path,
+                        sticker_id=sticker_id,
+                        sticker_pack=sticker_pack,
+                        options=send_options,
                     )
                     self._send_json(200, {"ok": True, **(result or {})})
                 except SidecarSendError as exc:

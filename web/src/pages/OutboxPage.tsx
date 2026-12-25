@@ -16,6 +16,7 @@ const MEDIA_KIND_META: Record<Exclude<OutboxItem['kind'], 'text'>, { label: stri
   file: { label: '文件', color: 'purple' },
   voice: { label: '语音', color: 'orange' },
   video: { label: '视频', color: 'magenta' },
+  sticker: { label: '表情', color: 'green' },
 };
 
 function readFileAsDataUrl(file: File): Promise<string> {

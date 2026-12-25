@@ -15,7 +15,7 @@ import {
   type SidecarConfig,
   type OutboxKind,
 } from '../domain/types.js';
-import type { DownloadedAvatar, DownloadedMedia, MessagingAdapter } from './types.js';
+import type { DownloadedAvatar, DownloadedMedia, GroupMemberSummary, MessagingAdapter, StickerSummary } from './types.js';
 
 export interface SseEvent {
   event: string;
@@ -67,7 +67,7 @@ const RISK_TYPES: readonly RiskSignalType[] = [
   'session_expired',
   'other',
 ];
-const MESSAGE_KINDS: readonly MessageKind[] = ['text', 'image', 'file', 'voice', 'video', 'other'];
+const MESSAGE_KINDS: readonly MessageKind[] = ['text', 'image', 'file', 'voice', 'video', 'sticker', 'other'];
 
 function toInbound(payload: unknown): InboundMessage | null {
   if (!payload || typeof payload !== 'object') return null;
@@ -278,10 +278,16 @@ export class SidecarAdapter implements MessagingAdapter {
     account: Account,
     to: string,
     content: string,
-    options?: { kind?: OutboxKind; mediaPath?: string | null; requestId?: string },
+    options?: { kind?: OutboxKind; mediaPath?: string | null; requestId?: string; meta?: Record<string, unknown> },
   ): Promise<SendResult> {
     const conn = this.conns.get(account.id);
     if (!conn || !conn.connected) throw new AdapterSendError('offline', 'sidecar 未连接');
+    const sticker = options?.meta?.sticker && typeof options.meta.sticker === 'object'
+      ? options.meta.sticker as { id?: unknown; pack?: unknown }
+      : null;
+    const sendOptions = options?.meta?.sendOptions && typeof options.meta.sendOptions === 'object'
+      ? options.meta.sendOptions as Record<string, unknown>
+      : null;
     let response: Response;
     try {
       response = await fetch(`${conn.baseUrl}/messages`, {
@@ -292,6 +298,17 @@ export class SidecarAdapter implements MessagingAdapter {
           kind: options?.kind ?? 'text',
           content,
           ...(options?.mediaPath ? { mediaPath: options.mediaPath } : {}),
+          ...(options?.kind === 'sticker' && sticker && typeof sticker.id === 'string'
+            ? { stickerId: sticker.id, ...(typeof sticker.pack === 'string' ? { stickerPack: sticker.pack } : {}) }
+            : {}),
+          ...(sendOptions ? {
+            ...(typeof sendOptions.quoteMessageId === 'string' ? { quoteMessageId: sendOptions.quoteMessageId } : {}),
+            ...(typeof sendOptions.quoteServerId === 'string' ? { quoteServerId: sendOptions.quoteServerId } : {}),
+            ...(typeof sendOptions.quoteText === 'string' ? { quoteText: sendOptions.quoteText } : {}),
+            ...(typeof sendOptions.quoteOccurrence === 'number' ? { quoteOccurrence: sendOptions.quoteOccurrence } : {}),
+            ...(Array.isArray(sendOptions.mentions) ? { mentions: sendOptions.mentions.filter((item): item is string => typeof item === 'string') } : {}),
+            ...(sendOptions.mentionAll === true ? { mentionAll: true } : {}),
+          } : {}),
           // 同一条 outbox 任务在重试时复用 requestId；sidecar 将其作为 wx --idempotency-key，
           // 避免“已送达但响应超时”后重试造成重复外发。
           requestId: options?.requestId ?? newId('req'),
@@ -405,6 +422,114 @@ export class SidecarAdapter implements MessagingAdapter {
       bytes,
       contentType: typeof avatar.contentType === 'string' && avatar.contentType ? avatar.contentType.split(';')[0].trim() : 'image/png',
       size: bytes.length,
+    };
+  }
+
+  private async protocolJson(
+    account: Account,
+    path: string,
+    payload: Record<string, unknown> | undefined,
+    timeoutMs = 30_000,
+  ): Promise<Record<string, unknown>> {
+    const conn = this.conns.get(account.id);
+    if (!conn || !conn.connected) throw new AdapterSendError('offline', 'sidecar 未连接');
+    let response: Response;
+    try {
+      response = await fetch(`${conn.baseUrl}${path}`, {
+        method: payload === undefined ? 'GET' : 'POST',
+        headers: this.headers(conn, payload === undefined ? {} : { 'content-type': 'application/json' }),
+        ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (error) {
+      throw new AdapterSendError('transient', `sidecar 协议请求失败：${(error as Error).message}`);
+    }
+    let body: Record<string, unknown> | null = null;
+    try {
+      body = (await response.json()) as Record<string, unknown>;
+    } catch {
+      body = null;
+    }
+    if (response.ok && body && body.ok === true) return body;
+    const errorBody = (body?.error ?? {}) as { code?: string; message?: string };
+    const message = typeof errorBody.message === 'string' ? errorBody.message : `sidecar 返回 HTTP ${response.status}`;
+    if (errorBody.code === 'risk' || errorBody.code === 'transient' || errorBody.code === 'invalid' || errorBody.code === 'offline' || errorBody.code === 'unsupported') {
+      throw new AdapterSendError(errorBody.code, message);
+    }
+    throw new AdapterSendError(response.status >= 500 ? 'transient' : 'invalid', message);
+  }
+
+  async listStickers(account: Account): Promise<{ items: StickerSummary[] }> {
+    const body = await this.protocolJson(account, '/stickers', undefined, 25_000);
+    const items = Array.isArray(body.items) ? body.items : [];
+    return {
+      items: items
+        .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+        .map((item) => ({
+          id: String(item.id ?? ''),
+          ...(typeof item.caption === 'string' && item.caption ? { caption: item.caption } : {}),
+          ...(typeof item.pack === 'string' && item.pack ? { pack: item.pack } : {}),
+        }))
+        .filter((item) => item.id),
+    };
+  }
+
+  async previewSticker(account: Account, stickerId: string): Promise<DownloadedAvatar> {
+    const body = await this.protocolJson(account, '/stickers/preview', { id: stickerId }, 40_000);
+    const preview = (body.preview ?? {}) as { contentBase64?: unknown; contentType?: unknown; size?: unknown };
+    if (typeof preview.contentBase64 !== 'string' || !preview.contentBase64) {
+      throw new AdapterSendError('invalid', 'sidecar 返回的表情预览数据不完整');
+    }
+    const bytes = Buffer.from(preview.contentBase64, 'base64');
+    if (bytes.length === 0) throw new AdapterSendError('invalid', 'sidecar 返回空表情预览');
+    return {
+      bytes,
+      contentType: typeof preview.contentType === 'string' && preview.contentType ? preview.contentType : 'image/png',
+      size: bytes.length,
+    };
+  }
+
+  async chatAction(
+    account: Account,
+    request: { conversationId: string; action: 'get' | 'read' | 'unread' | 'mute' | 'unmute' | 'pin' | 'unpin' },
+  ): Promise<{ action: string; chat?: Record<string, unknown>; result?: Record<string, unknown> }> {
+    const body = await this.protocolJson(account, '/chats', request, 40_000);
+    return {
+      action: typeof body.action === 'string' ? body.action : request.action,
+      ...(body.chat && typeof body.chat === 'object' ? { chat: body.chat as Record<string, unknown> } : {}),
+      ...(body.result && typeof body.result === 'object' ? { result: body.result as Record<string, unknown> } : {}),
+    };
+  }
+
+  async groupMembers(
+    account: Account,
+    request: { conversationId: string; limit?: number },
+  ): Promise<{ items: GroupMemberSummary[] }> {
+    const body = await this.protocolJson(account, '/group-members', request, 30_000);
+    return {
+      items: (Array.isArray(body.items) ? body.items : [])
+        .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+        .map((item) => ({
+          id: String(item.id ?? ''),
+          ...(typeof item.displayName === 'string' && item.displayName ? { displayName: item.displayName } : {}),
+          ...(typeof item.nickname === 'string' && item.nickname ? { nickname: item.nickname } : {}),
+          ...(typeof item.roomDisplayName === 'string' && item.roomDisplayName ? { roomDisplayName: item.roomDisplayName } : {}),
+          ...(typeof item.mentionName === 'string' && item.mentionName ? { mentionName: item.mentionName } : {}),
+          ...(typeof item.alias === 'string' && item.alias ? { alias: item.alias } : {}),
+        }))
+        .filter((item) => item.id),
+    };
+  }
+
+  async recallMessage(
+    account: Account,
+    request: { conversationId: string; messageId: string },
+  ): Promise<{ recalled: boolean; messageId: string; state?: string }> {
+    const body = await this.protocolJson(account, '/messages/recall', request, 40_000);
+    return {
+      recalled: body.recalled === true,
+      messageId: typeof body.messageId === 'string' ? body.messageId : request.messageId,
+      ...(typeof body.state === 'string' ? { state: body.state } : {}),
     };
   }
 

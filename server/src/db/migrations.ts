@@ -411,4 +411,45 @@ export const MIGRATIONS: string[] = [
   UPDATE users SET message_count = (SELECT COUNT(*) FROM messages m WHERE m.account_id = users.account_id AND m.sender_id = users.wxid);
   DROP TABLE echo_links;
   `,
+  `
+  -- v12：表情包外发采用独立的 sticker kind（不落本地媒体 file，凭 sticker_id 经 sidecar 发送）。
+  CREATE TABLE outbox_v12 (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    conversation_id TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'text' CHECK (kind IN ('text', 'sticker', 'image', 'file', 'voice', 'video')),
+    content TEXT NOT NULL DEFAULT '',
+    media_path TEXT,
+    source TEXT NOT NULL CHECK (source IN ('rule', 'api', 'dashboard', 'system')),
+    priority INTEGER NOT NULL DEFAULT 5,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sending', 'sent', 'failed', 'cancelled', 'expired', 'blocked')),
+    decision TEXT,
+    reason TEXT,
+    not_before INTEGER NOT NULL,
+    next_attempt_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    message_id TEXT,
+    idempotency_key TEXT,
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    sent_at INTEGER,
+    sent_as_reply INTEGER
+  );
+  INSERT INTO outbox_v12 (id, account_id, conversation_id, kind, content, media_path, source, priority, status, decision, reason,
+                         not_before, next_attempt_at, attempts, last_error, message_id, idempotency_key, meta_json,
+                         created_at, updated_at, sent_at, sent_as_reply)
+  SELECT id, account_id, conversation_id, kind, content, media_path, source, priority, status, decision, reason,
+         not_before, next_attempt_at, attempts, last_error, message_id, idempotency_key, meta_json,
+         created_at, updated_at, sent_at, sent_as_reply
+  FROM outbox;
+  DROP TABLE outbox;
+  ALTER TABLE outbox_v12 RENAME TO outbox;
+  CREATE UNIQUE INDEX idx_outbox_idempotency ON outbox(account_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+  CREATE INDEX idx_outbox_due ON outbox(status, next_attempt_at);
+  CREATE INDEX idx_outbox_sent ON outbox(account_id, status, sent_at);
+  CREATE INDEX idx_outbox_conv ON outbox(account_id, conversation_id, created_at);
+  CREATE INDEX idx_outbox_created ON outbox(account_id, created_at);
+  `,
 ];

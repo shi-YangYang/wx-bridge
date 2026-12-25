@@ -2807,3 +2807,147 @@ kbd,
 .wb-agent-view-bar .ant-btn {
   font-size: 12.5px;
 }
+
+/* ---------- 表情包消息与选择器 ---------- */
+.wb-sticker-message {
+  display: inline-block;
+  max-width: 100%;
+  border-radius: 10px;
+  background: transparent;
+  line-height: 0;
+}
+
+.wb-sticker-image,
+.wb-sticker-video {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 160px;
+  max-height: 160px;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 10px;
+  background: transparent;
+  object-fit: contain;
+  cursor: default;
+}
+
+.wb-sticker-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.wb-sticker-btn.ant-btn {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  color: var(--wb-ink-2);
+  font-size: 13px;
+}
+
+.wb-sticker-btn.ant-btn:hover {
+  background: #eef4f0;
+  color: var(--wb-ink);
+}
+
+.wb-sticker-pop {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 12px);
+  z-index: 30;
+  width: 328px;
+  max-width: min(328px, calc(100vw - 72px));
+  padding: 10px 10px 12px;
+  border: 1px solid var(--wb-line);
+  border-radius: 14px;
+  background: #ffffff;
+  box-shadow: 0 12px 32px rgba(15, 45, 35, 0.16), 0 2px 8px rgba(15, 45, 35, 0.06);
+  line-height: 1.3;
+}
+
+.wb-sticker-pop::after {
+  content: '';
+  position: absolute;
+  left: 26px;
+  bottom: -6px;
+  width: 11px;
+  height: 11px;
+  transform: rotate(45deg);
+  border-right: 1px solid var(--wb-line);
+  border-bottom: 1px solid var(--wb-line);
+  background: #ffffff;
+}
+
+.wb-sticker-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px 9px;
+  color: var(--wb-ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.wb-sticker-pop-count {
+  min-width: 22px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #eef5f0;
+  color: var(--wb-ink-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-align: center;
+}
+
+.wb-sticker-pop-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 112px;
+  color: var(--wb-muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.wb-sticker-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  max-height: 252px;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.wb-sticker-item {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1 / 1;
+  padding: 6px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: #f7faf8;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
+}
+
+.wb-sticker-item:hover:not(:disabled) {
+  background: #edf5f0;
+  border-color: #d5e6dc;
+  transform: translateY(-1px);
+}
+
+.wb-sticker-item:disabled {
+  cursor: wait;
+  opacity: 0.62;
+}
+
+.wb-sticker-item img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: 6px;
+  background: transparent;
+}

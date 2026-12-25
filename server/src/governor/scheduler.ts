@@ -136,7 +136,7 @@ export class SendScheduler {
     const adapter = this.adapters.get(account.adapter);
     const attemptNo = job.attempts + 1;
     try {
-      await adapter.send(account, job.conversationId, job.content, { kind: job.kind, mediaPath: job.mediaPath, requestId: job.id });
+      await adapter.send(account, job.conversationId, job.content, { kind: job.kind, mediaPath: job.mediaPath, requestId: job.id, meta: job.meta });
       const sentAt = this.clock.now();
       const message = this.messages.recordOutbound(account, {
         conversationId: job.conversationId,

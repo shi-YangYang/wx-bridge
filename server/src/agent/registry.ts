@@ -21,6 +21,13 @@ export const DEFAULT_AGENT_TOOL_NAMES: readonly string[] = [
   'wx_send_file',
   'wx_send_voice',
   'wx_send_video',
+  'wx_list_stickers',
+  'wx_send_sticker',
+  'wx_reply_message',
+  'wx_get_chat_info',
+  'wx_set_chat_state',
+  'wx_get_group_members',
+  'wx_recall_message',
 ];
 
 export const ALL_AGENT_TOOL_NAMES: readonly string[] = [...DEFAULT_AGENT_TOOL_NAMES, 'bash'];
