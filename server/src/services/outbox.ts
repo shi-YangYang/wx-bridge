@@ -67,6 +67,9 @@ export class OutboxService {
         return existing;
       }
     }
+    const requestedKind = input.kind ?? 'text';
+    const rawCaption = String(input.content ?? '').replace(/\r\n/g, '\n').trim();
+    if (requestedKind !== 'text' && rawCaption) return this.enqueueMediaWithCaption(input, requestedKind, rawCaption);
     if (!account.enabled) throw conflict('account_disabled', '账号已停用');
     if (account.status === 'paused' || account.status === 'risk_paused') {
       throw conflict(
@@ -79,7 +82,7 @@ export class OutboxService {
     if (!conversationId) throw unprocessable('invalid_conversation', 'conversationId 不能为空');
     const limits = effectiveLimits(account, this.config.timezone);
     const kind: OutboxKind = input.kind ?? 'text';
-    if (kind !== 'text' && kind !== 'image' && kind !== 'file') throw unprocessable('invalid_message_kind', 'kind 只能是 text / image / file');
+    if (!['text', 'image', 'file', 'voice', 'video'].includes(kind)) throw unprocessable('invalid_message_kind', 'kind 只能是 text / image / file / voice / video');
     let media: ResolvedMedia | null = null;
     if (kind === 'text' && input.mediaPath) throw unprocessable('media_path_not_allowed', '文本消息不能携带 mediaPath');
     if (kind !== 'text') {
@@ -91,7 +94,7 @@ export class OutboxService {
       );
     }
     let content = String(input.content ?? '').replace(/\r\n/g, '\n').trim();
-    if (!content && media) content = `[${kind === 'image' ? '图片' : '文件'}] ${media.name}`;
+    if (!content && media) content = `[${kind === 'image' ? '图片' : kind === 'file' ? '文件' : kind === 'voice' ? '语音' : '视频'}] ${media.name}`;
     if (!content) throw unprocessable('empty_content', '消息内容不能为空');
     const length = [...content].length;
     if (length > limits.content.maxChars) {
@@ -179,7 +182,8 @@ export class OutboxService {
 
     let notBefore = Math.max(now, input.notBefore ?? now);
     if (input.humanDelay) {
-      notBefore += computeTypingDelay(limits, content, this.rng) + (kind === 'image' ? 1500 : kind === 'file' ? 3000 : 0);
+      const mediaExtra = kind === 'image' ? 1500 : kind === 'file' ? 3000 : kind === 'voice' ? 3000 : kind === 'video' ? 4000 : 0;
+      notBefore += computeTypingDelay(limits, content, this.rng) + mediaExtra;
     }
     const id = newId('out');
     this.db.prepare(`
@@ -205,6 +209,47 @@ export class OutboxService {
     const item = this.get(id);
     this.events.emit('outbox', { item });
     return item;
+  }
+
+  /**
+   * 媒体 + caption：caption 作为独立文本消息入队（同样受所有静态守卫与 Governor 约束），
+   * 媒体项使用占位内容保存；caption 被守卫拒绝时取消刚入队的媒体项，保持语义原子性。
+   */
+  private enqueueMediaWithCaption(input: EnqueueInput, kind: OutboxKind, caption: string): OutboxItem {
+    if (kind === 'text') return this.enqueue({ ...input, content: caption });
+    const priority = input.priority ?? 5;
+    const media = this.enqueue({
+      ...input,
+      kind,
+      content: '',
+      meta: { ...(input.meta ?? {}), caption },
+    });
+    try {
+      const captionKey = input.idempotencyKey ? `${input.idempotencyKey.slice(0, 180)}:caption` : undefined;
+      const captionItem = this.enqueue({
+        ...input,
+        kind: 'text',
+        content: caption,
+        mediaPath: undefined,
+        priority: Math.max(1, priority - 1),
+        humanDelay: false,
+        idempotencyKey: captionKey,
+        meta: { ...(input.meta ?? {}), mediaCaptionOf: media.id },
+      });
+      const updatedMeta = { ...media.meta, captionOutboxId: captionItem.id };
+      this.db.prepare('UPDATE outbox SET meta_json = ?, updated_at = ? WHERE id = ?')
+        .run(JSON.stringify(updatedMeta), this.clock.now(), media.id);
+      const updated = this.get(media.id);
+      this.events.emit('outbox', { item: updated });
+      return updated;
+    } catch (error) {
+      try {
+        if (this.get(media.id).status === 'pending') this.cancel(media.id);
+      } catch {
+        // 保留原始错误
+      }
+      throw error;
+    }
   }
 
   private recordBlocked(

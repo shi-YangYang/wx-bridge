@@ -259,6 +259,18 @@ class DriverCliTest(unittest.TestCase):
             self.assertNotIn("--text", media_args)
         finally:
             os.unlink(media_path)
+        for kind, flag, suffix in (("voice", "--voice", ".silk"), ("video", "--video", ".mp4")):
+            fd, path = tempfile.mkstemp(suffix=suffix)
+            os.write(fd, b"test-media")
+            os.close(fd)
+            try:
+                result = self.driver.send("filehelper", "", "req-" + kind, kind=kind, media_path=path)
+                self.assertEqual(result, {"messageId": "srv-1"})
+                args = [c for c in self.calls() if "send" in c][-1]
+                self.assertIn(flag, args)
+                self.assertEqual(args[args.index(flag) + 1], path)
+            finally:
+                os.unlink(path)
 
     def test_send_error_is_classified_and_not_retried(self):
         with self.assertRaises(sc.SidecarSendError) as ctx:

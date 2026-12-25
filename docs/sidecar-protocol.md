@@ -96,16 +96,19 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 { "conversationId": "wxid_friend", "kind": "text", "content": "你好", "requestId": "req_xxx" }
 ```
 
-图片/文件（`kind=image` 或 `kind=file`）需要 `mediaPath`，且路径必须是 sidecar 所在主机上存在的普通文件；文本消息仍使用 `content`：
+媒体（`kind=image|file|voice|video`）需要 `mediaPath`，且路径必须是 sidecar 所在主机上存在的普通文件；文本消息仍使用 `content`：
 
 ```json
 { "conversationId": "wxid_friend", "kind": "image", "mediaPath": "/path/to/photo.png", "content": "图片说明", "requestId": "req_img_xxx" }
 ```
 
 - `text`：`content` 非空；sidecar 调用 `wx messages send <thread> --text <content> --idempotency-key <requestId>`。
-- `image`：`mediaPath` 必填且文件存在；sidecar 调用 `wx messages send <thread> --image <mediaPath> --idempotency-key <requestId>`。`content` 仅作为核心 outbox/messages 的 caption 记录，**不会**被 sidecar 作为单独文本发送。
+- `image`：`mediaPath` 必填且文件存在；sidecar 调用 `wx messages send <thread> --image <mediaPath> --idempotency-key <requestId>`。
 - `file`：同上，调用 `--file <mediaPath>`；可执行/脚本扩展名由核心入队守卫拒绝。
-- 其他 `kind`（voice/video/other 等）返回 `unsupported`。
+- `voice`（record）：调用 `--voice <mediaPath>`；支持 silk/amr/mp3/wav/m4a/ogg。
+- `video`：调用 `--video <mediaPath>`；仅 mp4。
+- 非空 caption 由核心作为独立文本 outbox 项另行发送并经过 Governor；媒体请求的 `content` 只是占位/说明，不在此请求中发送。
+- 其他 `kind`（如 `other`）返回 `unsupported`。
 - 媒体发送超时：核心对媒体请求的 fetch 超时 45 秒，sidecar 对媒体的 `wx` 子进程超时最少 30 秒（`--command-timeout` 更大时取其值，最大 45 秒）。
 - `requestId` 复用：核心使用 outbox 记录 ID 作为同一条任务的 `requestId`，重试时保持不变；sidecar 将它作为 `wx --idempotency-key`。因此网络超时/5xx 重试不会在 Agent WeChat daemon 侧产生重复消息；新的独立消息使用新的 outbox ID。
 

@@ -59,7 +59,7 @@ test('OneBot v11 HTTP API：鉴权、身份、列表、发送动作、消息段�
     assert.equal(version.json().data.protocol_version, 'v11');
     assert.equal(version.json().data.app_name, 'wx-bridge');
     assert.deepEqual((await call('can_send_image')).json().data, { yes: true });
-    assert.deepEqual((await call('can_send_record')).json().data, { yes: false });
+    assert.deepEqual((await call('can_send_record')).json().data, { yes: true });
     assert.equal((await call('set_group_ban')).json().retcode, 1404);
     assert.equal((await ctx.app.inject({
       method: 'POST',
@@ -155,12 +155,73 @@ test('OneBot v11 HTTP API：鉴权、身份、列表、发送动作、消息段�
     assert.equal(localRow.kind, 'image');
     assert.equal(localRow.media_path, realpathSync(localImage));
     assert.equal((await call('can_send_image')).json().data.yes, true);
+    const pngBase64Mixed = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x6d, 0x69, 0x78, 0x65, 0x64, 0x31]).toString('base64');
     const mixed = await call('send_private_msg', {
       user_id: friendId,
-      message: [{ type: 'text', data: { text: '说明' } }, { type: 'image', data: { file: `base64://${pngBase64}` } }],
+      message: [{ type: 'text', data: { text: '说明' } }, { type: 'image', data: { file: `base64://${pngBase64Mixed}` } }],
     });
-    assert.equal(mixed.json().status, 'failed');
-    assert.equal(mixed.json().retcode, 102);
+    assert.equal(mixed.json().status, 'ok', mixed.body);
+    const mixedRows = ctx.bridge.db.prepare('SELECT * FROM outbox WHERE rowid >= ? ORDER BY rowid LIMIT 2')
+      .all(mixed.json().data.message_id) as Array<Record<string, unknown>>;
+    assert.deepEqual(mixedRows.map((row) => row.kind), ['text', 'image']);
+    assert.equal(mixedRows[0].content, '说明');
+    assert.match(String(mixedRows[1].content), /^\[图片\]/);
+    assert.equal(JSON.parse(String(mixedRows[0].meta_json)).onebot.parts, 2);
+    const badMixed = await call('send_private_msg', {
+      user_id: friendId,
+      message: [{ type: 'text', data: { text: '回滚文本' } }, { type: 'image', data: { file: `base64://${pngBase64Second}` } }],
+    });
+    assert.equal(badMixed.json().status, 'failed');
+    const rolledBack = ctx.bridge.db.prepare("SELECT status FROM outbox WHERE conversation_id = ? AND content = '回滚文本' ORDER BY rowid DESC LIMIT 1")
+      .get('wxid_friend') as { status: string };
+    assert.equal(rolledBack.status, 'cancelled');
+    const pngBase64MultiA = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x6d, 0x75, 0x6c, 0x74, 0x69, 0x31]).toString('base64');
+    const pngBase64MultiB = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x6d, 0x75, 0x6c, 0x74, 0x69, 0x32]).toString('base64');
+    const multiImage = await call('send_private_msg', {
+      user_id: friendId,
+      message: [
+        { type: 'text', data: { text: '两张图' } },
+        { type: 'image', data: { file: `base64://${pngBase64MultiA}` } },
+        { type: 'image', data: { file: `base64://${pngBase64MultiB}` } },
+      ],
+    });
+    assert.equal(multiImage.json().status, 'ok', multiImage.body);
+    const multiRows = ctx.bridge.db.prepare('SELECT kind FROM outbox WHERE rowid >= ? ORDER BY rowid LIMIT 3')
+      .all(multiImage.json().data.message_id) as Array<{ kind: string }>;
+    assert.deepEqual(multiRows.map((row) => row.kind), ['text', 'image', 'image']);
+    const voicePath = path.join(ctx.config.mediaDir, 'onebot-voice.silk');
+    const videoPath = path.join(ctx.config.mediaDir, 'onebot-video.mp4');
+    const filePath = path.join(ctx.config.mediaDir, 'onebot-doc.txt');
+    writeFileSync(voicePath, Buffer.from('voice-bytes'));
+    writeFileSync(videoPath, Buffer.from('video-bytes'));
+    writeFileSync(filePath, 'file-content');
+    const voiceSend = await call('send_private_msg', { user_id: friendId, message: [{ type: 'record', data: { file: voicePath } }] });
+    assert.equal(voiceSend.json().status, 'ok', voiceSend.body);
+    const voiceRow = ctx.bridge.db.prepare('SELECT kind, content, media_path FROM outbox WHERE rowid = ?')
+      .get(voiceSend.json().data.message_id) as { kind: string; content: string; media_path: string };
+    assert.equal(voiceRow.kind, 'voice');
+    assert.match(voiceRow.content, /^\[语音\]/);
+    assert.equal(voiceRow.media_path, realpathSync(voicePath));
+    const videoSend = await call('send_private_msg', { user_id: friendId, message: [{ type: 'video', data: { file: videoPath } }] });
+    assert.equal(videoSend.json().status, 'ok', videoSend.body);
+    const videoRow = ctx.bridge.db.prepare('SELECT kind, content FROM outbox WHERE rowid = ?')
+      .get(videoSend.json().data.message_id) as { kind: string; content: string };
+    assert.equal(videoRow.kind, 'video');
+    assert.match(videoRow.content, /^\[视频\]/);
+    const fileSend = await call('send_private_msg', { user_id: friendId, message: [{ type: 'file', data: { file: filePath, name: 'onebot-doc.txt' } }] });
+    assert.equal(fileSend.json().status, 'ok', fileSend.body);
+    const fileRow = ctx.bridge.db.prepare('SELECT kind, content FROM outbox WHERE rowid = ?')
+      .get(fileSend.json().data.message_id) as { kind: string; content: string };
+    assert.equal(fileRow.kind, 'file');
+    assert.match(fileRow.content, /^\[文件\]/);
+    const fileBase64Send = await call('send_private_msg', {
+      user_id: friendId,
+      message: [{ type: 'file', data: { name: 'onebot-note.txt', file: `base64://${Buffer.from('base64-file').toString('base64')}` } }],
+    });
+    assert.equal(fileBase64Send.json().status, 'ok', fileBase64Send.body);
+    const fileBase64Row = ctx.bridge.db.prepare('SELECT kind FROM outbox WHERE rowid = ?')
+      .get(fileBase64Send.json().data.message_id) as { kind: string };
+    assert.equal(fileBase64Row.kind, 'file');
     assert.equal((await call('send_private_msg', {
       user_id: friendId,
       message: [{ type: 'image', data: { file: 'https://example.com/a.png' } }],

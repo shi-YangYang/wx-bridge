@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { AppConfig } from '../config.js';
 import type { Clock } from '../domain/clock.js';
 import { AppError, badRequest, notFound, unprocessable } from '../domain/errors.js';
@@ -11,6 +13,7 @@ import type {
   AgentToolContext,
   AgentToolDefinition,
   JsonObject,
+  LlmContentPart,
   LlmMessage,
   ProviderToolSchema,
   ToolCall,
@@ -24,6 +27,7 @@ import type { MessageService } from './messages.js';
 import type { OutboxService } from './outbox.js';
 import type { AdapterRegistry } from '../adapters/registry.js';
 import { extractTextForMatching } from './rules.js';
+import { resolveSendableMedia } from './media.js';
 import type { UserService } from './users.js';
 import type { Row } from './mappers.js';
 
@@ -36,6 +40,7 @@ export interface AgentChatInput {
   text: string;
   deliver?: boolean;
   messageId?: string | null;
+  imageMessageIds?: string[];
 }
 
 export interface AgentToolLog {
@@ -398,21 +403,23 @@ export class AgentService {
   // ---------- 入站与 API 入口 ----------
 
   /**
-   * 入站消息交给 Agent：仅文本、非自己、账号在线时接受；群聊需 @机器人。
+   * 入站消息交给 Agent：文本与图片、非自己、账号在线时接受；群聊需 @机器人。
    * 返回 true 表示已入队，此时 Runtime 不再走规则引擎，避免 Agent 与规则双重回复。
    */
   acceptInbound(account: Account, message: Message): boolean {
     if (!this.isAvailable()) return false;
     if (!account.enabled || account.status !== 'online') return false;
-    if (message.isSelf || message.kind !== 'text') return false;
+    if (message.isSelf) return false;
+    if (message.kind !== 'text' && message.kind !== 'image') return false;
     if (this.deps.config.agentAllowedWxids.length > 0 && !this.deps.config.agentAllowedWxids.includes(message.senderId)) {
       return false;
     }
     const limits = effectiveLimits(account, this.deps.config.timezone);
     const botName = account.nickname?.trim() || account.name;
     const extracted = extractTextForMatching(message.content, message.conversationType, limits.group.requireMention, botName);
-    if (!extracted) return false;
-    const text = extracted.text.trim();
+    if (message.kind === 'text' && !extracted) return false;
+    if (message.kind === 'image' && message.conversationType === 'group' && limits.group.requireMention && !extracted) return false;
+    const text = (extracted?.text.trim() || '') || (message.kind === 'image' ? '[图片]' : '');
     if (!text) return false;
     try {
       const { runId } = this.createRun({
@@ -480,7 +487,7 @@ export class AgentService {
       deliver: Boolean(input.deliver),
       messageId: input.messageId ?? null,
     });
-    return this.executeRun(runId);
+    return this.executeRun(runId, input.imageMessageIds);
   }
 
   /** 等待当前所有已入队的会话任务完成（测试/优雅关闭用）。 */
@@ -546,6 +553,7 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
   private async completeWithRetry(input: {
     messages: LlmMessage[];
     tools: ProviderToolSchema[];
+    sessionId?: string;
   }): Promise<Awaited<ReturnType<LlmProvider['complete']>>> {
     let lastError: unknown;
     for (let attempt = 0; attempt <= this.deps.config.agentMaxRetries; attempt += 1) {
@@ -574,7 +582,50 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
     }
   }
 
-  private async executeRun(runId: string): Promise<AgentChatResult> {
+  private async loadImageParts(account: Account, messageIds: string[]): Promise<LlmContentPart[]> {
+    const parts: LlmContentPart[] = [];
+    const seen = new Set<string>();
+    for (const messageId of messageIds.slice(0, 4)) {
+      if (!messageId || seen.has(messageId)) continue;
+      seen.add(messageId);
+      const message = this.deps.messages.findById(messageId);
+      if (!message || message.accountId !== account.id) throw new Error(`图片消息不存在或不属于当前账号：${messageId}`);
+      if (message.kind !== 'image') throw new Error(`消息不是图片：${messageId}`);
+      let bytes: Buffer;
+      let contentType: string;
+      if (message.mediaPath) {
+        const media = resolveSendableMedia(
+          message.mediaPath,
+          'image',
+          [this.deps.config.agentWorkspace, this.deps.config.mediaDir],
+          this.deps.config.mediaMaxBytes,
+        );
+        const ext = path.extname(media.name).toLowerCase();
+        contentType = ext === '.png' ? 'image/png' : ext === '.gif' ? 'image/gif' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+        bytes = fs.readFileSync(media.path);
+      } else if (message.externalId) {
+        const adapter = this.deps.adapters.get(account.adapter);
+        if (typeof adapter.fetchMedia !== 'function') throw new Error('当前适配器不支持读取图片附件');
+        const downloaded = await adapter.fetchMedia(account, {
+          conversationId: message.conversationId,
+          messageId: message.externalId,
+          maxBytes: this.deps.config.mediaMaxBytes,
+        });
+        bytes = downloaded.bytes;
+        contentType = downloaded.contentType.split(';')[0].trim().toLowerCase();
+        if (!contentType.startsWith('image/')) throw new Error(`下载的附件不是图片：${contentType || 'unknown'}`);
+      } else {
+        throw new Error(`图片消息缺少可读取的路径或外部 ID：${messageId}`);
+      }
+      parts.push({
+        type: 'image_url',
+        image_url: { url: `data:${contentType || 'image/png'};base64,${bytes.toString('base64')}` },
+      });
+    }
+    return parts;
+  }
+
+  private async executeRun(runId: string, extraImageIds?: string[]): Promise<AgentChatResult> {
     const runRow = this.deps.db.prepare('SELECT * FROM agent_runs WHERE id = ?').get(runId) as RunRow | undefined;
     if (!runRow) throw notFound('agent_run_not_found', 'Agent 运行记录不存在');
     const startedAt = this.deps.clock.now();
@@ -587,6 +638,26 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
       this.deps.db.prepare('UPDATE agent_sessions SET updated_at = ? WHERE id = ?').run(startedAt, runRow.session_id);
       const history = this.loadHistory(runRow.session_id);
       const llmMessages: LlmMessage[] = [{ role: 'system', content: this.systemPrompt(account, runRow) }, ...history];
+      const imageMessageIds: string[] = [...(extraImageIds ?? [])];
+      if (runRow.message_id) {
+        const runMessage = this.deps.messages.findById(runRow.message_id);
+        if (runMessage?.kind === 'image') imageMessageIds.unshift(runMessage.id);
+      }
+      const imageParts = imageMessageIds.length > 0 ? await this.loadImageParts(account, imageMessageIds) : [];
+      if (imageParts.length > 0) {
+        for (let index = llmMessages.length - 1; index >= 0; index -= 1) {
+          if (llmMessages[index].role !== 'user') continue;
+          const previous = llmMessages[index];
+          const currentText = typeof previous.content === 'string'
+            ? previous.content
+            : runRow.input;
+          llmMessages[index] = {
+            role: 'user',
+            content: [{ type: 'text' as const, text: currentText || '请查看图片' }, ...imageParts],
+          };
+          break;
+        }
+      }
       const tools = this.providerTools();
       const context: AgentToolContext = {
         account,
@@ -602,7 +673,7 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
       let finalReply: string | null = null;
       for (let step = 1; step <= this.deps.config.agentMaxSteps; step += 1) {
         steps = step;
-        const completion = await this.completeWithRetry({ messages: llmMessages, tools });
+        const completion = await this.completeWithRetry({ messages: llmMessages, tools, sessionId: runRow.session_id });
         if (completion.toolCalls.length > 0) {
           this.insertMessage(runRow.session_id, 'assistant', completion.content ?? '', {
             toolCallsJson: JSON.stringify(completion.toolCalls),

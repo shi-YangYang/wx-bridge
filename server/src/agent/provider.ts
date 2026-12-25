@@ -1,9 +1,20 @@
 import type { AppConfig } from '../config.js';
-import type { LlmCompletion, LlmMessage, ProviderToolSchema, ToolCall } from './types.js';
+import type { LlmCompletion, LlmContentPart, LlmMessage, ProviderToolSchema, ToolCall } from './types.js';
 
 export interface LlmProvider {
   readonly name: string;
-  complete(input: { messages: LlmMessage[]; tools: ProviderToolSchema[] }): Promise<LlmCompletion>;
+  complete(input: { messages: LlmMessage[]; tools: ProviderToolSchema[]; sessionId?: string }): Promise<LlmCompletion>;
+}
+
+function contentToText(content: LlmMessage['content'] | undefined): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .filter((part): part is Extract<LlmContentPart, { type: 'text' }> => part.type === 'text')
+      .map((part) => part.text)
+      .join('\n');
+  }
+  return '';
 }
 
 /** LLM 请求错误；retryable 标记可由 AgentService 做有限重试。 */
@@ -44,9 +55,10 @@ export class OpenAiProvider implements LlmProvider {
     apiKey: string;
     model: string;
     timeoutMs: number;
+    headers?: Record<string, string>;
   }) {}
 
-  async complete(input: { messages: LlmMessage[]; tools: ProviderToolSchema[] }): Promise<LlmCompletion> {
+  async complete(input: { messages: LlmMessage[]; tools: ProviderToolSchema[]; sessionId?: string }): Promise<LlmCompletion> {
     const url = this.options.baseUrl.endsWith('/chat/completions')
       ? this.options.baseUrl
       : `${this.options.baseUrl}/chat/completions`;
@@ -62,11 +74,19 @@ export class OpenAiProvider implements LlmProvider {
         body.tools = input.tools;
         body.tool_choice = 'auto';
       }
+      const requestId = `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      const extraHeaders: Record<string, string> = {};
+      for (const [name, value] of Object.entries(this.options.headers ?? {})) {
+        extraHeaders[name] = value
+          .replaceAll('{sessionId}', input.sessionId || 'session')
+          .replaceAll('{requestId}', requestId);
+      }
       const response = await fetch(url, {
         method: 'POST',
         headers: {
           authorization: `Bearer ${this.options.apiKey}`,
           'content-type': 'application/json',
+          ...extraHeaders,
         },
         body: JSON.stringify(body),
         signal: controller.signal,
@@ -86,7 +106,15 @@ export class OpenAiProvider implements LlmProvider {
       }
       const message = data?.choices?.[0]?.message;
       if (!message || typeof message !== 'object') throw new LlmProviderError('LLM API 响应缺少 choices[0].message', false);
-      const content = typeof message.content === 'string' ? message.content : null;
+      const content = typeof message.content === 'string'
+        ? message.content
+        : Array.isArray(message.content)
+          ? message.content.map((part: unknown) => (
+              part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string'
+                ? (part as { text: string }).text
+                : ''
+            )).join('')
+          : null;
       return { content, toolCalls: normalizeToolCalls(message.tool_calls) };
     } catch (error) {
       if (error instanceof LlmProviderError) throw error;
@@ -108,13 +136,14 @@ export class OpenAiProvider implements LlmProvider {
 export class MockProvider implements LlmProvider {
   readonly name = 'mock';
 
-  async complete(input: { messages: LlmMessage[]; tools: ProviderToolSchema[] }): Promise<LlmCompletion> {
+  async complete(input: { messages: LlmMessage[]; tools: ProviderToolSchema[]; sessionId?: string }): Promise<LlmCompletion> {
     const last = input.messages[input.messages.length - 1];
     if (last?.role === 'tool') {
-      return { content: `工具结果：${String(last.content).slice(0, 600)}`, toolCalls: [] };
+      return { content: `工具结果：${contentToText(last.content).slice(0, 600)}`, toolCalls: [] };
     }
     const lastUser = [...input.messages].reverse().find((message) => message.role === 'user');
-    const text = typeof lastUser?.content === 'string' ? lastUser.content.trim() : '';
+    const text = contentToText(lastUser?.content).trim();
+    const hasImage = Array.isArray(lastUser?.content) && lastUser.content.some((part) => part.type === 'image_url');
     const match = /^CALL\s+([A-Za-z0-9_]+)(?:\s+([\s\S]+))?$/.exec(text);
     if (match) {
       const name = match[1];
@@ -130,7 +159,7 @@ export class MockProvider implements LlmProvider {
         }],
       };
     }
-    return { content: `收到：${text}`, toolCalls: [] };
+    return { content: `收到：${hasImage ? '[图片] ' : ''}${text}`, toolCalls: [] };
   }
 }
 
@@ -150,5 +179,6 @@ export function createProvider(config: AppConfig): LlmProvider {
     apiKey: config.agentApiKey,
     model: config.agentModel,
     timeoutMs: config.agentTimeoutMs,
+    headers: config.agentHeaders,
   });
 }

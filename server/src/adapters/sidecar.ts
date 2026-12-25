@@ -13,6 +13,7 @@ import {
   type RiskSignalType,
   type SendResult,
   type SidecarConfig,
+  type OutboxKind,
 } from '../domain/types.js';
 import type { DownloadedMedia, MessagingAdapter } from './types.js';
 
@@ -277,7 +278,7 @@ export class SidecarAdapter implements MessagingAdapter {
     account: Account,
     to: string,
     content: string,
-    options?: { kind?: 'text' | 'image' | 'file'; mediaPath?: string | null; requestId?: string },
+    options?: { kind?: OutboxKind; mediaPath?: string | null; requestId?: string },
   ): Promise<SendResult> {
     const conn = this.conns.get(account.id);
     if (!conn || !conn.connected) throw new AdapterSendError('offline', 'sidecar 未连接');

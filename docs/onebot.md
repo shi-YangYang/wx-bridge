@@ -140,8 +140,8 @@ HTTP 动作统一返回 OneBot v11 响应结构：
 | `send_private_msg` | 已支持 | 入队后返回 `{message_id}`；`message_id` 是 outbox 行号（整数） |
 | `send_group_msg` | 已支持 | 同上，目标为群会话 ID |
 | `send_msg` | 已支持 | 按 `message_type` / `user_id` / `group_id` 分发到私聊或群聊 |
-| `can_send_image` | 已支持（恒 true） | 支持纯图片段外发（见下文消息段），仍经 outbox/Governor/媒体守卫 |
-| `can_send_record` | 已支持（恒 false） | 语音/视频/文件段外发暂不支持 |
+| `can_send_image` | 已支持（恒 true） | 支持图片段外发（可混排/多图），仍经 outbox/Governor/媒体守卫 |
+| `can_send_record` | 已支持（恒 true） | 支持 `record` 语音段外发（映射 outbox `voice` / sidecar `--voice`） |
 
 暂不支持：`delete_msg`、`get_image`、`get_record`、`get_file`、好友/群管理动作、点赞、表情等动作；会返回 `retcode=1404` 或 `102`，不会绕过发送治理直发。
 
@@ -150,7 +150,7 @@ HTTP 动作统一返回 OneBot v11 响应结构：
 外发 `message` 支持：
 
 - 字符串（支持 `[CQ:at,qq=<user_id>]`；`auto_escape=true` 时按纯文本处理）；
-- 消息段数组：`text`、`at`、`reply`、`image`（`reply` 当前忽略引用；`image` 仅支持纯图片消息，不能与 text/at 混排，一次只能一张）。
+- 消息段数组：`text`、`at`、`reply`、`image`、`file`、`record`、`video`（`reply` 当前忽略引用）。
 
 `at` 段会被解析为目标昵称并转换为普通文本 `@昵称 `；它仍以普通文本发送，**不是**微信原生 @ 提醒。
 
@@ -164,14 +164,16 @@ HTTP 动作统一返回 OneBot v11 响应结构：
 
 转换成发送文本：`请@阿明 查收`。
 
-图片段 `{"type":"image","data":{"file":...}}` 的 `file` 支持：
+媒体段 `image` / `file` / `record`（voice）/ `video` 的 `data.file` 支持：
 
-- `base64://<base64>`（可另给 `data.name` / `data.filename` 指定原文件名；不提供时按文件头自动选择 png/jpg/webp/gif 扩展名）；
-- `data:image/<png|jpeg|gif|webp>;base64,...`；
+- `base64://<base64>`（可另给 `data.name` / `data.filename` 指定原文件名；图片不提供时按文件头自动选择 png/jpg/webp/gif，语音默认为 `.silk`，视频为 `.mp4`，文件为 `.bin` 或按 data URL MIME 推断）；
+- `data:<mime>;base64,...`（图片、音频、视频、文件 data URL）；
 - 核心主机上、位于 Agent 工作目录或 `WX_BRIDGE_MEDIA_DIR` 内的绝对路径，或指向这些路径的 `file://` URI；
 - **不支持** `http(s)://` URL（避免 SSRF，由调用方先下载/转 base64 或放到媒体目录）；相对路径也不支持。
 
-字符串形式也支持单个 `[CQ:image,file=base64://...]`。图片会经 `storeUploadedMedia` / outbox 统一校验图片魔数、扩展名、大小与文件哈希守卫，再进入 Governor；`can_send_image` 返回 `{yes:true}`。图文混排、多图消息、`record`/`video`/`face`/`file` 等段返回 `retcode=102`（`invalid_image_segment` / `unsupported_segment` 等）。文件、语音段外发仍不支持。
+**图文混排与多图**：同一条消息可包含多个 `text`/`at` 与多个 `image`/`file`/`record`/`video` 段。按原顺序，连续文字合并为一个文本 outbox 项，每个媒体段各生成一个媒体 outbox 项；入队优先级按段顺序递减（`100-i`）保证发送顺序，`meta.onebot = {action, part, parts}` 记录批次信息。返回的 `message_id` 是**首个** outbox 项的行号；其余分段仍在 outbox 中可查询。单条消息的媒体/文本分段都独立经过静态守卫与 Governor；同图同会话重复仍会被哈希守卫拦截，因此同一条混排消息中的两张相同图片会被拒绝。
+
+`record` 映射到 outbox `kind=voice`（支持 `silk/amr/mp3/wav/m4a/ogg`），`video` 映射到 `kind=video`（仅 `mp4`），`file` 映射到 `kind=file`（拒绝可执行/脚本扩展名及危险内容签名）。媒体会经 `storeUploadedMedia`/outbox 校验魔数、扩展名、大小与文件哈希守卫再进入 Governor。字符串形式也支持 `[CQ:image,file=...]`、`[CQ:record,file=...]`、`[CQ:video,file=...]`、`[CQ:file,file=...]`。`face`/`json`/`xml` 等其他段返回 `retcode=102`。
 
 所有 `send_*` 动作只负责调用 `OutboxService.enqueue(..., source="api")`，随后由 `SendScheduler` / `SendGovernor` 按限额、免打扰、风控状态决定何时真正发送；HTTP/WS 返回成功仅代表已入队。
 

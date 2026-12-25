@@ -119,7 +119,7 @@ export interface OutboxItem {
   id: string;
   accountId: string;
   conversationId: string;
-  kind: 'text' | 'image' | 'file';
+  kind: 'text' | 'image' | 'file' | 'voice' | 'video';
   content: string;
   mediaPath: string | null;
   source: OutboxSource;

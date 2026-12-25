@@ -72,17 +72,17 @@ type EntityType = 'user' | 'group';
 
 const USER_ID_BASE = 100_000_000;
 const GROUP_ID_BASE = 2_000_000_000;
-const SUPPORTED_OUTGOING_SEGMENTS = new Set(['text', 'at', 'reply', 'image']);
+const SUPPORTED_OUTGOING_SEGMENTS = new Set(['text', 'at', 'reply', 'image', 'file', 'record', 'video']);
 
 type OutgoingSegment =
   | { type: 'text'; text: string }
   | { type: 'at'; qq: unknown }
   | { type: 'reply' }
-  | { type: 'image'; data: JsonObject };
+  | { type: 'media'; kind: 'image' | 'file' | 'voice' | 'video'; data: JsonObject };
 
 type OutgoingPayload =
   | { kind: 'text'; content: string }
-  | { kind: 'image'; mediaPath: string };
+  | { kind: 'image' | 'file' | 'voice' | 'video'; mediaPath: string };
 
 function rawDataToString(data: unknown): string {
   if (typeof data === 'string') return data;
@@ -465,7 +465,7 @@ export class OneBotService {
       case 'can_send_image':
         return { yes: true };
       case 'can_send_record':
-        return { yes: false };
+        return { yes: true };
       case 'get_login_info':
         return this.getLoginInfo();
       case 'get_status':
@@ -656,7 +656,7 @@ export class OneBotService {
     return event;
   }
 
-  private messagePayload(account: Account, params: JsonObject): OutgoingPayload {
+  private messageParts(account: Account, params: JsonObject): OutgoingPayload[] {
     const raw = params.message;
     const segments: OutgoingSegment[] = [];
     if (typeof raw === 'string') {
@@ -670,7 +670,7 @@ export class OneBotService {
           if (index > lastIndex) segments.push({ type: 'text', text: unescapeCq(raw.slice(lastIndex, index)) });
           const type = match[1];
           if (!SUPPORTED_OUTGOING_SEGMENTS.has(type)) {
-            throw new OneBotActionError(102, `暂不支持发送消息段：${type}（当前支持 text / at / reply / image）`, 'unsupported_segment');
+            throw new OneBotActionError(102, `暂不支持发送消息段：${type}（当前支持 text / at / reply / image / file / record / video）`, 'unsupported_segment');
           }
           const cqParams: Record<string, string> = {};
           for (const piece of (match[2] ?? '').split(',').slice(1)) {
@@ -679,8 +679,9 @@ export class OneBotService {
           }
           if (type === 'text') segments.push({ type: 'text', text: cqParams.text ?? '' });
           else if (type === 'at') segments.push({ type: 'at', qq: cqParams.qq });
-          else if (type === 'image') segments.push({ type: 'image', data: cqParams });
-          else segments.push({ type: 'reply' });
+          else if (type === 'image' || type === 'file' || type === 'record' || type === 'video') {
+            segments.push({ type: 'media', kind: type === 'record' ? 'voice' : type, data: cqParams });
+          } else segments.push({ type: 'reply' });
           lastIndex = index + match[0].length;
         }
         segments.push({ type: 'text', text: unescapeCq(raw.slice(lastIndex)) });
@@ -696,70 +697,95 @@ export class OneBotService {
           ? segment.data as JsonObject
           : {};
         if (!SUPPORTED_OUTGOING_SEGMENTS.has(type)) {
-          throw new OneBotActionError(102, `暂不支持发送消息段：${type || 'unknown'}（当前支持 text / at / reply / image）`, 'unsupported_segment');
+          throw new OneBotActionError(102, `暂不支持发送消息段：${type || 'unknown'}（当前支持 text / at / reply / image / file / record / video）`, 'unsupported_segment');
         }
         if (type === 'text') segments.push({ type: 'text', text: String(data.text ?? '') });
         else if (type === 'at') segments.push({ type: 'at', qq: data.qq });
-        else if (type === 'image') segments.push({ type: 'image', data });
-        else segments.push({ type: 'reply' });
+        else if (type === 'image' || type === 'file' || type === 'record' || type === 'video') {
+          segments.push({ type: 'media', kind: type === 'record' ? 'voice' : type, data });
+        } else segments.push({ type: 'reply' });
       }
     } else {
       throw new OneBotActionError(100, '缺少 message（字符串或消息段数组）', 'missing_message');
     }
 
-    const images = segments.filter((segment): segment is { type: 'image'; data: JsonObject } => segment.type === 'image');
-    if (images.length > 0) {
-      if (images.length > 1) throw new OneBotActionError(102, '一次 OneBot 消息仅支持发送一张图片', 'unsupported_segment');
-      if (segments.some((segment) => (segment.type === 'text' && segment.text.trim() !== '') || segment.type === 'at')) {
-        throw new OneBotActionError(102, '暂不支持 OneBot 图文混排；请单独发送纯图片段', 'unsupported_segment');
+    const parts: OutgoingPayload[] = [];
+    let textBuffer = '';
+    const flushText = () => {
+      if (textBuffer.trim()) parts.push({ kind: 'text', content: this.requireContent(textBuffer) });
+      textBuffer = '';
+    };
+    for (const segment of segments) {
+      if (segment.type === 'text') textBuffer += segment.text;
+      else if (segment.type === 'at') textBuffer += this.atText(account, segment.qq);
+      else if (segment.type === 'media') {
+        flushText();
+        parts.push({ kind: segment.kind, mediaPath: this.resolveOneBotMedia(segment.kind, segment.data) });
       }
-      return { kind: 'image', mediaPath: this.resolveOneBotImage(images[0].data) };
     }
-    const content = segments
-      .map((segment) => (segment.type === 'text' ? segment.text : segment.type === 'at' ? this.atText(account, segment.qq) : ''))
-      .join('');
-    return { kind: 'text', content: this.requireContent(content) };
+    flushText();
+    if (parts.length === 0) throw new OneBotActionError(102, '消息内容不能为空', 'empty_content');
+    return parts;
   }
 
-  /** OneBot image 段的 file：支持 base64://、data:image/...;base64 与允许目录内绝对路径/file://；不支持远端 URL。 */
-  private resolveOneBotImage(data: JsonObject): string {
+  /** OneBot 媒体段的 file：支持 base64://、data:...;base64 与允许目录内绝对路径/file://；不支持远端 URL。 */
+  private resolveOneBotMedia(kind: 'image' | 'file' | 'voice' | 'video', data: JsonObject): string {
     const file = String(data.file ?? '').trim();
-    if (!file) throw new OneBotActionError(102, 'image 消息段缺少 file', 'invalid_image_segment');
+    if (!file) throw new OneBotActionError(102, `${kind} 消息段缺少 file`, 'invalid_media_segment');
     const explicitName = String(data.name || data.filename || '').trim();
-    if (file.startsWith('base64://') || file.startsWith('data:image/')) {
-      let contentBase64 = file.startsWith('base64://') ? file.slice('base64://'.length) : file;
-      let fileName = explicitName || 'onebot-image.png';
+    if (file.startsWith('base64://') || file.startsWith('data:')) {
+      const contentBase64 = file.startsWith('base64://') ? file.slice('base64://'.length) : file;
+      let fileName = explicitName;
       if (!explicitName) {
-        const mime = /^data:image\/(png|jpe?g|gif|webp)[;,]/i.exec(file)?.[1];
-        if (mime) fileName = `onebot-image.${mime.toLowerCase().replace('jpeg', 'jpg')}`;
-        else {
-          const head = Buffer.from(contentBase64.slice(0, 64), 'base64');
-          if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) fileName = 'onebot-image.jpg';
-          else if (head.subarray(0, 4).toString('ascii') === 'GIF8') fileName = 'onebot-image.gif';
-          else if (head.subarray(0, 4).toString('ascii') === 'RIFF' && head.subarray(8, 12).toString('ascii') === 'WEBP') fileName = 'onebot-image.webp';
+        if (kind === 'image') {
+          fileName = 'onebot-image.png';
+          const mime = /^data:image\/(png|jpe?g|gif|webp)[;,]/i.exec(file)?.[1];
+          if (mime) fileName = `onebot-image.${mime.toLowerCase().replace('jpeg', 'jpg')}`;
+          else {
+            const head = Buffer.from(contentBase64.slice(0, 64), 'base64');
+            if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) fileName = 'onebot-image.jpg';
+            else if (head.subarray(0, 4).toString('ascii') === 'GIF8') fileName = 'onebot-image.gif';
+            else if (head.subarray(0, 4).toString('ascii') === 'RIFF' && head.subarray(8, 12).toString('ascii') === 'WEBP') fileName = 'onebot-image.webp';
+          }
+        } else if (kind === 'voice') {
+          const mime = /^data:audio\/(x-wav|mpeg|mp3|amr|wav|mp4|m4a|ogg|silk)[;,]/i.exec(file)?.[1]?.toLowerCase();
+          const ext = mime === 'mpeg' || mime === 'mp3' ? '.mp3' : mime === 'x-wav' ? '.wav' : mime ? `.${mime}` : '.silk';
+          fileName = `onebot-voice${ext}`;
+        } else if (kind === 'video') {
+          fileName = 'onebot-video.mp4';
+        } else {
+          const mime = /^data:([^;,]+)[;,]/i.exec(file)?.[1]?.toLowerCase();
+          const extMap: Record<string, string> = {
+            'application/pdf': '.pdf',
+            'text/plain': '.txt',
+            'application/zip': '.zip',
+            'application/json': '.json',
+            'text/csv': '.csv',
+          };
+          fileName = `onebot-file${extMap[mime ?? ''] ?? '.bin'}`;
         }
       }
-      const stored = storeUploadedMedia(this.deps.config, { fileName, kind: 'image', contentBase64 });
+      const stored = storeUploadedMedia(this.deps.config, { fileName, kind, contentBase64 });
       return stored.mediaPath;
     }
     if (/^https?:\/\//i.test(file)) {
-      throw new OneBotActionError(102, 'OneBot 图片暂不支持 http(s) URL；请使用 base64:// 或服务端允许目录内的本地路径', 'unsupported_segment');
+      throw new OneBotActionError(102, 'OneBot 媒体暂不支持 http(s) URL；请使用 base64://、data: 或服务端允许目录内的本地路径', 'unsupported_segment');
     }
     if (file.startsWith('file://') || file.startsWith('file:/')) {
       try {
         const url = new URL(file);
         if (url.hostname && url.hostname !== 'localhost') {
-          throw new OneBotActionError(102, 'file:// 图片只允许指向本机路径', 'invalid_image_segment');
+          throw new OneBotActionError(102, 'file:// 媒体只允许指向本机路径', 'invalid_media_segment');
         }
         const local = decodeURIComponent(url.pathname);
         if (path.isAbsolute(local)) return local;
       } catch (error) {
         if (error instanceof OneBotActionError) throw error;
       }
-      throw new OneBotActionError(102, 'file:// 图片路径不合法', 'invalid_image_segment');
+      throw new OneBotActionError(102, 'file:// 媒体路径不合法', 'invalid_media_segment');
     }
     if (!path.isAbsolute(file)) {
-      throw new OneBotActionError(102, 'OneBot 图片本地路径必须是绝对路径或 file:// URI；也可使用 base64://', 'invalid_image_segment');
+      throw new OneBotActionError(102, 'OneBot 媒体本地路径必须是绝对路径或 file:// URI；也可使用 base64://', 'invalid_media_segment');
     }
     return file;
   }
@@ -786,18 +812,35 @@ export class OneBotService {
     return trimmed;
   }
 
-  private sendToConversation(account: Account, conversationId: string, payload: OutgoingPayload, action: string): { message_id: number } {
-    const item = this.deps.outbox.enqueue({
-      accountId: account.id,
-      conversationId,
-      kind: payload.kind,
-      content: payload.kind === 'text' ? payload.content : '',
-      ...(payload.kind === 'image' ? { mediaPath: payload.mediaPath } : {}),
-      source: 'api',
-      priority: 5,
-      meta: { onebot: { action } },
-    });
-    return { message_id: this.outboxRowId(item.id) };
+  private sendToConversation(account: Account, conversationId: string, parts: OutgoingPayload[], action: string): { message_id: number } {
+    const ids: string[] = [];
+    try {
+      for (let index = 0; index < parts.length; index += 1) {
+        const part = parts[index];
+        const item = this.deps.outbox.enqueue({
+          accountId: account.id,
+          conversationId,
+          kind: part.kind,
+          content: part.kind === 'text' ? part.content : '',
+          ...(part.kind !== 'text' ? { mediaPath: part.mediaPath } : {}),
+          source: 'api',
+          priority: Math.max(1, 100 - index),
+          meta: { onebot: { action, part: index + 1, parts: parts.length } },
+        });
+        ids.push(item.id);
+      }
+    } catch (error) {
+      // 多段消息任一段被守卫/校验拒绝时撤销本批次已入队的 pending 段，避免只发出半条消息。
+      for (const id of ids.reverse()) {
+        try {
+          if (this.deps.outbox.get(id).status === 'pending') this.deps.outbox.cancel(id);
+        } catch {
+          // 保留原始错误
+        }
+      }
+      throw error;
+    }
+    return { message_id: this.outboxRowId(ids[0]) };
   }
 
   private sendPrivateMsg(params: JsonObject): { message_id: number } {
@@ -807,13 +850,13 @@ export class OneBotService {
     }
     const wxid = this.resolveEntity(account.id, 'user', params.user_id);
     if (!wxid) throw new OneBotActionError(104, '用户不存在', 'user_not_found');
-    return this.sendToConversation(account, wxid, this.messagePayload(account, params), 'send_private_msg');
+    return this.sendToConversation(account, wxid, this.messageParts(account, params), 'send_private_msg');
   }
 
   private sendGroupMsg(params: JsonObject): { message_id: number } {
     const account = this.resolveAccount()!;
     const group = this.requireGroup(account, params);
-    return this.sendToConversation(account, group.conversationId, this.messagePayload(account, params), 'send_group_msg');
+    return this.sendToConversation(account, group.conversationId, this.messageParts(account, params), 'send_group_msg');
   }
 
   private sendMsg(params: JsonObject): { message_id: number } {

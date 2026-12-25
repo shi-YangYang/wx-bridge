@@ -68,7 +68,7 @@ export const ruleTestSchema = z.object({
 export const sendMessageSchema = z.object({
   accountId: z.string().trim().min(1).max(80).optional(),
   conversationId: z.string().trim().min(1).max(128),
-  kind: z.enum(['text', 'image', 'file']).optional(),
+  kind: z.enum(['text', 'image', 'file', 'voice', 'video']).optional(),
   text: z.string().max(20_000).optional(),
   mediaPath: z.string().trim().min(1).max(1000).optional(),
   idempotencyKey: z.string().max(200).optional(),
@@ -117,6 +117,7 @@ export const agentChatSchema = z.object({
   text: z.string().trim().min(1).max(20000),
   deliver: z.boolean().optional(),
   messageId: z.string().trim().max(200).nullable().optional(),
+  imageMessageIds: z.array(z.string().trim().min(1).max(200)).max(4).optional(),
 });
 
 export const webhookCreateSchema = z.object({

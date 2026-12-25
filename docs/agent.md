@@ -20,6 +20,7 @@ npm start                                                   # 或 npm run cli --
 | `WX_BRIDGE_AGENT_PROVIDER` | `openai` | `openai`（OpenAI-compatible/DeepSeek）或 `mock`（确定性本地测试 provider，不需要 Key） |
 | `WX_BRIDGE_AGENT_BASE_URL` | `https://api.deepseek.com/v1` | OpenAI-compatible API 根地址；实际请求 `<baseUrl>/chat/completions` |
 | `WX_BRIDGE_AGENT_API_KEY` | 无 | 模型 API Key，仅从环境变量读取，不写入 SQLite/日志/仓库 |
+| `WX_BRIDGE_AGENT_HEADERS` | 空 | 可选 JSON 对象：附加到 LLM HTTP 请求的自定义头；值支持 `{sessionId}`、`{requestId}` 占位符（例如兼容网关所需的客户端指纹头） |
 | `WX_BRIDGE_AGENT_MODEL` | `deepseek-chat` | 模型名 |
 | `WX_BRIDGE_AGENT_MAX_STEPS` | `6` | 单次用户消息最大 LLM/工具循环步数 |
 | `WX_BRIDGE_AGENT_MAX_RETRIES` | `2` | LLM 网络错误 / HTTP 429 / 5xx 的最大重试次数（0–10）；重试有 200ms 起的退避，4xx 参数错误不重试 |
@@ -43,7 +44,7 @@ curl -s http://127.0.0.1:8789/api/agent/tools \
 
 ## 2. 消息优先级
 
-每条入站文本消息（非 `isSelf`）按以下顺序处理：
+每条入站文本或图片消息（非 `isSelf`）按以下顺序处理：
 
 1. **内置命令**（`/help`、`/whoami`、`/profile` 等）：命中后直接经 outbox 回复，不进入 Agent/规则；
 2. **Agent**（`WX_BRIDGE_AGENT_ENABLED` 且 provider 可用）：满足私聊/群聊 @ 与 `WX_BRIDGE_AGENT_ALLOWED_WXIDS` 时入队运行，**跳过规则引擎**；
@@ -51,7 +52,7 @@ curl -s http://127.0.0.1:8789/api/agent/tools \
 
 补充：
 
-- Agent 只处理文本消息；图片/文件/语音等仍只入库，不触发 Agent 或规则；
+- Agent 接受文本与图片消息；图片会经 sidecar `/media` 下载并作为多模态 `image_url` 内容发送给已配置的模型；文件/语音/视频仍只入库（可用 `wx_get_media` 手动下载）；
 - 群聊必须先 `@机器人`（与规则使用同一昵称边界判定）；提取后的正文交给 Agent；
 - 机器人自己的回声与出站消息不触发 Agent，避免自循环；
 - Agent 的最终回答自动入队回复当前会话；如果某次入站先被命令接管，Agent 不会重复回答；
@@ -78,7 +79,7 @@ curl -s -X POST http://127.0.0.1:8789/api/agent/chat \
   }'
 ```
 
-请求字段：`accountId?`（多账号必填；单账号自动选择）、`conversationId`、`conversationType?`（`private` 默认 / `group`）、`senderId?`（默认 `conversationId`）、`senderName?`、`text`、`deliver?`（默认 `false`；为 `true` 时最终回答也进入 outbox）、`messageId?`。
+请求字段：`accountId?`（多账号必填；单账号自动选择）、`conversationId`、`conversationType?`（`private` 默认 / `group`）、`senderId?`（默认 `conversationId`）、`senderName?`、`text`、`deliver?`（默认 `false`；为 `true` 时最终回答也进入 outbox）、`messageId?`、`imageMessageIds?`（最多 4 个图片消息 ID，用于管理端把本地或已入库图片作为多模态附件测试/调用）。
 
 响应：`{ "result": { runId, sessionId, reply, steps, toolCalls: [{name,ok,output}], outboxId?, deliveryError? } }`。若 Agent 未启用/缺少 Key 返回 `503 { "error": { "code": "agent_unavailable" } }`；模型失败返回 `502 agent_failed`。
 
@@ -165,14 +166,14 @@ WX_BRIDGE_AGENT_TOOLS='all' \
 
 **长文本分段**：发送前按账号有效策略的 `content.maxChars`（默认 1800）切分，优先在段落/换行/句末/空格断开，不拆开 emoji 代理对；默认最多 4 段，超出部分在最后一段附 `…（内容较长，已截断）`。每段独立入队，outbox `meta.format = {"part":1,"parts":N,"source":"agent-text"}`，通过按序号递减的优先级保持顺序，仍受 Governor 的会话间隔/配额约束。`wx_send_message` 同样走格式化与分段。
 
-**媒体外发**：图片/文件经 `OutboxService.enqueue({kind:"image"|"file", mediaPath, content:caption})` 进入统一治理：
+**媒体外发**：图片/文件/语音/视频经 `OutboxService.enqueue({kind:"image"|"file"|"voice"|"video", mediaPath, content:caption})` 进入统一治理（图片/文件由 Agent 工具、CLI、API 与 OneBot 使用；语音/视频由 OneBot record/video 段使用）：
 
 - 只允许 Agent 工作目录或 `WX_BRIDGE_MEDIA_DIR` 内存在的普通文件（realpath 后校验，拒绝路径穿越与 symlink 越界）；
-- 大小必须为 1..`WX_BRIDGE_MEDIA_MAX_BYTES`；图片仅 jpg/jpeg/png/gif/webp 且校验文件头魔数（伪装成图片的文本会被拒绝）；文件拒绝 `.exe/.bat/.cmd/.msi/.ps1/.sh/.js/.py/.app/.dmg/.apk/.jar` 等可执行/脚本扩展名，并拦截 MZ/ELF/Mach-O 二进制与 `#!` 脚本签名；
+- 大小必须为 1..`WX_BRIDGE_MEDIA_MAX_BYTES`；图片仅 jpg/jpeg/png/gif/webp 且校验文件头魔数（伪装成图片的文本会被拒绝）；文件拒绝 `.exe/.bat/.cmd/.msi/.ps1/.sh/.js/.py/.app/.dmg/.apk/.jar` 等可执行/脚本扩展名，并拦截 MZ/ELF/Mach-O 二进制与 `#!` 脚本签名；语音仅 silk/amr/mp3/wav/m4a/ogg；视频仅 mp4；
 - `sha256` 写入 outbox `meta.media`；同一会话窗口内相同哈希 → `duplicate_content`；相同哈希跨会话达到群发阈值 → `broadcast_pattern`（修改 caption 不能绕过）；
-- 未提供 caption 时 `content` 为 `[图片] 文件名` / `[文件] 文件名`；caption 只保存在 outbox/messages 作为说明，sidecar 发送媒体文件本身，**不会**再把 caption 作为单独文本发送；
+- 媒体项 `content` 保存占位文本（如 `[图片] 文件名`），供 outbox/messages 展示与侧车协议参数；**提供 caption 时，caption 会作为独立文本消息由 `OutboxService.enqueue` 同时入队**（优先级比媒体低 1，独立经过全部静态守卫与 Governor 限流），其 ID 写入媒体项 `meta.captionOutboxId`；caption 被拦截时撤销刚入队的媒体项并返回错误；媒体行 `meta.caption` 保留原说明；
 - 媒体和文本共用账号/会话额度、免打扰、风控熔断；带 `humanDelay` 的媒体在文本打字延迟外再加 1.5 秒（图片）/ 3 秒（文件）；
-- sidecar 通过 `POST /messages` 收到 `kind=image|file` 与 `mediaPath`，调用 Agent WeChat `wx messages send <thread> --image <path>` / `--file <path>`（带幂等键）；媒体请求超时放宽到 45 秒。
+- sidecar 通过 `POST /messages` 收到 `kind=image|file|voice|video` 与 `mediaPath`，调用 Agent WeChat `wx messages send <thread> --image <path>` / `--file <path>` / `--voice <path>` / `--video <path>`（带幂等键）；媒体请求超时放宽到 45 秒。caption 由独立的文本 outbox 项投递，不随媒体请求发送。
 
 CLI 发送本地媒体：
 
@@ -183,20 +184,22 @@ npm run cli -- send wxid_friend --file ./report.pdf
 
 CLI 会把本地文件复制到 `<coreDataDir>/media/`（0600）再交给核心校验；Agent 的 `wx_send_image`/`wx_send_file` 只能读取自己的 Agent 工作目录。远程 API 调用方（没有服务端本地路径访问权）可以先调用管理 API `POST /api/media`，请求体 `{fileName, kind: "image"|"file", contentBase64}`（支持 `data:...;base64,` 前缀），返回 `{media: {mediaPath, name, size, sha256}}`，再用返回的 `mediaPath` 调用 `/api/messages/send` 或 `/api/v1/messages`。上传写入 `<mediaDir>/uploads/`（0600），同样受扩展名/大小校验；控制台发送队列页的“发送图片/文件”弹窗即使用该上传流程。队列中的图片可用管理端 `GET /api/outbox/:id/media` 预览（按 outbox 记录读取并重新校验目录/格式/大小，不暴露任意路径读取）。
 
-**入站附件下载**：sidecar 新增 `POST /media`（`{conversationId, messageId, maxBytes}` → `{media:{contentBase64, contentType, size, sha256, filename}}`）；核心 SidecarAdapter 下载后由 `wx_get_media` 校验图片魔数、写入 `<workspace>/inbox/<message_id>.<ext>`（0600）并返回相对路径。`wx_get_messages` 返回 `message_id` 供其使用；`wx_get_media` 仅支持 sidecar 账号，且需要消息已有上游 `externalId`。管理端 `GET /api/messages/:id/media` 对出站图片按 `messages.media_path`（v8 迁移新增）校验后返回，对入站图片复用侧车 `/media` 按需返回，供控制台消息页预览（入站不落盘）。这是附件搬运/转发能力，**不是视觉理解**；Agent 入站仍只在文本消息上触发。
+**入站图片自动多模态**：sidecar `POST /media`（`{conversationId, messageId, maxBytes}` → `{media:{contentBase64, contentType, size, sha256, filename}}`）按需下载附件。收到非自身入站图片时，`AgentService.acceptInbound` 会自动接受（群聊仍要求 @），运行时经 `SidecarAdapter.fetchMedia` 下载图片并把用户消息构造成 `[{type:"text",text:"[图片]或附带说明"},{type:"image_url",image_url:{url:"data:image/...;base64,..."}}]`，直接发给已配置的 OpenAI-compatible 多模态模型；**不需要单独的视觉模型配置或 OCR 开关**。同一机制也用于管理端 `POST /api/agent/chat` 的 `imageMessageIds`（最多 4 个图片消息 ID）。`wx_get_media` 仍可把非文本附件写入 `<workspace>/inbox/<message_id>.<ext>`（0600）供转发/保存；`wx_get_messages` 返回 `message_id`。管理端 `GET /api/messages/:id/media` 对出站图片按 `messages.media_path`（v8）校验后返回，对入站图片复用 `/media` 按需返回（入站不落盘）。图片下载失败会使当前运行失败并记录错误；会话历史只保存文字占位（如 `[图片]`）。
 
-**尚未支持的媒体能力**：Agent 入站图片不会自动触发 Agent、不送入视觉模型（可手动调用 `wx_get_media` 下载后再用 `wx_send_image`/`wx_send_file` 转发）；OneBot 入站仍不提供附件下载，OneBot 文件/语音/视频段外发未开放；媒体 caption 不作为独立文本消息发送；音频/视频外发未开放。
+**已补齐的媒体能力**：入站图片自动触发多模态 Agent；OneBot 外向支持图文混排、多图、file、record（voice）与 video 段；媒体 caption 作为独立文本消息经 outbox/Governor 发送；语音/视频外发通过 outbox `voice`/`video` 类型与 sidecar `--voice`/`--video` 支持。
+
+**仍不支持**：OneBot 入站仍不提供附件下载；OneBot 媒体段的 `http(s)://` 远程 URL 需由调用方转为 `base64://`/`data:` 或放入允许的本地目录；历史消息中的旧图片不会在后续纯文本轮次自动重发（当前轮及 `imageMessageIds` 指定图片会发送）。
 
 ## 6. Provider 与测试
 
-- `openai`：请求 `POST <baseUrl>/chat/completions`，`Authorization: Bearer <WX_BRIDGE_AGENT_API_KEY>`，传 `model`、`messages`、`tools`、`tool_choice: auto`、`stream: false`；解析 `choices[0].message.content/tool_calls`。
-- `mock`：本地确定性实现，普通文本返回 `收到：<text>`，`CALL <tool> <json>` 触发一次工具调用，工具结果回传后返回 `工具结果：<content>`；不需要 API Key，仅用于自动化/离线演示。
+- `openai`：请求 `POST <baseUrl>/chat/completions`，`Authorization: Bearer <WX_BRIDGE_AGENT_API_KEY>`，传 `model`、`messages`、`tools`、`tool_choice: auto`、`stream: false`；`messages` 中的用户 `content` 可为字符串或 `text`/`image_url` 内容块数组；解析 `choices[0].message.content/tool_calls`。`WX_BRIDGE_AGENT_HEADERS` 会附加自定义请求头，并替换 `{sessionId}` / `{requestId}` 占位符。
+- `mock`：本地确定性实现，普通文本返回 `收到：<text>`，含图片内容块时返回 `收到：[图片] <text>`，`CALL <tool> <json>` 触发一次工具调用，工具结果回传后返回 `工具结果：<content>`；不需要 API Key，仅用于自动化/离线演示。
 
 ```bash
 WX_BRIDGE_AGENT_ENABLED=1 WX_BRIDGE_AGENT_PROVIDER=mock WX_BRIDGE_ENABLE_DEV_ROUTES=1 npm run dev
 ```
 
-自动化测试覆盖：工具 schema/路径安全/文件/apply_patch/bash/web_fetch、mock provider 端到端（入站→工具→outbox→持久化）、wx_* 工具、wx_send_image/wx_send_file/wx_get_media、OpenAI-compatible HTTP 请求形状与两步工具回传、5xx 自动重试、命令优先于 Agent、Agent 优先于规则、群聊 @、白名单与默认关闭；媒体测试覆盖路径越界、扩展名/大小、哈希去重与群发拦截、mock/sidecar 发送、wx_get_media 经假 sidecar 下载并再发送、Agent 文本格式化/分段；CLI 另有 `agent status/chat`、`send --image` 测试。LLM 请求遇到网络错误、429 或 5xx 时默认重试 `WX_BRIDGE_AGENT_MAX_RETRIES=2` 次（200ms、400ms 退避），400/401/403 等参数或认证错误不重试。**真实链路已用 CLI 与管理 API Base64 上传向文件传输助手发送图片验证通过；真实 DeepSeek/OpenAI API 调用与真实微信 Agent 入站回复未执行**，需要配置真实 Key/模型后按 `docs/real-device-test.md` 验收。
+自动化测试覆盖：工具 schema/路径安全/文件/apply_patch/bash/web_fetch、mock provider 端到端（入站→工具→outbox→持久化）、wx_* 工具、wx_send_image/wx_send_file/wx_get_media、OpenAI-compatible HTTP 请求形状与两步工具回传、5xx 自动重试、命令优先于 Agent、Agent 优先于规则、群聊 @、白名单与默认关闭；媒体测试覆盖路径越界、扩展名/大小/魔数、哈希去重与群发拦截、caption 独立文本入队与失败回滚、mock/sidecar 发送、wx_get_media 经假 sidecar 下载并再发送、Agent 文本格式化/分段；新增多模态测试覆盖入站图片自动触发、sidecar `/media` 下载、`image_url` 请求体、`WX_BRIDGE_AGENT_HEADERS` 占位符替换与 `imageMessageIds`。LLM 请求遇到网络错误、429 或 5xx 时默认重试 `WX_BRIDGE_AGENT_MAX_RETRIES=2` 次（200ms、400ms 退避），400/401/403 等参数或认证错误不重试。**真实链路已用 OpenCode Go 多模态模型 `deepseek-v4.1-flash` 实测文本问答与图片识别（返回“这张图片主要是红色。”并经 outbox 投递到文件传输助手）；真实凭证未写入仓库。另已用 CLI/API 实测图片、文件、媒体 caption 发送**。另一真实微信账号入站触发 Agent 的真实设备验证仍需测试账号参与。
 
 ## 7. CLI 快捷操作
 
@@ -218,8 +221,8 @@ npm run cli -- send wxid_friend --file ./report.pdf
 
 ## 8. 当前限制
 
-- 入站只在文本消息上触发 Agent；图片/文件/语音不会自动触发，也无视觉理解；但可用 `wx_get_media`（sidecar 账号）把非文本附件下载到工作目录 inbox 再转发/处理；外发已支持文本、图片与文件；
-- 媒体 caption 不随媒体由 sidecar 单独发送（仅作为 outbox/messages 记录）；
+- 入站触发媒体仅支持文本与图片；文件/语音/视频不会自动触发 Agent（可用 `wx_get_media` 下载到 inbox 再处理）；会话历史不重发旧图片；
+- OneBot 媒体段仅支持 base64/data URL/允许目录内本地路径，不支持远程 http(s) URL；OneBot 入站不提供附件下载；
 - 工具串行执行，无并行工具调用、无子 Agent、无流式输出；
 - 无审批/交互式确认机制，也没有按会话的权限分级；`bash` 属于高风险工具，默认关闭；
 - 只有 `WX_BRIDGE_AGENT_ALLOWED_WXIDS` 发送者白名单；未实现群白名单/按用户工具权限；

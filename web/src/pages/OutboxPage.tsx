@@ -11,6 +11,13 @@ import { EmptyState, ErrorState, LoadingBlock, NoAccountState, PageHeader } from
 
 type FilterKey = 'all' | 'pending' | 'sent' | 'failed' | 'blocked' | 'expired' | 'cancelled';
 
+const MEDIA_KIND_META: Record<Exclude<OutboxItem['kind'], 'text'>, { label: string; color: string }> = {
+  image: { label: '图片', color: 'blue' },
+  file: { label: '文件', color: 'purple' },
+  voice: { label: '语音', color: 'orange' },
+  video: { label: '视频', color: 'magenta' },
+};
+
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -138,8 +145,8 @@ function OutboxContent({ accountId }: { accountId: string }) {
               </a>
             ) : null}
             {item.kind !== 'text' ? (
-              <Tag color={item.kind === 'image' ? 'blue' : 'purple'} bordered={false} style={{ marginInlineEnd: 0, flex: '0 0 auto' }}>
-                {item.kind === 'image' ? '图片' : '文件'}
+              <Tag color={MEDIA_KIND_META[item.kind].color} bordered={false} style={{ marginInlineEnd: 0, flex: '0 0 auto' }}>
+                {MEDIA_KIND_META[item.kind].label}
               </Tag>
             ) : null}
             <Tooltip title={<span style={{ whiteSpace: 'pre-wrap' }}>{value}</span>}>

@@ -27,7 +27,12 @@ test('媒体外发：图片/文件校验、mock 发送、按文件哈希去重�
     assert.equal(created.statusCode, 202, created.body);
     const item = created.json().outbox;
     assert.equal(item.kind, 'image');
-    assert.equal(item.content, '看这张图');
+    assert.equal(item.content, '[图片] pic.png');
+    assert.ok(item.meta.captionOutboxId);
+    const captionItem = (await ctx.api('GET', `/api/outbox/${item.meta.captionOutboxId}`)).json().outbox;
+    assert.equal(captionItem.kind, 'text');
+    assert.equal(captionItem.content, '看这张图');
+    assert.equal(captionItem.status, 'pending');
     assert.equal(item.mediaPath, realpathSync(img));
     assert.match(item.meta.media.sha256, /^[0-9a-f]{64}$/);
     assert.equal(item.meta.media.size, 12);
@@ -38,12 +43,17 @@ test('媒体外发：图片/文件校验、mock 发送、按文件哈希去重�
     const outMessages = (await ctx.api('GET', `/api/messages?accountId=${account.id}&conversationId=wxid_media&direction=out`)).json().messages;
     assert.equal(outMessages.length, 1);
     assert.equal(outMessages[0].kind, 'image');
-    assert.equal(outMessages[0].content, '看这张图');
+    assert.equal(outMessages[0].content, '[图片] pic.png');
     assert.equal(outMessages[0].mediaPath, realpathSync(img));
     const outPreview = await ctx.api('GET', `/api/messages/${outMessages[0].id}/media`);
     assert.equal(outPreview.statusCode, 200, outPreview.body);
     assert.equal(outPreview.headers['content-type'], 'image/png');
     assert.equal(Buffer.from(outPreview.rawPayload).subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), true);
+    ctx.clock.advance(15_000);
+    await tick(ctx);
+    assert.equal((await ctx.api('GET', `/api/outbox/${item.meta.captionOutboxId}`)).json().outbox.status, 'sent');
+    const withCaption = (await ctx.api('GET', `/api/messages?accountId=${account.id}&conversationId=wxid_media&direction=out`)).json().messages;
+    assert.equal(withCaption.some((m: { kind: string; content: string }) => m.kind === 'text' && m.content === '看这张图'), true);
 
     const duplicate = await send({ conversationId: 'wxid_media', kind: 'image', mediaPath: img, text: '换个说明' });
     assert.equal(duplicate.statusCode, 429);
@@ -123,7 +133,12 @@ test('Agent 文本格式化/分段，以及 wx_send_image / wx_send_file 工具'
     await send('CALL wx_send_image {"conversation_id":"wxid_media_target","image_path":"pic.png","caption":"图片说明"}');
     const imageRows = outboxRows("conversation_id = 'wxid_media_target' AND kind = 'image'");
     assert.equal(imageRows.length, 1);
-    assert.equal(imageRows[0].content, '图片说明');
+    assert.equal(imageRows[0].content, '[图片] pic.png');
+    assert.ok(JSON.parse(String(imageRows[0].meta_json)).captionOutboxId);
+    const imageCaptionId = JSON.parse(String(imageRows[0].meta_json)).captionOutboxId as string;
+    const imageCaption = ctx.bridge.outbox.get(imageCaptionId);
+    assert.equal(imageCaption.kind, 'text');
+    assert.equal(imageCaption.content, '图片说明');
     assert.ok(String(imageRows[0].media_path).endsWith('pic.png'));
     assert.equal(JSON.parse(String(imageRows[0].meta_json)).agent.tool, 'wx_send_image');
     assert.match(String(imageRows[0].meta_json), /"sha256"/);
@@ -178,7 +193,10 @@ test('媒体上传 API：Base64 写入私有媒体目录并可入队；拒绝非
     assert.equal(queued.statusCode, 202, queued.body);
     assert.equal(queued.json().outbox.kind, 'image');
     assert.equal(queued.json().outbox.meta.media.sha256, media.sha256);
-    assert.equal(queued.json().outbox.content, '上传的图片');
+    assert.equal(queued.json().outbox.content.startsWith('[图片] upl_'), true);
+    const uploadedCaption = ctx.bridge.outbox.get(queued.json().outbox.meta.captionOutboxId);
+    assert.equal(uploadedCaption.kind, 'text');
+    assert.equal(uploadedCaption.content, '上传的图片');
     const outboxId = queued.json().outbox.id;
     const preview = await ctx.api('GET', `/api/outbox/${outboxId}/media`);
     assert.equal(preview.statusCode, 200, preview.body);
@@ -349,7 +367,10 @@ test('Agent wx_get_media：经 sidecar 下载非文本附件到 inbox，并可�
     const forwarded = ctx.bridge.db.prepare("SELECT * FROM outbox WHERE account_id = ? AND conversation_id = 'wxid_media_forward'")
       .get(account.id) as Record<string, unknown>;
     assert.equal(forwarded.kind, 'image');
-    assert.equal(forwarded.content, '转发的图片');
+    assert.equal(String(forwarded.content).startsWith('[图片] '), true);
+    const forwardedMeta = JSON.parse(String(forwarded.meta_json));
+    assert.ok(String(forwardedMeta.captionOutboxId));
+    assert.equal(ctx.bridge.outbox.get(String(forwardedMeta.captionOutboxId)).content, '转发的图片');
     assert.ok(String(forwarded.media_path).endsWith('.png'));
   } finally {
     await sidecar.close();

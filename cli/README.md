@@ -187,7 +187,7 @@ curl -s http://127.0.0.1:8789/api/agent/tools \
   -H "Authorization: Bearer <admin-token>"
 ```
 
-常用环境变量：`WX_BRIDGE_AGENT_PROVIDER`（默认 `openai`，可设 `mock`）、`WX_BRIDGE_AGENT_BASE_URL`、`WX_BRIDGE_AGENT_MODEL`、`WX_BRIDGE_AGENT_TOOLS`（默认 16 个安全工具，含 `apply_patch`/`wx_send_image`/`wx_send_file`/`wx_get_media`；`all` 启用 `bash`）、`WX_BRIDGE_AGENT_ALLOWED_WXIDS`、`WX_BRIDGE_AGENT_WORKSPACE`。完整配置、API、工具与限制见 [docs/agent.md](../docs/agent.md)。
+常用环境变量：`WX_BRIDGE_AGENT_PROVIDER`（默认 `openai`，可设 `mock`）、`WX_BRIDGE_AGENT_BASE_URL`、`WX_BRIDGE_AGENT_MODEL`、`WX_BRIDGE_AGENT_HEADERS`（额外 LLM 请求头 JSON，支持 `{sessionId}`/`{requestId}` 占位符）、`WX_BRIDGE_AGENT_TOOLS`（默认 16 个安全工具，含 `apply_patch`/`wx_send_image`/`wx_send_file`/`wx_get_media`；`all` 启用 `bash`）、`WX_BRIDGE_AGENT_ALLOWED_WXIDS`、`WX_BRIDGE_AGENT_WORKSPACE`。完整配置、API、工具与限制见 [docs/agent.md](../docs/agent.md)。
 
 CLI 的 Agent 子命令：
 
@@ -210,7 +210,7 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 启用了外键与 `busy_timeout=5000`）；Agent WeChat 自己的 profile/数据库只作为协议端数据，
 不用于我们的业务查询或用户识别。
 
-- schema 由 `PRAGMA user_version` 驱动迁移，当前版本为 **8**；
+- schema 由 `PRAGMA user_version` 驱动迁移，当前版本为 **9**；
 - 核心表：`accounts`、`users`、`contacts`、`messages`、`rules`、`rule_hits`、`rule_once`、
   `user_memories`、`onebot_entities`、`agent_sessions`、`agent_messages`、`agent_runs`、`outbox`、`api_tokens`、`webhooks`、`webhook_deliveries`、`risk_events`、`settings`；
 - `users` 是自有用户目录，主键 `(account_id, wxid)`：`nickname` 是可变的显示缓存，
@@ -222,6 +222,7 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 - 迁移 v6 增加 Agent 的 `agent_sessions`、`agent_messages`、`agent_runs` 表；
 - 迁移 v7 重建 `outbox`，使 `kind` 支持 `text / image / file` 并新增 `media_path`；
 - 迁移 v8 为 `messages` 增加 `media_path`，记录已发送媒体供控制台消息页预览；
+- 迁移 v9 扩展 `outbox.kind` 支持 `voice / video`（OneBot record/video 段）；
 - `wx-bridge users` 查看用户目录，`wx-bridge db info` 查看 schema 版本与表行数，
   `wx-bridge db path` 打印数据库文件路径；备份时请同时保留 `-wal`/`-shm` 文件。
 
@@ -268,7 +269,7 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 ```bash
 npm run test:cli     # 12 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置、fake 核心发送、db path、users、onebot、agent、图片发送、help/version）
 cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py   # 14 项 sidecar 测试
-npm test             # 76 项服务端测试（新增 apply_patch、wx 工具、Agent、runs 列表 API、文本格式化/分段、媒体外发/哈希守卫/内容签名校验、wx_get_media 下载、链接扩散守卫、Base64 上传、sidecar 媒体请求、OneBot 图片段、v6→v7 迁移与稳定 requestId 重试测试）
+npm test             # 78 项服务端测试（新增 apply_patch、wx 工具、Agent/多模态入站、runs API、文本格式化/分段、媒体与 caption 独立入队、哈希/签名守卫、Base64 上传、sidecar 媒体请求、OneBot 混排/多图/语音/视频/文件段、v6→v9 迁移与稳定 requestId 重试测试）
 npm run typecheck
 ```
 

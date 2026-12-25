@@ -173,7 +173,7 @@ curl -X POST http://127.0.0.1:8787/api/accounts \
 - **文件传输助手 / 同一账号的其它设备**：从手机向自己的「文件传输助手」发消息，Agent WeChat 仍上报为
   `direction=outgoing`，sidecar 会映射成 `isSelf=true`，wx-bridge 只入库、不触发规则（防回环）。
   要用它验收自动回复，请让**另一个微信账号**给当前账号发私聊，或在群里 @ 当前账号（并配置群规则）。
-- **发送**：`POST /messages` 支持 `kind=text|image|file`；文本调用 `wx --json messages send <thread> --text <content> --idempotency-key <requestId>`；图片/文件需要 `mediaPath`（本机存在的普通文件），分别调用 `--image <path>` / `--file <path>`，成功后返回 Agent WeChat 的
+- **发送**：`POST /messages` 支持 `kind=text|image|file|voice|video`；文本调用 `wx --json messages send <thread> --text <content> --idempotency-key <requestId>`；媒体需要 `mediaPath`（本机存在的普通文件），分别调用 `--image` / `--file` / `--voice` / `--video`，成功后返回 Agent WeChat 的
   `serverId`（缺失时退回 `id`/`localMessageId`）。失败不重试，直接按 `risk/offline/invalid/unsupported/transient`
   返回，由 wx-bridge 的 Governor/调度器决定熔断、退避或失败。
 - **媒体下载**：`POST /media` 接收 `{conversationId, messageId, maxBytes}`，调用 `wx messages media <thread> <id> --output <临时文件> --wait 20`，返回 `{media:{contentBase64, contentType, size, sha256, filename}}`；临时文件随请求清理，超过 `maxBytes` 返回 `invalid`。仅按需调用，不自动下载所有入站媒体。
@@ -183,7 +183,7 @@ curl -X POST http://127.0.0.1:8787/api/accounts \
 
 ### 已知限制（如实说明）
 
-- **媒体范围**：本适配器支持发送文本、图片和文件；语音/视频等仍不支持通过本适配器发送。入站媒体入库为对应 kind，不做内容解析/自动下载；可通过 `POST /media` 按需下载附件（由核心 `wx_get_media` 工具写入 Agent 工作目录 `inbox/`）。`content` 在媒体发送中只作为 caption 记录，不会额外作为文本发送；wx-bridge 的 outbox 支持 `kind=text|image|file`，媒体仍经过 outbox / SendGovernor 与文件哈希守卫。
+- **媒体范围**：本适配器支持发送文本、图片、文件、语音与视频（其中媒体扩展名/签名由核心校验；OneBot record→voice、video→video）。入站图片由核心自动经 `/media` 下载并送入多模态 Agent，其他入站媒体入库为对应 kind 并可按需通过 `POST /media` 下载（由核心 `wx_get_media` 写入 Agent 工作目录 `inbox/`）。媒体 caption 由核心作为独立文本 outbox 项发送，不随媒体请求；wx-bridge 的 outbox 支持 `kind=text|image|file|voice|video`，媒体仍经过 outbox / SendGovernor 与文件哈希守卫。
 - **依赖 `wx` CLI 的 JSON 契约**：上游 CLI 字段改变时需要更新 `AgentWechatDriver` 的映射与测试；版本固定为 4.15.0。
 - **SSE 无事件回放**：消息 watcher 的游标文件保证 sidecar 进程重启后能从游标续读；但如果只有 SSE 客户端短暂断开、
   sidecar 进程仍存活，断开期间的实时事件不会重播。核心重连后会依靠健康检查恢复账号在线；短暂窗口内的消息可能

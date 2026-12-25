@@ -582,18 +582,19 @@ class AgentWechatDriver:
             if not content:
                 raise SidecarSendError("invalid", "content 不能为空")
             args = ["messages", "send", conversation_id, "--text", content]
-        elif kind in ("image", "file"):
+        elif kind in ("image", "file", "voice", "video"):
             if not media_path:
                 raise SidecarSendError("invalid", "mediaPath 不能为空")
             if not os.path.isfile(media_path):
                 raise SidecarSendError("invalid", "媒体文件不存在")
-            args = ["messages", "send", conversation_id, "--image" if kind == "image" else "--file", media_path]
+            flag = {"image": "--image", "file": "--file", "voice": "--voice", "video": "--video"}[kind]
+            args = ["messages", "send", conversation_id, flag, media_path]
         else:
-            raise SidecarSendError("unsupported", "仅支持发送 text / image / file 消息")
+            raise SidecarSendError("unsupported", "仅支持发送 text / image / file / voice / video 消息")
         if request_id:
             args += ["--idempotency-key", str(request_id)[:200]]
         try:
-            timeout = min(45.0, max(self.command_timeout, 30.0)) if kind in ("image", "file") else min(12.0, self.command_timeout)
+            timeout = min(45.0, max(self.command_timeout, 30.0)) if kind in ("image", "file", "voice", "video") else min(12.0, self.command_timeout)
             payload, _ = self._run_json(args, timeout=timeout)
         except CliFailure as exc:
             raise SidecarSendError(classify_error(exc.code, exc.message), exc.message)
@@ -794,10 +795,10 @@ class SidecarApp:
                 if kind == "text" and not content:
                     self._send_json(200, {"ok": False, "error": {"code": "invalid", "message": "文本消息内容不能为空"}})
                     return
-                if kind not in ("text", "image", "file"):
-                    self._send_json(200, {"ok": False, "error": {"code": "unsupported", "message": "仅支持发送 text / image / file 消息"}})
+                if kind not in ("text", "image", "file", "voice", "video"):
+                    self._send_json(200, {"ok": False, "error": {"code": "unsupported", "message": "仅支持发送 text / image / file / voice / video 消息"}})
                     return
-                if kind in ("image", "file") and (not media_path or not os.path.isfile(media_path)):
+                if kind in ("image", "file", "voice", "video") and (not media_path or not os.path.isfile(media_path)):
                     self._send_json(200, {"ok": False, "error": {"code": "invalid", "message": "媒体文件不存在或未提供 mediaPath"}})
                     return
                 try:

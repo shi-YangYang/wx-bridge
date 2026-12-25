@@ -29,6 +29,8 @@ export interface AppConfig {
   agentProvider: 'openai' | 'mock';
   agentBaseUrl: string;
   agentApiKey?: string;
+  /** 额外的 LLM HTTP 请求头（JSON 对象）；值支持 {sessionId}/{requestId} 占位符。 */
+  agentHeaders: Record<string, string>;
   agentModel: string;
   agentMaxSteps: number;
   agentMaxRetries: number;
@@ -108,6 +110,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
   } catch {
     throw new Error(`WX_BRIDGE_AGENT_BASE_URL must be an http(s) URL, got "${agentBaseUrl}"`);
   }
+  let agentHeaders: Record<string, string> = {};
+  const agentHeadersRaw = env.WX_BRIDGE_AGENT_HEADERS?.trim();
+  if (agentHeadersRaw) {
+    try {
+      const parsed = JSON.parse(agentHeadersRaw) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object');
+      const headers: Record<string, string> = {};
+      for (const [name, value] of Object.entries(parsed as Record<string, unknown>)) {
+        if (!name.trim() || typeof value !== 'string') throw new Error('headers values must be strings');
+        headers[name.trim()] = value;
+      }
+      agentHeaders = headers;
+    } catch {
+      throw new Error('WX_BRIDGE_AGENT_HEADERS must be a JSON object with string values');
+    }
+  }
   const agentWorkspaceRaw = env.WX_BRIDGE_AGENT_WORKSPACE?.trim();
   const agentWorkspace = agentWorkspaceRaw
     ? (path.isAbsolute(agentWorkspaceRaw) ? agentWorkspaceRaw : path.resolve(REPO_ROOT, agentWorkspaceRaw))
@@ -148,6 +166,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     agentProvider: agentProviderRaw,
     agentBaseUrl,
     agentApiKey,
+    agentHeaders,
     agentModel: (env.WX_BRIDGE_AGENT_MODEL || 'deepseek-chat').trim(),
     agentMaxSteps: positiveInt(env.WX_BRIDGE_AGENT_MAX_STEPS, 6, 'WX_BRIDGE_AGENT_MAX_STEPS'),
     agentMaxRetries,

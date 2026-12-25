@@ -60,6 +60,9 @@ test('Sidecar 适配器：图片经 outbox 以 kind=image + mediaPath 发给 sid
       text: '图片说明',
     });
     assert.equal(queued.statusCode, 202, queued.body);
+    const captionItem = await outboxOf(ctx, queued.json().outbox.meta.captionOutboxId);
+    assert.equal(captionItem.kind, 'text');
+    assert.equal(captionItem.content, '图片说明');
     await tick(ctx);
     const item = await outboxOf(ctx, queued.json().outbox.id);
     assert.equal(item.status, 'sent');
@@ -67,11 +70,11 @@ test('Sidecar 适配器：图片经 outbox 以 kind=image + mediaPath 发给 sid
     assert.ok(post);
     assert.equal(post.json.kind, 'image');
     assert.equal(post.json.mediaPath, realpathSync(image));
-    assert.equal(post.json.content, '图片说明');
+    assert.equal(post.json.content, '[图片] sidecar.png');
     const messages = (await ctx.api('GET', `/api/messages?accountId=${account.id}&conversationId=wxid_media`)).json().messages;
     assert.equal(messages.at(-1).direction, 'out');
     assert.equal(messages.at(-1).kind, 'image');
-    assert.equal(messages.at(-1).content, '图片说明');
+    assert.equal(messages.at(-1).content, '[图片] sidecar.png');
   } finally {
     await sidecar.close();
     await ctx.close();

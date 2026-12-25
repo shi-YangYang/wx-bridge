@@ -5,13 +5,17 @@ import { unprocessable } from '../domain/errors.js';
 import type { OutboxKind } from '../domain/types.js';
 
 export const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp']);
+export const VOICE_EXTENSIONS = new Set(['.silk', '.amr', '.mp3', '.wav', '.m4a', '.ogg']);
+export const VIDEO_EXTENSIONS = new Set(['.mp4']);
 export const BLOCKED_FILE_EXTENSIONS = new Set([
   '.exe', '.bat', '.cmd', '.com', '.msi', '.scr', '.pif', '.ps1', '.vbs', '.js', '.mjs', '.cjs',
   '.sh', '.bash', '.zsh', '.command', '.app', '.dmg', '.pkg', '.deb', '.rpm', '.apk', '.jar',
 ]);
 
+export type MediaKind = Exclude<OutboxKind, 'text'>;
+
 export interface ResolvedMedia {
-  kind: Exclude<OutboxKind, 'text'>;
+  kind: MediaKind;
   path: string;
   name: string;
   size: number;
@@ -66,7 +70,7 @@ function isInsideRoot(root: string, file: string): boolean {
  */
 export function resolveSendableMedia(
   rawPath: string,
-  kind: Exclude<OutboxKind, 'text'>,
+  kind: MediaKind,
   allowedRoots: string[],
   maxBytes: number,
 ): ResolvedMedia {
@@ -107,21 +111,27 @@ export function resolveSendableMedia(
   if (kind === 'file' && BLOCKED_FILE_EXTENSIONS.has(ext)) {
     throw unprocessable('unsupported_file_type', `出于安全考虑不支持外发 ${ext || '无扩展名'} 文件`, { extension: ext });
   }
+  if (kind === 'voice' && !VOICE_EXTENSIONS.has(ext)) {
+    throw unprocessable('unsupported_voice_type', '语音仅支持 silk/amr/mp3/wav/m4a/ogg', { extension: ext });
+  }
+  if (kind === 'video' && !VIDEO_EXTENSIONS.has(ext)) {
+    throw unprocessable('unsupported_video_type', '视频仅支持 mp4', { extension: ext });
+  }
   const bytes = fs.readFileSync(realFile);
   if (kind === 'image') assertImageContent(bytes, ext);
-  else assertSafeFileContent(bytes);
+  else if (kind === 'file') assertSafeFileContent(bytes);
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   return { kind, path: realFile, name, size: stat.size, sha256 };
 }
 
 export interface MediaUploadInput {
   fileName: string;
-  kind: 'image' | 'file';
+  kind: MediaKind;
   contentBase64: string;
 }
 
 export interface StoredMediaUpload {
-  kind: 'image' | 'file';
+  kind: MediaKind;
   mediaPath: string;
   name: string;
   size: number;
@@ -129,7 +139,7 @@ export interface StoredMediaUpload {
 }
 
 /** 校验上传文件名与媒体类型，返回去掉路径后的安全 basename 与扩展名。 */
-export function sanitizeMediaFileName(fileName: string, kind: 'image' | 'file'): { base: string; ext: string } {
+export function sanitizeMediaFileName(fileName: string, kind: MediaKind): { base: string; ext: string } {
   const raw = String(fileName ?? '').replace(/\\/g, '/');
   const base = path.posix.basename(raw).replace(/[\x00-\x1f\x7f]/g, '').trim();
   if (!base || base === '.' || base === '..') throw unprocessable('invalid_file_name', 'fileName 不能为空');
@@ -139,6 +149,12 @@ export function sanitizeMediaFileName(fileName: string, kind: 'image' | 'file'):
   }
   if (kind === 'file' && BLOCKED_FILE_EXTENSIONS.has(ext)) {
     throw unprocessable('unsupported_file_type', `出于安全考虑不支持外发 ${ext || '无扩展名'} 文件`, { extension: ext });
+  }
+  if (kind === 'voice' && !VOICE_EXTENSIONS.has(ext)) {
+    throw unprocessable('unsupported_voice_type', '语音仅支持 silk/amr/mp3/wav/m4a/ogg', { extension: ext });
+  }
+  if (kind === 'video' && !VIDEO_EXTENSIONS.has(ext)) {
+    throw unprocessable('unsupported_video_type', '视频仅支持 mp4', { extension: ext });
   }
   return { base, ext };
 }
@@ -172,7 +188,7 @@ export function storeUploadedMedia(
   }
   const ext = path.extname(base).toLowerCase();
   if (input.kind === 'image') assertImageContent(bytes, ext);
-  else assertSafeFileContent(bytes);
+  else if (input.kind === 'file') assertSafeFileContent(bytes);
   const uploadsDir = path.join(config.mediaDir, 'uploads');
   fs.mkdirSync(uploadsDir, { recursive: true, mode: 0o700 });
   const safeBase = base.replace(/[^\w.\-\u4e00-\u9fff ]/gu, '_').slice(0, 80) || 'upload';

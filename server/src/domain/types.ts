@@ -127,7 +127,7 @@ export interface OutboxItem {
   sentAt: number | null;
 }
 
-export type OutboxKind = 'text' | 'image' | 'file';
+export type OutboxKind = 'text' | 'image' | 'file' | 'voice' | 'video';
 
 export interface ApiToken {
   id: string;
