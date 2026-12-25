@@ -190,6 +190,26 @@ test('媒体上传 API：Base64 写入私有媒体目录并可入队；拒绝非
     assert.equal(textOnly.statusCode, 202, textOnly.body);
     const noPreview = await ctx.api('GET', `/api/outbox/${textOnly.json().outbox.id}/media`);
     assert.equal(noPreview.statusCode, 404);
+    const fileUpload = await ctx.api('POST', '/api/media', {
+      fileName: 'notes.txt',
+      kind: 'file',
+      contentBase64: Buffer.from('hello attachment').toString('base64'),
+    });
+    assert.equal(fileUpload.statusCode, 201, fileUpload.body);
+    const queuedFile = await ctx.api('POST', '/api/messages/send', {
+      conversationId: 'wxid_upload',
+      kind: 'file',
+      mediaPath: fileUpload.json().media.mediaPath,
+      text: '附件说明',
+    });
+    assert.equal(queuedFile.statusCode, 202, queuedFile.body);
+    const fileOutbox = queuedFile.json().outbox.id;
+    const fileDownload = await ctx.api('GET', `/api/outbox/${fileOutbox}/file`);
+    assert.equal(fileDownload.statusCode, 200, fileDownload.body);
+    assert.match(String(fileDownload.headers['content-disposition']), /notes\.txt/);
+    assert.equal(Buffer.from(fileDownload.rawPayload).toString('utf8'), 'hello attachment');
+    assert.equal((await ctx.api('GET', `/api/outbox/${outboxId}/file`)).statusCode, 404);
+    assert.equal((await ctx.app.inject({ method: 'GET', url: `/api/outbox/${fileOutbox}/file` })).statusCode, 401);
 
     const badExt = await ctx.api('POST', '/api/media', { fileName: 'evil.exe', kind: 'file', contentBase64: pngBytes.toString('base64') });
     assert.equal(badExt.statusCode, 422);
@@ -208,7 +228,7 @@ test('媒体上传 API：Base64 写入私有媒体目录并可入队；拒绝非
       payload: { fileName: 'pic.png', kind: 'image', contentBase64: pngBytes.toString('base64') },
     });
     assert.equal(unauthorized.statusCode, 401);
-    assert.equal(readdirSync(uploadsDir).length, 1);
+    assert.equal(readdirSync(uploadsDir).length, 2);
   } finally {
     await ctx.close();
   }

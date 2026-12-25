@@ -41,6 +41,23 @@ export function registerMediaRoutes(app: FastifyInstance, bridge: Bridge): void 
     return reply.send(fs.createReadStream(media.path));
   });
 
+  /** 管理端文件附件下载：按 outbox 记录读取并重新校验目录/大小/类型签名。 */
+  app.get('/api/outbox/:id/file', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const item = bridge.outbox.get(id);
+    if (item.kind !== 'file' || !item.mediaPath) throw notFound('outbox_file_not_found', '该发送记录没有可下载的文件');
+    const media = resolveSendableMedia(
+      item.mediaPath,
+      'file',
+      [bridge.config.agentWorkspace, bridge.config.mediaDir],
+      bridge.config.mediaMaxBytes,
+    );
+    reply.header('Cache-Control', 'private, no-store');
+    reply.header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(media.name)}`);
+    reply.type('application/octet-stream');
+    return reply.send(fs.createReadStream(media.path));
+  });
+
   /** 管理端入站图片预览：经 sidecar 按需下载并返回；不落地保存原始附件。 */
   app.get('/api/messages/:id/media', async (request, reply) => {
     const { id } = request.params as { id: string };

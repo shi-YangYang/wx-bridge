@@ -179,6 +179,7 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 | `GET /api/outbox?accountId=&status=&limit=` | 发送队列与各状态计数 |
 | `GET /api/outbox/:id`、`POST /api/outbox/:id/{cancel,retry}` | 队列详情/取消 pending/重试 failed |
 | `GET /api/outbox/:id/media` | 管理端图片预览（仅 image 且 mediaPath 仍在允许目录/大小/格式内；返回二进制流；供 Outbox 页缩略图与点击查看） |
+| `GET /api/outbox/:id/file` | 管理端文件附件下载：仅 file，按 outbox `media_path` 重新校验目录/大小/可执行签名后返回 `Content-Disposition: attachment` 二进制流 |
 | `GET /api/messages/:id/media` | 管理端图片消息预览：出站图片按 `messages.media_path` 校验目录/魔数后流式返回；入站图片按 `externalId` 经 sidecar `POST /media` 按需下载返回二进制（不落盘） |
 | `GET/POST /api/rules`、`PUT/DELETE /api/rules/:id` | 规则 CRUD |
 | `POST /api/rules/test` `{text, conversationType, nickname?, conversationId?, accountId?}` | 规则试跑：与线上相同的 @ 提及处理、账号昵称/时区渲染与会话范围匹配；有多个账号时必须传 `accountId`；未 @ 时返回 `note` |

@@ -149,6 +149,14 @@ function OutboxContent({ accountId }: { accountId: string }) {
           {item.mediaPath ? (
             <div className="wb-muted wb-mono" style={{ marginTop: 2, wordBreak: 'break-all' }} title={item.mediaPath}>
               {truncate(item.mediaPath, 54)}
+              {item.kind === 'file' ? (
+                <>
+                  {' · '}
+                  <a href={`/api/outbox/${encodeURIComponent(item.id)}/file`} className="wb-link" style={{ fontFamily: 'inherit' }}>
+                    下载文件
+                  </a>
+                </>
+              ) : null}
             </div>
           ) : null}
           <div className="wb-muted wb-mono" style={{ marginTop: 2 }}>
