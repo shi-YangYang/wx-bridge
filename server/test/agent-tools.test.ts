@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -77,6 +77,55 @@ test('DSH 风格 web_fetch 抓取并提取 HTML 文本', async () => {
   }
 });
 
+test('DSH 风格 apply_patch：多文件 Add/Update/Delete/Move 与预检失败不落盘', async () => {
+  const workspace = mkdtempSync(path.join(tmpdir(), 'wxbridge-agent-patch-'));
+  try {
+    mkdirSync(path.join(workspace, 'notes'), { recursive: true });
+    writeFileSync(path.join(workspace, 'notes/edit.txt'), 'line1\nold\nline3\n', 'utf8');
+    writeFileSync(path.join(workspace, 'notes/del.txt'), 'delete me\n', 'utf8');
+    const applyPatch = new Map(createDshTools(workspace).map((tool) => [tool.name, tool])).get('apply_patch')!;
+    assert.ok(applyPatch);
+    const patch = [
+      '*** Begin Patch',
+      '*** Add File: added/one.txt',
+      '+hello',
+      '+world',
+      '*** Update File: notes/edit.txt',
+      '*** Move to: notes/moved.txt',
+      '@@',
+      ' line1',
+      '-old',
+      '+new',
+      ' line3',
+      '*** Delete File: notes/del.txt',
+      '*** End Patch',
+    ].join('\n');
+    const result = await applyPatch.execute({ input: patch }, dummyContext);
+    assert.match(result, /^Success\. Updated the following files:/);
+    assert.equal(readFileSync(path.join(workspace, 'added/one.txt'), 'utf8'), 'hello\nworld\n');
+    assert.equal(readFileSync(path.join(workspace, 'notes/moved.txt'), 'utf8'), 'line1\nnew\nline3\n');
+    assert.equal(existsSync(path.join(workspace, 'notes/edit.txt')), false);
+    assert.equal(existsSync(path.join(workspace, 'notes/del.txt')), false);
+
+    // hunk 不匹配时任何文件都不应改变
+    const bad = [
+      '*** Begin Patch',
+      '*** Add File: should-not-exist.txt',
+      '+x',
+      '*** Update File: added/one.txt',
+      '@@',
+      '-not-present',
+      '+y',
+      '*** End Patch',
+    ].join('\n');
+    await assert.rejects(() => applyPatch.execute({ input: bad }, dummyContext), /不匹配/);
+    assert.equal(existsSync(path.join(workspace, 'should-not-exist.txt')), false);
+    assert.equal(readFileSync(path.join(workspace, 'added/one.txt'), 'utf8'), 'hello\nworld\n');
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
 test('工具注册表：默认安全集合包含 DSH 文件/抓取与 wx-bridge 工具，all 才启用 bash', () => {
   const all = buildAgentTools('/tmp/workspace', {
     messages: {} as never,
@@ -85,11 +134,12 @@ test('工具注册表：默认安全集合包含 DSH 文件/抓取与 wx-bridge 
   });
   assert.deepEqual(
     all.map((tool) => tool.name).sort(),
-    ['bash', 'edit', 'glob', 'grep', 'read', 'web_fetch', 'write', 'wx_get_messages', 'wx_get_user_profile', 'wx_list_conversations', 'wx_remember', 'wx_send_message', 'wx_update_profile'],
+    ['apply_patch', 'bash', 'edit', 'glob', 'grep', 'read', 'web_fetch', 'write', 'wx_get_messages', 'wx_get_user_profile', 'wx_list_conversations', 'wx_remember', 'wx_send_message', 'wx_update_profile'],
   );
   const defaults = selectAgentTools(all, []).map((tool) => tool.name);
   assert.equal(defaults.includes('bash'), false);
   assert.equal(defaults.includes('read'), true);
+  assert.equal(defaults.includes('apply_patch'), true);
   assert.equal(defaults.includes('wx_remember'), true);
   const allEnabled = selectAgentTools(all, ['all']).map((tool) => tool.name);
   assert.equal(allEnabled.includes('bash'), true);
@@ -97,7 +147,7 @@ test('工具注册表：默认安全集合包含 DSH 文件/抓取与 wx-bridge 
   assert.deepEqual(chosen.sort(), ['read', 'wx_get_user_profile']);
   const byName = new Map(all.map((tool) => [tool.name, tool]));
   const defs: AgentToolDefinition[] = all;
-  assert.equal(defs.length, 13);
+  assert.equal(defs.length, 14);
   assert.equal(byName.get('read')?.source, 'dsh-sdk');
   assert.equal(byName.get('wx_remember')?.source, 'wx-bridge');
 });

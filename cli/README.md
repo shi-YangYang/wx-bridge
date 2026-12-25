@@ -60,6 +60,12 @@ npm run cli -- down    # 停止由 CLI 启动的服务
 | `wx-bridge up` / `start` | 启动 Agent WeChat daemon、sidecar、核心，并创建/更新 sidecar 账号（不重新扫码）。 |
 | `wx-bridge status` | 检查核心、原生协议、sidecar 与微信账号的在线状态，并打印 OneBot v11 HTTP/WS 地址与 Agent 启用状态；全部正常退出码 0。 |
 | `wx-bridge onebot [--show-token] [--json]` | 查看 OneBot v11 的 HTTP API、正向 WS 地址与 Access Token 文件；`--show-token` 或 `--json` 输出 token 明文。 |
+| `wx-bridge agent [status\|tools] [--json]` | 查看服务端 Agent 启用状态、provider/model、工具列表。 |
+| `wx-bridge agent chat <会话ID> <文本...> [--send] [--sender wxid] [--name 昵称] [--account ID] [--timeout 180] [--json]` | 同步运行一次 Agent；`--send` 将最终回复入队发送到该会话，`--json` 输出原始结果。 |
+| `wx-bridge agent sessions [--account ID] [--limit 50] [--json]` | 查看 Agent 会话列表。 |
+| `wx-bridge agent history <sessionId> [--limit 100] [--json]` | 查看会话消息与工具调用轨迹。 |
+| `wx-bridge agent reset <sessionId>` | 删除 Agent 会话及其消息/运行记录。 |
+| `wx-bridge agent run <runId>` | 查看单次 Agent 运行状态、outbox 与投递错误。 |
 | `wx-bridge down` / `stop` | 停止由 CLI 启动的 sidecar、核心、daemon（清理 pid 文件）。 |
 | `wx-bridge send <会话ID> <文本...>` | 经 Bot API 入队，轮询 outbox 到终态并打印结果；支持 `--no-wait`、`--timeout <秒>`、`--idempotency-key <key>`。 |
 | `wx-bridge messages [--to <会话ID>] [--limit 20] [--json]` | 查看消息记录（时间、方向、会话、发送者、isSelf、类型、内容）。 |
@@ -85,6 +91,8 @@ npm run cli -- chats
 npm run cli -- users --no-self
 npm run cli -- db info
 npm run cli -- onebot --show-token
+npm run cli -- agent status
+npm run cli -- agent chat wxid_friend "你好，介绍一下你能做什么"
 npm run cli -- send filehelper "你好，这是 CLI 发出的消息"
 npm run cli -- messages --to filehelper --limit 5
 npm run cli -- rules add ping ping "pong from wx-bridge（{{time}}）" --scope private
@@ -175,7 +183,20 @@ curl -s http://127.0.0.1:8789/api/agent/tools \
   -H "Authorization: Bearer <admin-token>"
 ```
 
-常用环境变量：`WX_BRIDGE_AGENT_PROVIDER`（默认 `openai`，可设 `mock`）、`WX_BRIDGE_AGENT_BASE_URL`、`WX_BRIDGE_AGENT_MODEL`、`WX_BRIDGE_AGENT_TOOLS`（默认 12 个安全工具，`all` 启用 `bash`）、`WX_BRIDGE_AGENT_ALLOWED_WXIDS`、`WX_BRIDGE_AGENT_WORKSPACE`。完整配置、API、工具与限制见 [docs/agent.md](../docs/agent.md)。
+常用环境变量：`WX_BRIDGE_AGENT_PROVIDER`（默认 `openai`，可设 `mock`）、`WX_BRIDGE_AGENT_BASE_URL`、`WX_BRIDGE_AGENT_MODEL`、`WX_BRIDGE_AGENT_TOOLS`（默认 13 个安全工具，含 `apply_patch`；`all` 启用 `bash`）、`WX_BRIDGE_AGENT_ALLOWED_WXIDS`、`WX_BRIDGE_AGENT_WORKSPACE`。完整配置、API、工具与限制见 [docs/agent.md](../docs/agent.md)。
+
+CLI 的 Agent 子命令：
+
+```bash
+npm run cli -- agent status
+npm run cli -- agent tools
+npm run cli -- agent chat wxid_friend "你好"          # 只运行并打印结果，不发送到微信
+npm run cli -- agent chat wxid_friend "你好" --send   # 最终回复经 outbox 入队到 wxid_friend
+npm run cli -- agent sessions
+npm run cli -- agent history <sessionId>
+npm run cli -- agent run <runId>
+npm run cli -- agent reset <sessionId>
+```
 
 ## 自有 SQLite 数据库
 
@@ -238,9 +259,9 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 ## 测试
 
 ```bash
-npm run test:cli     # 10 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置、fake 核心发送、db path、users、onebot、help/version）
+npm run test:cli     # 11 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置、fake 核心发送、db path、users、onebot、agent、help/version）
 cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py   # 13 项 sidecar 测试
-npm test             # 61 项服务端测试（新增 DSH 风格工具、wx-bridge 工具、Agent mock/OpenAI-compatible provider 测试）
+npm test             # 63 项服务端测试（新增 apply_patch、DSH 风格工具、wx-bridge 工具、Agent mock/OpenAI-compatible provider 测试）
 npm run typecheck
 ```
 

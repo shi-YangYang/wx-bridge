@@ -6,7 +6,7 @@ import type { LoggerLike } from '../domain/logger.js';
 import type { Account, ConversationType, Message } from '../domain/types.js';
 import type { Db } from '../db/index.js';
 import { buildAgentTools, selectAgentTools } from '../agent/registry.js';
-import { createProvider, type LlmProvider } from '../agent/provider.js';
+import { createProvider, LlmProviderError, type LlmProvider } from '../agent/provider.js';
 import type {
   AgentToolContext,
   AgentToolDefinition,
@@ -517,6 +517,29 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
     }
   }
 
+  private async completeWithRetry(input: {
+    messages: LlmMessage[];
+    tools: ProviderToolSchema[];
+  }): Promise<Awaited<ReturnType<LlmProvider['complete']>>> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= this.deps.config.agentMaxRetries; attempt += 1) {
+      try {
+        return await this.provider.complete(input);
+      } catch (error) {
+        lastError = error;
+        const retryable = error instanceof LlmProviderError && error.retryable;
+        if (!retryable || attempt >= this.deps.config.agentMaxRetries) throw error;
+        const delayMs = Math.min(2000, 200 * 2 ** attempt);
+        this.deps.logger.warn(
+          { err: error, attempt: attempt + 1, maxRetries: this.deps.config.agentMaxRetries, delayMs },
+          'agent LLM request failed; retrying',
+        );
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+    throw lastError;
+  }
+
   private migrateRunStatus(runId: string, status: 'running' | 'completed' | 'failed', now: number): void {
     if (status === 'running') {
       this.deps.db.prepare("UPDATE agent_runs SET status = 'running', started_at = ? WHERE id = ?").run(now, runId);
@@ -553,7 +576,7 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
       let finalReply: string | null = null;
       for (let step = 1; step <= this.deps.config.agentMaxSteps; step += 1) {
         steps = step;
-        const completion = await this.provider.complete({ messages: llmMessages, tools });
+        const completion = await this.completeWithRetry({ messages: llmMessages, tools });
         if (completion.toolCalls.length > 0) {
           this.insertMessage(runRow.session_id, 'assistant', completion.content ?? '', {
             toolCallsJson: JSON.stringify(completion.toolCalls),

@@ -6,6 +6,13 @@ export interface LlmProvider {
   complete(input: { messages: LlmMessage[]; tools: ProviderToolSchema[] }): Promise<LlmCompletion>;
 }
 
+/** LLM 请求错误；retryable 标记可由 AgentService 做有限重试。 */
+export class LlmProviderError extends Error {
+  constructor(message: string, public readonly retryable: boolean) {
+    super(message);
+  }
+}
+
 function normalizeToolCalls(raw: unknown): ToolCall[] {
   if (!Array.isArray(raw)) return [];
   const calls: ToolCall[] = [];
@@ -66,21 +73,26 @@ export class OpenAiProvider implements LlmProvider {
       });
       const raw = await response.text();
       if (!response.ok) {
-        throw new Error(`LLM API HTTP ${response.status}: ${raw.slice(0, 500) || response.statusText}`);
+        throw new LlmProviderError(
+          `LLM API HTTP ${response.status}: ${raw.slice(0, 500) || response.statusText}`,
+          response.status === 429 || response.status >= 500,
+        );
       }
       let data: any;
       try {
         data = JSON.parse(raw);
       } catch {
-        throw new Error('LLM API 返回了非 JSON 响应');
+        throw new LlmProviderError('LLM API 返回了非 JSON 响应', false);
       }
       const message = data?.choices?.[0]?.message;
-      if (!message || typeof message !== 'object') throw new Error('LLM API 响应缺少 choices[0].message');
+      if (!message || typeof message !== 'object') throw new LlmProviderError('LLM API 响应缺少 choices[0].message', false);
       const content = typeof message.content === 'string' ? message.content : null;
       return { content, toolCalls: normalizeToolCalls(message.tool_calls) };
     } catch (error) {
-      if ((error as Error).name === 'AbortError') throw new Error(`LLM 请求超时（${this.options.timeoutMs}ms）`);
-      throw error;
+      if (error instanceof LlmProviderError) throw error;
+      if ((error as Error).name === 'AbortError') throw new LlmProviderError(`LLM 请求超时（${this.options.timeoutMs}ms）`, true);
+      // fetch 网络错误（DNS/连接重置/ECONNREFUSED 等）可以重试
+      throw new LlmProviderError(`LLM 请求失败：${(error as Error).message}`, true);
     } finally {
       clearTimeout(timer);
     }

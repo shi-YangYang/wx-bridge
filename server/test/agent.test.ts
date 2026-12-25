@@ -290,6 +290,53 @@ test('Agent 默认关闭/缺少 Key 时：工具目录显示 disabled，chat 返
   }
 });
 
+test('Agent LLM 重试：5xx 自动重试后成功，最终只记录一次回复', async () => {
+  let calls = 0;
+  const server = createServer((request, response) => {
+    request.resume();
+    request.on('end', () => {
+      calls += 1;
+      if (calls === 1) {
+        response.writeHead(500, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ error: 'temporary upstream failure' }));
+        return;
+      }
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '重试后成功' } }] }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as AddressInfo).port;
+  const ctx = await createTestApp({
+    overrides: {
+      agentEnabled: true,
+      agentProvider: 'openai',
+      agentBaseUrl: `http://127.0.0.1:${port}`,
+      agentApiKey: 'retry-test-key',
+      agentModel: 'test-model',
+      agentMaxRetries: 2,
+    },
+  });
+  try {
+    await createMockAccount(ctx, { profile: 'balanced' });
+    const response = await ctx.api('POST', '/api/agent/chat', {
+      conversationId: 'wxid_retry',
+      senderId: 'wxid_retry',
+      text: '请回答',
+      deliver: false,
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    assert.equal(response.json().result.reply, '重试后成功');
+    assert.equal(calls, 2);
+    const run = await ctx.api('GET', `/api/agent/runs/${response.json().result.runId}`);
+    assert.equal(run.json().run.status, 'completed');
+    assert.equal(run.json().run.steps, 1);
+  } finally {
+    await ctx.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 test('Agent 发送者白名单：未列入的 wxid 不入队，命中白名单后才触发', async () => {
   const ctx = await createTestApp({
     overrides: { agentEnabled: true, agentProvider: 'mock', agentAllowedWxids: ['wxid_allowed'] },

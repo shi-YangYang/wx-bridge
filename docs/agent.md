@@ -22,6 +22,7 @@ npm start                                                   # 或 npm run cli --
 | `WX_BRIDGE_AGENT_API_KEY` | 无 | 模型 API Key，仅从环境变量读取，不写入 SQLite/日志/仓库 |
 | `WX_BRIDGE_AGENT_MODEL` | `deepseek-chat` | 模型名 |
 | `WX_BRIDGE_AGENT_MAX_STEPS` | `6` | 单次用户消息最大 LLM/工具循环步数 |
+| `WX_BRIDGE_AGENT_MAX_RETRIES` | `2` | LLM 网络错误 / HTTP 429 / 5xx 的最大重试次数（0–10）；重试有 200ms 起的退避，4xx 参数错误不重试 |
 | `WX_BRIDGE_AGENT_TIMEOUT_MS` | `60000` | 单次 LLM 请求超时 |
 | `WX_BRIDGE_AGENT_WORKSPACE` | `<dataDir>/agent-workspace` | 文件工具与 bash 的工作目录；所有路径必须位于此目录内 |
 | `WX_BRIDGE_AGENT_TOOLS` | 空（默认安全集合） | 逗号分隔的工具白名单；`all` 或 `*` 启用全部（含 `bash`） |
@@ -114,6 +115,7 @@ curl -s -X POST http://127.0.0.1:8789/api/agent/chat \
 | `read` | 读取工作目录内 UTF-8 文件，返回带行号内容；支持 `offset`/`limit`，单次最多 2000 行、~50KB |
 | `write` | 在工作目录内创建或完整覆盖 UTF-8 文件 |
 | `edit` | 工作目录内按字面量替换；默认要求唯一匹配，`replace_all` 可全量替换 |
+| `apply_patch` | 按 DSH/Codex 风格补丁文本批量 Add/Update/Delete/Move 文件；先在内存预检整份补丁，全部通过后才落盘，hunk 不匹配或目标冲突时不改任何文件 |
 | `glob` | 在工作目录内按 glob 查找文件（返回最多 100 个，按 mtime 倒序） |
 | `grep` | 在工作目录内按正则检索文本文件内容（最多 120 条匹配） |
 | `bash` | 在工作目录内执行 `bash -c`，返回 stdout/stderr 与 `[exit code: N]`；有超时与输出截断。**默认不启用**，需 `WX_BRIDGE_AGENT_TOOLS=all` 或显式加入 `bash` |
@@ -134,10 +136,10 @@ curl -s -X POST http://127.0.0.1:8789/api/agent/chat \
 
 所有发送（最终回答与 `wx_send_message`）都只调用 `OutboxService.enqueue(source="api")`，不会绕过 `SendScheduler` / `SendGovernor`。outbox 的 `meta_json.agent` 记录 `runId / sessionId / replyToMessageId`，便于审计。若账号暂停、重复/群发守卫拦截等导致入队失败，运行记录仍为 completed，但 `delivery_error` 保存原因，不会重试直发。
 
-默认工具集（`WX_BRIDGE_AGENT_TOOLS` 为空）：
+默认工具集（`WX_BRIDGE_AGENT_TOOLS` 为空，共 13 个）：
 
 ```text
-read, write, edit, glob, grep, web_fetch,
+read, write, edit, apply_patch, glob, grep, web_fetch,
 wx_send_message, wx_list_conversations, wx_get_messages,
 wx_get_user_profile, wx_remember, wx_update_profile
 ```
@@ -159,9 +161,24 @@ WX_BRIDGE_AGENT_TOOLS='read,write,edit,glob,grep,bash,web_fetch,wx_send_message,
 WX_BRIDGE_AGENT_ENABLED=1 WX_BRIDGE_AGENT_PROVIDER=mock WX_BRIDGE_ENABLE_DEV_ROUTES=1 npm run dev
 ```
 
-自动化测试覆盖：工具 schema/路径安全/文件/bash/web_fetch、mock provider 端到端（入站→工具→outbox→持久化）、wx_* 工具、OpenAI-compatible HTTP 请求形状与两步工具回传、命令优先于 Agent、Agent 优先于规则、群聊 @、默认关闭。**未在本仓库执行真实 DeepSeek/OpenAI API 调用，也未在真实微信里运行 Agent 入站回复**；这两项需要配置真实 Key/模型后按 `docs/real-device-test.md` 验收。
+自动化测试覆盖：工具 schema/路径安全/文件/apply_patch/bash/web_fetch、mock provider 端到端（入站→工具→outbox→持久化）、wx_* 工具、OpenAI-compatible HTTP 请求形状与两步工具回传、5xx 自动重试、命令优先于 Agent、Agent 优先于规则、群聊 @、白名单与默认关闭；CLI 另有 `agent status/chat` 测试。LLM 请求遇到网络错误、429 或 5xx 时默认重试 `WX_BRIDGE_AGENT_MAX_RETRIES=2` 次（200ms、400ms 退避），400/401/403 等参数或认证错误不重试。**未在本仓库执行真实 DeepSeek/OpenAI API 调用，也未在真实微信里运行 Agent 入站回复**；这两项需要配置真实 Key/模型后按 `docs/real-device-test.md` 验收。
 
-## 7. 当前限制
+## 7. CLI 快捷操作
+
+CLI 通过管理 API 操作 Agent；`agent chat` 默认 `deliver=false`，只有 `--send` 才把最终回复入队到微信：
+
+```bash
+npm run cli -- agent status
+npm run cli -- agent tools
+npm run cli -- agent chat wxid_friend "你好，介绍一下你能做什么"
+npm run cli -- agent chat wxid_friend "请发一条通知" --send
+npm run cli -- agent sessions
+npm run cli -- agent history <sessionId>
+npm run cli -- agent run <runId>
+npm run cli -- agent reset <sessionId>
+```
+
+## 8. 当前限制
 
 - 仅文本输入输出；图片/文件/语音不进入 Agent；
 - 工具串行执行，无并行工具调用、无子 Agent、无流式输出；

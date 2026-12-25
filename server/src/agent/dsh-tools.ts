@@ -170,6 +170,225 @@ function editTool(workspace: string): AgentToolDefinition {
   };
 }
 
+interface PatchHunk {
+  header: string;
+  oldLines: string[];
+  newLines: string[];
+}
+
+interface PatchOperation {
+  kind: 'add' | 'update' | 'delete';
+  path: string;
+  moveTo?: string;
+  addLines?: string[];
+  hunks?: PatchHunk[];
+}
+
+function parseApplyPatch(input: string): PatchOperation[] {
+  const lines = input.replace(/\r\n/g, '\n').split('\n');
+  let index = 0;
+  while (index < lines.length && lines[index].trim() === '') index += 1;
+  if (lines[index] !== '*** Begin Patch') throw new Error('patch 必须以 *** Begin Patch 开头');
+  index += 1;
+  const operations: PatchOperation[] = [];
+  let ended = false;
+  while (index < lines.length) {
+    const line = lines[index];
+    if (line === '*** End Patch') {
+      ended = true;
+      index += 1;
+      break;
+    }
+    if (line.trim() === '') {
+      index += 1;
+      continue;
+    }
+    const add = /^\*\*\* Add File: (.+)$/.exec(line);
+    const update = /^\*\*\* Update File: (.+)$/.exec(line);
+    const remove = /^\*\*\* Delete File: (.+)$/.exec(line);
+    if (add) {
+      index += 1;
+      const addLines: string[] = [];
+      while (index < lines.length && !lines[index].startsWith('*** ')) {
+        if (!lines[index].startsWith('+')) throw new Error(`Add File ${add[1].trim()} 的每一行都必须以 + 开头`);
+        addLines.push(lines[index].slice(1));
+        index += 1;
+      }
+      operations.push({ kind: 'add', path: add[1].trim(), addLines });
+      continue;
+    }
+    if (remove) {
+      operations.push({ kind: 'delete', path: remove[1].trim() });
+      index += 1;
+      continue;
+    }
+    if (update) {
+      const op: PatchOperation = { kind: 'update', path: update[1].trim(), hunks: [] };
+      index += 1;
+      if (lines[index]?.startsWith('*** Move to: ')) {
+        op.moveTo = lines[index].slice('*** Move to: '.length).trim();
+        index += 1;
+      }
+      while (index < lines.length && !lines[index].startsWith('*** ')) {
+        let header = '';
+        if (lines[index].startsWith('@@')) {
+          header = lines[index];
+          index += 1;
+        }
+        const oldLines: string[] = [];
+        const newLines: string[] = [];
+        while (index < lines.length && !lines[index].startsWith('*** ') && !lines[index].startsWith('@@')) {
+          const directive = lines[index];
+          if (directive.startsWith(' ')) {
+            oldLines.push(directive.slice(1));
+            newLines.push(directive.slice(1));
+          } else if (directive.startsWith('-')) {
+            oldLines.push(directive.slice(1));
+          } else if (directive.startsWith('+')) {
+            newLines.push(directive.slice(1));
+          } else if (directive === '') {
+            index += 1;
+            break;
+          } else {
+            throw new Error(`Update File ${op.path} 包含无法识别的行：${directive}`);
+          }
+          index += 1;
+        }
+        if (oldLines.length > 0 || newLines.length > 0 || header) {
+          if (oldLines.length === 0) throw new Error(`Update File ${op.path} 的 hunk 至少需要一行上下文或 - 行`);
+          op.hunks!.push({ header, oldLines, newLines });
+        }
+      }
+      operations.push(op);
+      continue;
+    }
+    throw new Error(`无法识别的 patch 行：${line}`);
+  }
+  if (!ended) throw new Error('patch 缺少 *** End Patch');
+  if (lines.slice(index).some((line) => line.trim() !== '')) throw new Error('*** End Patch 之后不能有内容');
+  if (operations.length === 0) throw new Error('patch 没有任何文件操作');
+  return operations;
+}
+
+function applyHunks(filePath: string, original: string, hunks: PatchHunk[]): string {
+  const hadTrailingNewline = original.endsWith('\n');
+  const lines = original.split('\n');
+  if (hadTrailingNewline) lines.pop();
+  for (const hunk of hunks) {
+    let matchIndex = -1;
+    let matches = 0;
+    for (let i = 0; i + hunk.oldLines.length <= lines.length; i += 1) {
+      let equal = true;
+      for (let j = 0; j < hunk.oldLines.length; j += 1) {
+        if (lines[i + j] !== hunk.oldLines[j]) {
+          equal = false;
+          break;
+        }
+      }
+      if (equal) {
+        matches += 1;
+        matchIndex = i;
+      }
+    }
+    if (matches === 0) throw new Error(`patch hunk 不匹配 ${filePath}${hunk.header ? `（${hunk.header}）` : ''}`);
+    if (matches > 1) throw new Error(`patch hunk 在 ${filePath} 中匹配到 ${matches} 处，请补充上下文`);
+    lines.splice(matchIndex, hunk.oldLines.length, ...hunk.newLines);
+  }
+  const text = lines.join('\n');
+  return hadTrailingNewline ? `${text}\n` : text;
+}
+
+function applyPatchTool(workspace: string): AgentToolDefinition {
+  return {
+    name: 'apply_patch',
+    description:
+      'Apply a patch to files inside the agent workspace. Supports Add File, Update File (+ optional Move to), and Delete File with context/add/remove hunks. The whole patch is checked and applied atomically in memory before writing.',
+    parameters: {
+      type: 'object',
+      properties: {
+        input: {
+          type: 'string',
+          description:
+            'Patch text beginning with *** Begin Patch and ending with *** End Patch. File sections use *** Add File: path, *** Update File: path (optional *** Move to: path), or *** Delete File: path; hunks use leading space (context), - (remove), + (add), and optional @@ headers.',
+        },
+      },
+      required: ['input'],
+    },
+    source: 'dsh-sdk',
+    async execute(args: JsonObject): Promise<string> {
+      const input = toolArgString(args, 'input')!;
+      const operations = parseApplyPatch(input);
+      const states = new Map<string, { exists: boolean; content: string }>();
+      const touched = new Set<string>();
+      const summary = new Map<string, string>();
+      const load = (file: string) => {
+        if (!states.has(file)) {
+          if (fs.existsSync(file)) {
+            if (!fs.statSync(file).isFile()) throw new Error(`不是普通文件：${displayPath(workspace, file)}`);
+            states.set(file, { exists: true, content: fs.readFileSync(file, 'utf8') });
+          } else {
+            states.set(file, { exists: false, content: '' });
+          }
+        }
+        return states.get(file)!;
+      };
+      const relative = (file: string) => displayPath(workspace, file);
+      for (const op of operations) {
+        const absolute = resolveInWorkspace(workspace, op.path);
+        if (op.kind === 'add') {
+          const current = load(absolute);
+          if (current.exists) throw new Error(`Add File 目标已存在：${relative(absolute)}`);
+          const addLines = op.addLines ?? [];
+          states.set(absolute, { exists: true, content: addLines.length > 0 ? `${addLines.join('\n')}\n` : '' });
+          touched.add(absolute);
+          summary.set(relative(absolute), 'A');
+        } else if (op.kind === 'delete') {
+          const current = load(absolute);
+          if (!current.exists) throw new Error(`Delete File 目标不存在：${relative(absolute)}`);
+          states.set(absolute, { exists: false, content: '' });
+          touched.add(absolute);
+          summary.set(relative(absolute), 'D');
+        } else {
+          const current = load(absolute);
+          if (!current.exists) throw new Error(`Update File 目标不存在：${relative(absolute)}`);
+          const updated = applyHunks(relative(absolute), current.content, op.hunks ?? []);
+          if (op.moveTo) {
+            const destination = resolveInWorkspace(workspace, op.moveTo);
+            const target = load(destination);
+            if (target.exists) throw new Error(`Move to 目标已存在：${relative(destination)}`);
+            states.set(destination, { exists: true, content: updated });
+            states.set(absolute, { exists: false, content: '' });
+            touched.add(destination);
+            touched.add(absolute);
+            summary.set(relative(absolute), 'D');
+            summary.set(relative(destination), 'M');
+          } else {
+            states.set(absolute, { exists: true, content: updated });
+            touched.add(absolute);
+            summary.set(relative(absolute), 'M');
+          }
+        }
+      }
+      // 预检全部通过后才落盘
+      for (const file of touched) {
+        const state = states.get(file)!;
+        if (state.exists) {
+          fs.mkdirSync(path.dirname(file), { recursive: true });
+          fs.writeFileSync(file, state.content, 'utf8');
+        } else {
+          try {
+            fs.unlinkSync(file);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          }
+        }
+      }
+      const lines = [...summary.entries()].map(([file, kind]) => `${kind} ${file}`);
+      return `Success. Updated the following files:\n${lines.join('\n')}`;
+    },
+  };
+}
+
 function globTool(workspace: string): AgentToolDefinition {
   return {
     name: 'glob',
@@ -381,6 +600,7 @@ export function createDshTools(workspace: string): AgentToolDefinition[] {
     readTool(workspace),
     writeTool(workspace),
     editTool(workspace),
+    applyPatchTool(workspace),
     globTool(workspace),
     grepTool(workspace),
     bashTool(workspace),

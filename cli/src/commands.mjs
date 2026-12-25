@@ -27,6 +27,7 @@ const BOOLEAN_FLAGS = new Set([
   'no-qr',
   'no-saved',
   'no-self',
+  'send',
   'help',
   'version',
 ]);
@@ -686,6 +687,121 @@ async function cmdChats(config, flags) {
   return 0;
 }
 
+async function cmdAgent(config, positionals, flags) {
+  const action = positionals[1] || 'status';
+  if (!(await pingCore(config))) throw new Error('wx-bridge 核心未运行，请先运行 `wx-bridge up` 或 `npm start`。');
+  if (action === 'status' || action === 'tools') {
+    const { json } = await adminApi(config, '/api/agent/tools');
+    if (flags.json) {
+      out(JSON.stringify(json, null, 2));
+      return 0;
+    }
+    out(`Agent  ${json.enabled ? '已启用' : '未启用'}  provider=${json.provider?.name || '-'}${json.provider?.model ? ` / ${json.provider.model}` : ''}`);
+    if (json.provider?.baseUrl) out(`Base URL  ${json.provider.baseUrl}`);
+    const tools = json.tools || [];
+    if (action === 'tools') {
+      for (const tool of tools) out(`${tool.name}  [${tool.source}]  ${truncate(tool.description, 140)}`);
+    } else {
+      out(`工具（${tools.length}）：${tools.map((tool) => tool.name).join(', ')}`);
+    }
+    if (!json.enabled) out('启用方式：设置 WX_BRIDGE_AGENT_API_KEY 后重启核心（或 WX_BRIDGE_AGENT_PROVIDER=mock 用于本地测试）。');
+    return 0;
+  }
+  if (action === 'chat') {
+    const conversationId = positionals[2];
+    const text = (flags.text !== undefined && flags.text !== true ? String(flags.text) : positionals.slice(3).join(' ')).trim();
+    if (!conversationId || !text) {
+      throw new Error('用法：wx-bridge agent chat <会话ID> <文本...> [--send] [--sender wxid] [--name 昵称] [--account ID] [--timeout 180] [--json]');
+    }
+    const body = { conversationId, text, deliver: flags.send === true };
+    if (flags.sender && flags.sender !== true) body.senderId = String(flags.sender);
+    if (flags.name && flags.name !== true) body.senderName = String(flags.name);
+    if (flags.account && flags.account !== true) body.accountId = String(flags.account);
+    const timeoutSec = Math.min(900, Math.max(5, Number(flags.timeout || 180)));
+    const { json } = await adminApi(config, '/api/agent/chat', { method: 'POST', body, timeoutMs: timeoutSec * 1000 });
+    const result = json?.result ?? json;
+    if (flags.json) {
+      out(JSON.stringify(result, null, 2));
+      return 0;
+    }
+    out(result.reply || '');
+    out(
+      `runId=${result.runId}  sessionId=${result.sessionId}  steps=${result.steps}` +
+        `${result.outboxId ? `  outbox=${result.outboxId}` : ''}` +
+        `${result.deliveryError ? `  delivery_error=${result.deliveryError}` : ''}`,
+    );
+    for (const call of result.toolCalls || []) {
+      out(`tool ${call.ok ? 'ok' : 'failed'}  ${call.name}  ${truncate(call.output, 160)}`);
+    }
+    return 0;
+  }
+  if (action === 'sessions') {
+    const query = new URLSearchParams();
+    if (flags.account && flags.account !== true) query.set('accountId', String(flags.account));
+    query.set('limit', String(Math.min(200, Math.max(1, Number(flags.limit || 50)))));
+    const { json } = await adminApi(config, `/api/agent/sessions?${query.toString()}`);
+    const sessions = json.sessions || [];
+    if (flags.json) {
+      out(JSON.stringify(sessions, null, 2));
+      return 0;
+    }
+    for (const session of sessions) {
+      out(
+        `${session.id}  ${session.accountId}  ${session.conversationId} [${session.conversationType}]` +
+          `  messages=${session.messageCount}  last=${formatTime(session.lastMessageAt)}`,
+      );
+    }
+    if (sessions.length === 0) out('暂无 Agent 会话');
+    return 0;
+  }
+  if (action === 'history') {
+    const sessionId = positionals[2];
+    if (!sessionId) throw new Error('用法：wx-bridge agent history <sessionId> [--limit 100] [--json]');
+    const limit = Math.min(500, Math.max(1, Number(flags.limit || 100)));
+    const { json } = await adminApi(config, `/api/agent/sessions/${encodeURIComponent(sessionId)}/messages?limit=${limit}`);
+    const messages = json.messages || [];
+    if (flags.json) {
+      out(JSON.stringify(messages, null, 2));
+      return 0;
+    }
+    for (const message of messages) {
+      if (message.role === 'assistant' && message.toolCalls?.length) {
+        out(`[assistant] ${message.content || ''}  → tool ${message.toolCalls.map((call) => call.function?.name).join(', ')}`);
+      } else if (message.role === 'tool') {
+        out(`[tool ${message.name || ''}] ${truncate(message.content, 400)}`);
+      } else {
+        out(`[${message.role}] ${truncate(message.content, 400)}`);
+      }
+    }
+    if (messages.length === 0) out('该会话暂无消息');
+    return 0;
+  }
+  if (action === 'reset') {
+    const sessionId = positionals[2];
+    if (!sessionId) throw new Error('用法：wx-bridge agent reset <sessionId>');
+    await adminApi(config, `/api/agent/sessions/${encodeURIComponent(sessionId)}/reset`, { method: 'POST', body: {} });
+    out(`已重置 Agent 会话：${sessionId}`);
+    return 0;
+  }
+  if (action === 'run') {
+    const runId = positionals[2];
+    if (!runId) throw new Error('用法：wx-bridge agent run <runId>');
+    const { json } = await adminApi(config, `/api/agent/runs/${encodeURIComponent(runId)}`);
+    if (flags.json) {
+      out(JSON.stringify(json.run, null, 2));
+      return 0;
+    }
+    const run = json.run;
+    out(`${run.id}  ${run.status}  steps=${run.steps}  conversation=${run.conversationId}`);
+    if (run.reply) out(`reply: ${truncate(run.reply, 400)}`);
+    if (run.error) out(`error: ${run.error}`);
+    if (run.outboxId) out(`outbox: ${run.outboxId}`);
+    if (run.deliveryError) out(`delivery_error: ${run.deliveryError}`);
+    return 0;
+  }
+  throw new Error(`未知 agent 子命令：${action}（可用 status / tools / chat / sessions / history / reset / run）`);
+}
+
 async function cmdRules(config, positionals, flags) {
   if (!(await pingCore(config))) throw new Error('wx-bridge 核心未运行，请先运行 `wx-bridge up`。');
   const action = positionals[1] || 'list';
@@ -788,6 +904,13 @@ function printHelp() {
   up                    启动本地原生协议 daemon / sidecar / 核心，不需要重新扫码
   status                查看核心、原生协议、sidecar 与微信账号在线状态
   onebot                OneBot v11 接入地址与 Access Token（--show-token / --json）
+  agent [status|tools] 查看 Agent 启用状态/工具
+  agent chat <会话ID> <文本...> [--send] [--sender wxid] [--name 昵称] [--json]
+                        同步运行一次服务端 Agent；--send 将最终回复入队微信
+  agent sessions [--account ID] [--limit 50] [--json]
+  agent history <sessionId> [--limit 100] [--json]
+  agent reset <sessionId>
+  agent run <runId>
   down                  停止由 CLI 启动的 sidecar / 核心 / daemon
   send <会话ID> <文本>  经 outbox + Governor 发送文本并等待结果
   messages              查看消息（--to <会话ID> --limit <数量> --json）
@@ -810,6 +933,7 @@ function printHelp() {
   wx-bridge login
   wx-bridge status
   wx-bridge onebot --show-token
+  wx-bridge agent chat wxid_friend "你好，介绍一下你能做什么"
   wx-bridge chats
   wx-bridge users --no-self
   wx-bridge db info
@@ -843,6 +967,8 @@ export async function run(argv) {
       return cmdStatus(config);
     case 'onebot':
       return cmdOnebot(config, flags);
+    case 'agent':
+      return cmdAgent(config, positionals, flags);
     case 'down':
     case 'stop':
       return cmdDown(config);

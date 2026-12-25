@@ -6,6 +6,7 @@ export const DEFAULT_AGENT_TOOL_NAMES: readonly string[] = [
   'read',
   'write',
   'edit',
+  'apply_patch',
   'glob',
   'grep',
   'web_fetch',

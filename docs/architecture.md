@@ -215,7 +215,7 @@ OneBot 事件由 `EventBus` 的入站 `message` 事件转换（`message.private`
 入站优先级为：内置命令 → AgentService → RuleService。Agent 在 provider 可用时只接受文本入站；群聊需 @，
 同一 `(accountId, conversationId)` 串行运行；最终回复与 `wx_send_message` 工具都调用
 `OutboxService.enqueue(source=api)`，不新增发送旁路。工具注册表位于 `server/src/agent/`，包含 DSH 风格
-`read/write/edit/glob/grep/web_fetch`、可选 `bash` 和 wx-bridge 的 `wx_*` 工具；默认不启用 `bash`。
+`read/write/edit/apply_patch/glob/grep/web_fetch`、可选 `bash` 和 wx-bridge 的 `wx_*` 工具；默认不启用 `bash`。
 
 错误统一格式：`{ "error": { "code": "机器可读码", "message": "中文说明", "details"?: … } }`。常见状态码：400 缺少参数、401 未认证、404 不存在、409 账号暂停/停用或队列状态不允许、422 校验失败（zod）、429 守卫拦截（`details.outboxId` 指向被拦截的 outbox 记录）。
 

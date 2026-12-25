@@ -31,6 +31,7 @@ export interface AppConfig {
   agentApiKey?: string;
   agentModel: string;
   agentMaxSteps: number;
+  agentMaxRetries: number;
   agentTimeoutMs: number;
   agentWorkspace: string;
   agentTools: string[];
@@ -109,6 +110,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
   const agentWorkspace = agentWorkspaceRaw
     ? (path.isAbsolute(agentWorkspaceRaw) ? agentWorkspaceRaw : path.resolve(REPO_ROOT, agentWorkspaceRaw))
     : path.join(dataDir, 'agent-workspace');
+  const agentMaxRetriesRaw = env.WX_BRIDGE_AGENT_MAX_RETRIES;
+  let agentMaxRetries = 2;
+  if (agentMaxRetriesRaw !== undefined && agentMaxRetriesRaw !== '') {
+    const parsed = Number(agentMaxRetriesRaw);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > 10) {
+      throw new Error(`WX_BRIDGE_AGENT_MAX_RETRIES must be an integer between 0 and 10, got "${agentMaxRetriesRaw}"`);
+    }
+    agentMaxRetries = parsed;
+  }
   const config: AppConfig = {
     port: positiveInt(env.WX_BRIDGE_PORT, 8787, 'WX_BRIDGE_PORT'),
     host: env.WX_BRIDGE_HOST || '127.0.0.1',
@@ -134,6 +144,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     agentApiKey,
     agentModel: (env.WX_BRIDGE_AGENT_MODEL || 'deepseek-chat').trim(),
     agentMaxSteps: positiveInt(env.WX_BRIDGE_AGENT_MAX_STEPS, 6, 'WX_BRIDGE_AGENT_MAX_STEPS'),
+    agentMaxRetries,
     agentTimeoutMs: positiveInt(env.WX_BRIDGE_AGENT_TIMEOUT_MS, 60000, 'WX_BRIDGE_AGENT_TIMEOUT_MS'),
     agentWorkspace,
     agentTools: list(env.WX_BRIDGE_AGENT_TOOLS),

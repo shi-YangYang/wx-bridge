@@ -191,6 +191,27 @@ function startFakeCore(config, adminToken) {
         });
         return;
       }
+      if (request.method === 'GET' && request.url === '/api/agent/tools') {
+        send(200, {
+          enabled: true,
+          configured: true,
+          provider: { name: 'mock', model: 'mock-model', baseUrl: null },
+          tools: [{ name: 'read', description: 'Read a file', source: 'dsh-sdk' }],
+        });
+        return;
+      }
+      if (request.method === 'POST' && request.url === '/api/agent/chat') {
+        send(200, {
+          result: {
+            runId: 'arun_test',
+            sessionId: 'asess_test',
+            reply: `收到：${body?.text}`,
+            steps: 1,
+            toolCalls: [],
+          },
+        });
+        return;
+      }
       if (request.method === 'GET' && request.url === '/api/v1/outbox/out_test') {
         send(200, { outbox: { id: 'out_test', status: 'sent', decision: 'send', reason: 'proactive', attempts: 1 } });
         return;
@@ -308,4 +329,30 @@ test('CLI onebot：离线输出 OneBot v11 地址与独立 access token', () => 
   assert.match(info.forwardWs, /^ws:\/\/.+\/onebot\/v11\/ws$/);
   assert.match(info.accessToken, /^ob_/);
   assert.equal(info.tokenFile, `${env.WX_BRIDGE_CLI_CONFIG_DIR}/secrets/onebot.token`);
+});
+
+test('CLI agent：status 与 chat（--send）调用服务端 Agent API', async () => {
+  const { env, root } = tempEnv();
+  const loaded = loadConfig({ env, home: root, create: true });
+  const fake = await startFakeCore(loaded.config, loaded.secrets.adminToken);
+  loaded.config.core.url = `http://127.0.0.1:${fake.port}`;
+  loaded.config.core.port = fake.port;
+  saveConfig(loaded.config, loaded.paths);
+  try {
+    const status = await runCliAsync(['agent', 'status', '--json'], { ...process.env, ...env });
+    assert.equal(status.status, 0, status.stderr || status.stdout);
+    assert.equal(JSON.parse(status.stdout).provider.name, 'mock');
+    const chat = await runCliAsync(
+      ['agent', 'chat', 'wxid_friend', '你好', '--send', '--json'],
+      { ...process.env, ...env },
+    );
+    assert.equal(chat.status, 0, chat.stderr || chat.stdout);
+    const result = JSON.parse(chat.stdout);
+    assert.equal(result.reply, '收到：你好');
+    const call = fake.calls.find((entry) => entry.method === 'POST' && entry.url === '/api/agent/chat');
+    assert.ok(call);
+    assert.deepEqual(call.body, { conversationId: 'wxid_friend', text: '你好', deliver: true });
+  } finally {
+    await new Promise((resolve) => fake.server.close(resolve));
+  }
 });
