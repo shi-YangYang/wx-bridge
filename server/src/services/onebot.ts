@@ -14,7 +14,8 @@ import type { MessageService } from './messages.js';
 import type { OutboxService } from './outbox.js';
 import { constantTimeEqual } from './tokens.js';
 import type { UserService } from './users.js';
-import { storeUploadedMedia } from './media.js';
+import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, VOICE_EXTENSIONS, storeUploadedMedia } from './media.js';
+import { downloadRemoteMedia } from './remote-media.js';
 
 export type JsonObject = Record<string, unknown>;
 
@@ -656,7 +657,7 @@ export class OneBotService {
     return event;
   }
 
-  private messageParts(account: Account, params: JsonObject): OutgoingPayload[] {
+  private async messageParts(account: Account, params: JsonObject): Promise<OutgoingPayload[]> {
     const raw = params.message;
     const segments: OutgoingSegment[] = [];
     if (typeof raw === 'string') {
@@ -720,7 +721,7 @@ export class OneBotService {
       else if (segment.type === 'at') textBuffer += this.atText(account, segment.qq);
       else if (segment.type === 'media') {
         flushText();
-        parts.push({ kind: segment.kind, mediaPath: this.resolveOneBotMedia(segment.kind, segment.data) });
+        parts.push({ kind: segment.kind, mediaPath: await this.resolveOneBotMedia(segment.kind, segment.data) });
       }
     }
     flushText();
@@ -728,8 +729,8 @@ export class OneBotService {
     return parts;
   }
 
-  /** OneBot 媒体段的 file：支持 base64://、data:...;base64 与允许目录内绝对路径/file://；不支持远端 URL。 */
-  private resolveOneBotMedia(kind: 'image' | 'file' | 'voice' | 'video', data: JsonObject): string {
+  /** OneBot 媒体段的 file：支持 base64://、data:...;base64、允许目录内本地路径/file:// 与公网 http(s) URL。 */
+  private async resolveOneBotMedia(kind: 'image' | 'file' | 'voice' | 'video', data: JsonObject): Promise<string> {
     const file = String(data.file ?? '').trim();
     if (!file) throw new OneBotActionError(102, `${kind} 消息段缺少 file`, 'invalid_media_segment');
     const explicitName = String(data.name || data.filename || '').trim();
@@ -769,7 +770,19 @@ export class OneBotService {
       return stored.mediaPath;
     }
     if (/^https?:\/\//i.test(file)) {
-      throw new OneBotActionError(102, 'OneBot 媒体暂不支持 http(s) URL；请使用 base64://、data: 或服务端允许目录内的本地路径', 'unsupported_segment');
+      let downloaded;
+      try {
+        downloaded = await downloadRemoteMedia(file, { maxBytes: this.deps.config.mediaMaxBytes, timeoutMs: 15_000 });
+      } catch (error) {
+        throw new OneBotActionError(102, `OneBot 远程媒体下载失败：${(error as Error).message}`, 'remote_media_failed');
+      }
+      const fileName = explicitName || this.inferRemoteFileName(kind, downloaded.finalUrl, downloaded.contentType);
+      const stored = storeUploadedMedia(this.deps.config, {
+        fileName,
+        kind,
+        contentBase64: downloaded.bytes.toString('base64'),
+      });
+      return stored.mediaPath;
     }
     if (file.startsWith('file://') || file.startsWith('file:/')) {
       try {
@@ -788,6 +801,38 @@ export class OneBotService {
       throw new OneBotActionError(102, 'OneBot 媒体本地路径必须是绝对路径或 file:// URI；也可使用 base64://', 'invalid_media_segment');
     }
     return file;
+  }
+
+  private inferRemoteFileName(kind: 'image' | 'file' | 'voice' | 'video', finalUrl: string, contentType: string): string {
+    const mimeExt: Record<string, string> = {
+      'image/png': '.png', 'image/jpeg': '.jpg', 'image/jpg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp',
+      'audio/mpeg': '.mp3', 'audio/mp3': '.mp3', 'audio/wav': '.wav', 'audio/x-wav': '.wav', 'audio/amr': '.amr',
+      'audio/mp4': '.m4a', 'audio/m4a': '.m4a', 'audio/ogg': '.ogg', 'audio/silk': '.silk',
+      'video/mp4': '.mp4',
+      'application/pdf': '.pdf', 'text/plain': '.txt', 'application/zip': '.zip', 'application/json': '.json', 'text/csv': '.csv',
+    };
+    const extByMime = mimeExt[contentType] || '';
+    let urlBase = '';
+    try {
+      urlBase = path.posix.basename(decodeURIComponent(new URL(finalUrl).pathname));
+    } catch {
+      urlBase = '';
+    }
+    const urlExt = path.extname(urlBase).toLowerCase();
+    if (kind === 'image') {
+      if (urlBase && IMAGE_EXTENSIONS.has(urlExt)) return urlBase.slice(0, 100);
+      return `onebot-image${IMAGE_EXTENSIONS.has(extByMime) ? extByMime : '.png'}`;
+    }
+    if (kind === 'voice') {
+      if (urlBase && VOICE_EXTENSIONS.has(urlExt)) return urlBase.slice(0, 100);
+      return `onebot-voice${VOICE_EXTENSIONS.has(extByMime) ? extByMime : '.silk'}`;
+    }
+    if (kind === 'video') {
+      if (urlBase && VIDEO_EXTENSIONS.has(urlExt)) return urlBase.slice(0, 100);
+      return 'onebot-video.mp4';
+    }
+    if (urlBase && urlExt && urlBase.length <= 120) return urlBase;
+    return `onebot-file${extByMime || '.bin'}`;
   }
 
   private atText(account: Account, target: unknown): string {
@@ -843,23 +888,23 @@ export class OneBotService {
     return { message_id: this.outboxRowId(ids[0]) };
   }
 
-  private sendPrivateMsg(params: JsonObject): { message_id: number } {
+  private async sendPrivateMsg(params: JsonObject): Promise<{ message_id: number }> {
     const account = this.resolveAccount()!;
     if (params.user_id === undefined || params.user_id === null) {
       throw new OneBotActionError(100, '缺少 user_id', 'missing_user_id');
     }
     const wxid = this.resolveEntity(account.id, 'user', params.user_id);
     if (!wxid) throw new OneBotActionError(104, '用户不存在', 'user_not_found');
-    return this.sendToConversation(account, wxid, this.messageParts(account, params), 'send_private_msg');
+    return this.sendToConversation(account, wxid, await this.messageParts(account, params), 'send_private_msg');
   }
 
-  private sendGroupMsg(params: JsonObject): { message_id: number } {
+  private async sendGroupMsg(params: JsonObject): Promise<{ message_id: number }> {
     const account = this.resolveAccount()!;
     const group = this.requireGroup(account, params);
-    return this.sendToConversation(account, group.conversationId, this.messageParts(account, params), 'send_group_msg');
+    return this.sendToConversation(account, group.conversationId, await this.messageParts(account, params), 'send_group_msg');
   }
 
-  private sendMsg(params: JsonObject): { message_id: number } {
+  private async sendMsg(params: JsonObject): Promise<{ message_id: number }> {
     if (params.message_type === 'group' || params.group_id !== undefined) return this.sendGroupMsg(params);
     if (params.message_type === 'private' || params.user_id !== undefined) return this.sendPrivateMsg(params);
     throw new OneBotActionError(100, 'send_msg 需要 user_id 或 group_id', 'missing_target');

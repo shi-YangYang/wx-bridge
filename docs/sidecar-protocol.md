@@ -138,7 +138,7 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 
 ### `POST /media`
 
-按需下载一条消息的附件（图片/文件/语音/视频）并返回 Base64；供核心 Agent `wx_get_media` 等显式调用，不是自动拉取。**v1 向后兼容新增端点**，旧侧车未实现时核心会得到 404 并报告不支持。
+按需下载一条消息的附件（图片/文件/语音/视频）并返回 Base64。核心 Agent 运行时会自动调用：图片以 `image_url` 送入多模态模型，文件/语音/视频保存到 Agent `inbox/`；`wx_get_media` 仍可显式调用下载任意附件。**v1 向后兼容新增端点**，旧侧车未实现时核心会得到 404 并报告不支持。
 
 请求：
 

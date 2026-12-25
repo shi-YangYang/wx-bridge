@@ -183,7 +183,7 @@ curl -X POST http://127.0.0.1:8787/api/accounts \
 
 ### 已知限制（如实说明）
 
-- **媒体范围**：本适配器支持发送文本、图片、文件、语音与视频（其中媒体扩展名/签名由核心校验；OneBot record→voice、video→video）。入站图片由核心自动经 `/media` 下载并送入多模态 Agent，其他入站媒体入库为对应 kind 并可按需通过 `POST /media` 下载（由核心 `wx_get_media` 写入 Agent 工作目录 `inbox/`）。媒体 caption 由核心作为独立文本 outbox 项发送，不随媒体请求；wx-bridge 的 outbox 支持 `kind=text|image|file|voice|video`，媒体仍经过 outbox / SendGovernor 与文件哈希守卫。
+- **媒体范围**：本适配器支持发送文本、图片、文件、语音与视频（其中媒体扩展名/签名由核心校验；OneBot record→voice、video→video）。入站图片由核心自动经 `/media` 下载并送入多模态 Agent；入站文件/语音/视频在 Agent 启用时也会自动保存到 Agent `inbox/`，`wx_get_media` 仍可按需下载。媒体 caption 由核心作为独立文本 outbox 项发送，不随媒体请求；wx-bridge 的 outbox 支持 `kind=text|image|file|voice|video`，媒体仍经过 outbox / SendGovernor 与文件哈希守卫。
 - **依赖 `wx` CLI 的 JSON 契约**：上游 CLI 字段改变时需要更新 `AgentWechatDriver` 的映射与测试；版本固定为 4.15.0。
 - **SSE 无事件回放**：消息 watcher 的游标文件保证 sidecar 进程重启后能从游标续读；但如果只有 SSE 客户端短暂断开、
   sidecar 进程仍存活，断开期间的实时事件不会重播。核心重连后会依靠健康检查恢复账号在线；短暂窗口内的消息可能

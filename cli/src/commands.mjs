@@ -477,11 +477,14 @@ async function cmdSend(config, positionals, flags) {
   const to = positionals[1];
   const imageFlag = flags.image !== undefined && flags.image !== true ? String(flags.image) : null;
   const fileFlag = flags.file !== undefined && flags.file !== true ? String(flags.file) : null;
-  if (imageFlag && fileFlag) throw new Error('一次只能发送一张图片或一个文件（--image 与 --file 不能同时使用）');
+  const voiceFlag = flags.voice !== undefined && flags.voice !== true ? String(flags.voice) : null;
+  const videoFlag = flags.video !== undefined && flags.video !== true ? String(flags.video) : null;
+  const mediaFlags = [imageFlag, fileFlag, voiceFlag, videoFlag].filter(Boolean);
+  if (mediaFlags.length > 1) throw new Error('一次只能发送一个媒体文件（--image / --file / --voice / --video 不能同时使用）');
   let text = flags.text !== undefined && flags.text !== true ? String(flags.text) : positionals.slice(2).join(' ');
-  const kind = imageFlag ? 'image' : fileFlag ? 'file' : 'text';
+  const kind = imageFlag ? 'image' : fileFlag ? 'file' : voiceFlag ? 'voice' : videoFlag ? 'video' : 'text';
   if (!to || (kind === 'text' && !text.trim())) {
-    throw new Error('用法：wx-bridge send <conversationId> <文本> [--no-wait] [--timeout 30] [--idempotency-key KEY]\n      wx-bridge send <conversationId> --image <图片路径> [--text 说明]\n      wx-bridge send <conversationId> --file <文件路径> [--text 说明]');
+    throw new Error('用法：wx-bridge send <conversationId> <文本> [--no-wait] [--timeout 30] [--idempotency-key KEY]\n      wx-bridge send <conversationId> --image <图片路径> [--text 说明]\n      wx-bridge send <conversationId> --file <文件路径> [--text 说明]\n      wx-bridge send <conversationId> --voice <语音路径> [--text 说明]\n      wx-bridge send <conversationId> --video <视频路径> [--text 说明]');
   }
   if (!(await pingCore(config))) throw new Error('wx-bridge 核心未运行，请先运行 `wx-bridge up`。');
   const account = await findBridgeAccount(config);
@@ -492,14 +495,15 @@ async function cmdSend(config, positionals, flags) {
       : `cli_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
   const body = { accountId: account.id, conversationId: to, text };
   if (kind !== 'text') {
-    const sourcePath = path.resolve(kind === 'image' ? imageFlag : fileFlag);
+    const rawMediaPath = imageFlag || fileFlag || voiceFlag || videoFlag;
+    const sourcePath = path.resolve(rawMediaPath);
     if (!fs.existsSync(sourcePath) || !fs.statSync(sourcePath).isFile()) {
       throw new Error(`媒体文件不存在或不是普通文件：${sourcePath}`);
     }
     // 核心只接受 Agent 工作目录/媒体目录内的文件；CLI 把用户文件复制进私有媒体目录后入队
     const mediaDir = path.join(config.core.dataDir, 'media');
     fs.mkdirSync(mediaDir, { recursive: true, mode: 0o700 });
-    const safeName = path.basename(sourcePath).replace(/[^A-Za-z0-9._-]/g, '_').slice(-80) || (kind === 'image' ? 'image' : 'file');
+    const safeName = path.basename(sourcePath).replace(/[^A-Za-z0-9._-]/g, '_').slice(-80) || kind;
     const mediaPath = path.join(mediaDir, `cli_${Date.now()}_${safeName}`);
     fs.copyFileSync(sourcePath, mediaPath);
     try {
@@ -966,7 +970,7 @@ function printHelp() {
   agent runs [--account ID] [--session ID] [--limit 30] [--json]
   down                  停止由 CLI 启动的 sidecar / 核心 / daemon
   send <会话ID> <文本>  经 outbox + Governor 发送文本并等待结果
-  send <会话ID> --image <路径> [--text 说明]  /  --file <路径>
+  send <会话ID> --image/--file/--voice/--video <路径> [--text 说明]
                         发送图片或文件（先复制到私有媒体目录再入队）
   messages              查看消息（--to <会话ID> --limit <数量> --json）
   users                 查看自有 SQLite 用户目录（wxid 为主，--no-self / --search / --limit / --json）

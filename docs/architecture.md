@@ -37,7 +37,7 @@ wx-bridge 是一个单进程、自托管的 Node.js 服务，前端为同源托�
                        └──────────────────────────┘
 ```
 
-`server/src/db/` 使用 Node 24 内置 `node:sqlite`（`DatabaseSync`，WAL，外键开启）；迁移为 `PRAGMA user_version` 驱动的有序 SQL 列表（`migrations.ts`），每个迁移在事务中执行。数据库文件默认 `data/wx-bridge.sqlite`（CLI 管理时为 `~/.local/share/wx-bridge/core/wx-bridge.sqlite`）。当前 schema 版本 9（v2 新增 `rule_once` 表与 `webhook_deliveries.next_attempt_at` 持久化重试计划；v3 新增以 `(account_id, wxid)` 为主键的 `users` 用户目录、旧消息回填与消息插入触发器；v4 新增 `users` 的 `note/tags_json/profile_json` 与 `user_memories` 用户记忆表；v5 新增 `onebot_entities` OneBot v11 数字 ID 映射表；v6 新增 `agent_sessions`、`agent_messages`、`agent_runs`；v7 重建 `outbox`，扩展 `kind` 为 `text/image/file` 并增加 `media_path`；v8 为 `messages` 增加 `media_path` 供出站图片预览；v9 扩展 `outbox.kind` 支持 `voice/video`）。
+`server/src/db/` 使用 Node 24 内置 `node:sqlite`（`DatabaseSync`，WAL，外键开启）；迁移为 `PRAGMA user_version` 驱动的有序 SQL 列表（`migrations.ts`），每个迁移在事务中执行。数据库文件默认 `data/wx-bridge.sqlite`（CLI 管理时为 `~/.local/share/wx-bridge/core/wx-bridge.sqlite`）。当前 schema 版本 10（v2 新增 `rule_once` 表与 `webhook_deliveries.next_attempt_at` 持久化重试计划；v3 新增以 `(account_id, wxid)` 为主键的 `users` 用户目录、旧消息回填与消息插入触发器；v4 新增 `users` 的 `note/tags_json/profile_json` 与 `user_memories` 用户记忆表；v5 新增 `onebot_entities` OneBot v11 数字 ID 映射表；v6 新增 `agent_sessions`、`agent_messages`、`agent_runs`；v7 重建 `outbox`，扩展 `kind` 为 `text/image/file` 并增加 `media_path`；v8 为 `messages` 增加 `media_path` 供出站图片预览；v9 扩展 `outbox.kind` 支持 `voice/video`；v10 为 `agent_runs` 增加 `attachment_message_ids` 保存运行附件 ID 以支持多轮图片上下文）。
 
 ## 2. 关键数据流
 
@@ -175,7 +175,7 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 | `GET /api/conversations?accountId=&limit=` | 会话列表（最后一条消息） |
 | `GET /api/messages?accountId=&conversationId=&direction=&search=&since=&before=&limit=` | 消息记录（时间升序） |
 | `POST /api/messages/send` `{accountId?, conversationId, kind?, text?, mediaPath?, idempotencyKey?}` | 经队列发送文本/图片/文件/语音/视频（202）；媒体 caption 作为独立文本项入队；支持 `Idempotency-Key` 头 |
-| `POST /api/media` `{fileName, kind, contentBase64}` | 管理认证；Base64（可带 data URL 前缀）上传到 `media/uploads/`，返回 `{media:{mediaPath,name,size,sha256}}`；请求体上限随 `WX_BRIDGE_MEDIA_MAX_BYTES` 计算 |
+| `POST /api/media` `{fileName, kind, contentBase64}` | 管理认证；`kind=image/file/voice/video`，Base64（可带 data URL 前缀）上传到 `media/uploads/`，返回 `{media:{mediaPath,name,size,sha256}}`；请求体上限随 `WX_BRIDGE_MEDIA_MAX_BYTES` 计算 |
 | `GET /api/outbox?accountId=&status=&limit=` | 发送队列与各状态计数 |
 | `GET /api/outbox/:id`、`POST /api/outbox/:id/{cancel,retry}` | 队列详情/取消 pending/重试 failed |
 | `GET /api/outbox/:id/media` | 管理端图片预览（仅 image 且 mediaPath 仍在允许目录/大小/格式内；返回二进制流；供 Outbox 页缩略图与点击查看） |
@@ -216,10 +216,10 @@ OneBot 事件由 `EventBus` 的入站 `message` 事件转换（`message.private`
 | `GET /api/agent/sessions`、`GET /api/agent/sessions/:id/messages`、`POST /api/agent/sessions/:id/reset` | 会话列表、消息历史与删除重置 |
 | `GET /api/agent/runs?accountId=&sessionId=&limit=`、`GET /api/agent/runs/:id` | 最近运行列表与单次运行状态/投递信息（控制台 Agent 页“最近运行”使用） |
 
-入站优先级为：内置命令 → AgentService → RuleService。Agent 在 provider 可用时接受文本与图片入站（群聊需 @）；图片经 sidecar `/media` 下载后以 `image_url` 内容块直接送入配置的多模态模型（无需独立视觉模型开关），
-同一 `(accountId, conversationId)` 串行运行；最终回复（Markdown→微信纯文本、按 `content.maxChars` 分段）与 `wx_send_message`/`wx_send_image`/`wx_send_file` 工具都调用
+入站优先级为：内置命令 → AgentService → RuleService。Agent 在 provider 可用时接受文本与图片/文件/语音/视频入站（群聊需 @）；图片经 sidecar `/media` 下载后以 `image_url` 内容块直接送入配置的多模态模型（无需独立视觉模型开关），非图片附件保存到 `inbox/` 并把路径说明写入提示；会话历史不保存图片二进制，但在同会话后续纯文本轮次自动重放最近最多 4 张历史图片，
+同一 `(accountId, conversationId)` 串行运行；最终回复（Markdown→微信纯文本、按 `content.maxChars` 分段）与 `wx_send_message`/`wx_send_image`/`wx_send_file`/`wx_send_voice`/`wx_send_video` 工具都调用
 `OutboxService.enqueue(source=api)`，不新增发送旁路；媒体 caption 会被拆为独立文本 outbox 项并经过同一 Governor。工具注册表位于 `server/src/agent/`，包含 DSH 风格
-`read/write/edit/apply_patch/glob/grep/web_fetch`、可选 `bash` 和 wx-bridge 的 `wx_*` 工具（含 `wx_send_image`/`wx_send_file`/`wx_get_media`）；默认不启用 `bash`。`wx_get_media` 通过 SidecarAdapter 的可选 `fetchMedia` 调用侧车 `POST /media`，把附件写入 Agent 工作目录 `inbox/`。媒体消息仍由 `SendScheduler`/`SendGovernor` 统一限流、风控与记录。
+`read/write/edit/apply_patch/glob/grep/web_fetch`、可选 `bash` 和 wx-bridge 的 `wx_*` 工具（含 `wx_send_image`/`wx_send_file`/`wx_send_voice`/`wx_send_video`/`wx_get_media`）；默认不启用 `bash`。`wx_get_media` 通过 SidecarAdapter 的可选 `fetchMedia` 调用侧车 `POST /media`，把附件写入 Agent 工作目录 `inbox/`。媒体消息仍由 `SendScheduler`/`SendGovernor` 统一限流、风控与记录。
 
 错误统一格式：`{ "error": { "code": "机器可读码", "message": "中文说明", "details"?: … } }`。常见状态码：400 缺少参数、401 未认证、404 不存在、409 账号暂停/停用或队列状态不允许、422 校验失败（zod）、429 守卫拦截（`details.outboxId` 指向被拦截的 outbox 记录）。
 

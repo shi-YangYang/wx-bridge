@@ -17,11 +17,11 @@ wx-bridge（微信桥）是一个自托管的个人微信机器人桥接服务�
 - **核心（`server/`）** — Node.js 24 + TypeScript + Fastify 5，使用内置 `node:sqlite`；负责账号、联系人、消息、规则、用户画像/记忆、命令、服务端 Agent 运行时、发送队列、发送治理、风控事件、Bot 令牌与 Webhook。
 - **管理控制台（`web/`）** — React 19 + Ant Design，提供概览、消息、自动回复、Agent（工具/会话/运行轨迹/测试运行）、发送队列（含图片/文件类型展示）、风控中心、账号与接入。
 - **CLI（`cli/`）** — `wx-bridge` 终端入口，负责保存登录、本地服务启停、发送、消息、用户、规则与日志，通过核心管理 API 工作。
-- **OneBot v11 网关** — 标准 OneBot v11 HTTP API + 正向/反向 WebSocket，数字 QQ 号/群号映射、标准消息事件与受治理的发送动作（支持 text/at/reply、图文混排、多图、file、record→voice、video；base64/data URL/允许目录内本地路径），可接入 NoneBot、Koishi 或自建机器人框架。
+- **OneBot v11 网关** — 标准 OneBot v11 HTTP API + 正向/反向 WebSocket，数字 QQ 号/群号映射、标准消息事件与受治理的发送动作（支持 text/at/reply、图文混排、多图、file、record→voice、video；base64/data URL/允许目录内本地路径/SSRF 防护的公网 http(s) URL），可接入 NoneBot、Koishi 或自建机器人框架。
 - **Sidecar（`sidecars/`）** — 微信传输适配器。`sidecars/agent_wechat/` 是仅用 Python 标准库实现的 sidecar，对接固定版本、MIT 开源的 Agent WeChat `wx` v4.15.0 原生协议 daemon；核心通过 Sidecar Protocol v1（HTTP + SSE）与它通信，核心自身不实现任何微信协议。
 - **脚本（`scripts/`）** — 演示环境与 Sidecar Protocol 冒烟脚本。
 
-> **使用前须知**：当前为 v0.1.0。自动化测试覆盖核心（78 项）、CLI（12 项）与原生 sidecar（14 项）。2026-12-25 已在 macOS arm64 上验证原生 Agent WeChat 链路：扫码登录、账号上线、经 outbox → Governor → sidecar → 微信的受治理主动发送、回声入库、真实私聊入站触发自动回复、CLI 发送、CLI `down → up` 无需重新扫码，真实核心上的 OneBot v11 只读 HTTP/WebSocket 调用（`get_version_info`、`get_login_info`、`get_status`、列表查询、lifecycle/heartbeat），CLI 向文件传输助手真实发送图片/文件，媒体 caption 作为独立文本经队列发送，真实 OpenCode Go 多模态 Agent 调用（`deepseek-v4.1-flash`，文本与图片均成功，图片被识别为红色并投递到文件传输助手），以及真实核心 `/api/agent/tools` 状态（注册 16 个工具）。**尚未在真实微信账号验证**：群聊 @ 提及/命令触发、离线/重连/风控熔断/会话失效演练、聊天内斜杠命令（仅自动化覆盖）、OneBot 动作触发的真实联系人外发，以及另一真实微信账号入站消息触发 Agent 回复。真实 LLM 凭证仅从本机用户配置读取用于实测，未写入仓库。完整状态、步骤与记录模板见 [docs/real-device-test.md](docs/real-device-test.md)。防封策略是经验规则，**不保证账号不被限制或封禁**，详见 [docs/anti-ban.md](docs/anti-ban.md)。
+> **使用前须知**：当前为 v0.1.0。自动化测试覆盖核心（81 项）、CLI（13 项）与原生 sidecar（14 项）。2026-12-25 已在 macOS arm64 上验证原生 Agent WeChat 链路：扫码登录、账号上线、经 outbox → Governor → sidecar → 微信的受治理主动发送、回声入库、真实私聊入站触发自动回复、CLI 发送、CLI `down → up` 无需重新扫码，真实核心上的 OneBot v11 只读 HTTP/WebSocket 调用（`get_version_info`、`get_login_info`、`get_status`、列表查询、lifecycle/heartbeat），CLI 向文件传输助手真实发送图片/文件，媒体 caption 作为独立文本经队列发送，真实 OpenCode Go 多模态 Agent 调用（`deepseek-v4.1-flash`，文本、图片与多轮追问均成功：第二轮纯文本追问时自动重放此前绿色图片并回答“绿色”，投递到文件传输助手），真实公网远程媒体下载（SSRF 防护，PNG），以及真实核心 `/api/agent/tools` 状态（注册 18 个工具）。**尚未在真实微信账号验证**：群聊 @ 提及/命令触发、离线/重连/风控熔断/会话失效演练、聊天内斜杠命令（仅自动化覆盖）、OneBot 动作触发的真实联系人外发，以及另一真实微信账号入站消息触发 Agent 回复。真实 LLM 凭证仅从本机用户配置读取用于实测，未写入仓库。完整状态、步骤与记录模板见 [docs/real-device-test.md](docs/real-device-test.md)。防封策略是经验规则，**不保证账号不被限制或封禁**，详见 [docs/anti-ban.md](docs/anti-ban.md)。
 
 ## 功能
 
@@ -29,11 +29,11 @@ wx-bridge（微信桥）是一个自托管的个人微信机器人桥接服务�
 - **自有 SQLite 用户目录**：核心数据库维护以 `(account_id, wxid)` 为主键的 `users` 表（昵称只是可变显示缓存），由消息触发器自动维护。
 - **用户画像与记忆**：按 `(account_id, wxid)` 保存每位用户的 `note`/`tags`/`profile` 与 `user_memories`，按账号与用户隔离；可通过 CLI/管理 API 管理。
 - **内置命令系统**：`/help`、`/whoami`、`/profile`、`/bio`、`/remember`、`/memories`、`/forget`；命令优先于规则，回复仍走 outbox/Governor；群聊命令需 @；隐私数据命令仅限私聊。
-- **服务端 Agent（bot = agent）**：核心内置 `AgentService`，按会话运行 LLM 工具循环并持久化会话/运行记录；支持 OpenAI-compatible/DeepSeek Chat Completions 与确定性 mock provider。工具包含参考 DSH 的 `read`/`write`/`edit`/`apply_patch`/`glob`/`grep`/`web_fetch`（以及需显式开启的 `bash`），以及 wx-bridge 能力工具 `wx_send_message`/`wx_send_image`/`wx_send_file`/`wx_list_conversations`/`wx_get_messages`/`wx_get_media`/`wx_get_user_profile`/`wx_remember`/`wx_update_profile`。优先级为命令 > Agent > 规则；Agent 入站接受文本与图片（群聊需 @）；图片附件经 sidecar `/media` 下载后以 `image_url` 内容块发送给已配置的多模态模型（不再区分独立视觉模型开关）；Agent 回复与工具外发仍经过 outbox/Governor。`WX_BRIDGE_AGENT_HEADERS` 可为兼容网关附加带占位符的自定义请求头。
-- **微信友好文本与外发媒体**：Agent 回复会把 Markdown 转成纯文本微信排版，并按 `content.maxChars` 拆成有序分段；媒体 caption 作为独立受治理文本消息入队；图片/文件/语音/视频走同一条 outbox → Governor 路径，校验目录/大小/扩展名、图片魔数/可执行文件签名，增加媒体拟人延迟，按文件哈希做重复与群发拦截。远程调用方可通过 `POST /api/media` 上传 Base64 图片/文件，控制台发送队列页也可直接上传并入队媒体，并通过 `/api/outbox/:id/media` 预览队列图片（文件通过 `/api/outbox/:id/file` 下载）；入站图片可由 `/api/messages/:id/media` 按需预览，或用 `wx_get_media` 下载到 Agent inbox。静态守卫还会识别同一链接改文案/大小写跨会话群发；sidecar 重试复用同一 outbox ID 作为 wx 幂等键。
+- **服务端 Agent（bot = agent）**：核心内置 `AgentService`，按会话运行 LLM 工具循环并持久化会话/运行记录；支持 OpenAI-compatible/DeepSeek Chat Completions 与确定性 mock provider。默认工具 18 个：参考 DSH 的 `read`/`write`/`edit`/`apply_patch`/`glob`/`grep`/`web_fetch`（以及需显式开启的 `bash`），以及 wx-bridge 能力工具 `wx_send_message`/`wx_send_image`/`wx_send_file`/`wx_send_voice`/`wx_send_video`/`wx_list_conversations`/`wx_get_messages`/`wx_get_media`/`wx_get_user_profile`/`wx_remember`/`wx_update_profile`。优先级为命令 > Agent > 规则；Agent 入站接受文本与图片/文件/语音/视频（群聊需 @）；图片附件经 sidecar `/media` 下载后以 `image_url` 内容块发送给已配置的多模态模型，其他附件保存到 `inbox/` 并把路径写入请求；后续纯文本追问会自动重放本会话最近的图片附件；Agent 回复与工具外发仍经过 outbox/Governor。`WX_BRIDGE_AGENT_HEADERS` 可为兼容网关附加带占位符的自定义请求头。
+- **微信友好文本与外发媒体**：Agent 回复会把 Markdown 转成纯文本微信排版，并按 `content.maxChars` 拆成有序分段；媒体 caption 作为独立受治理文本消息入队；图片/文件/语音/视频走同一条 outbox → Governor 路径，校验目录/大小/扩展名、图片魔数/可执行文件签名，增加媒体拟人延迟，按文件哈希做重复与群发拦截。CLI（`send --image/--file/--voice/--video`）、API（`POST /api/media` + `/api/messages/send`）和控制台发送队列页可上传并入队四类媒体，队列图片通过 `/api/outbox/:id/media` 预览（文件通过 `/api/outbox/:id/file` 下载）；入站图片可由 `/api/messages/:id/media` 按需预览，或由 Agent 入站运行自动下载；非图片入站附件自动保存到 Agent `inbox/`。静态守卫还会识别同一链接改文案/大小写跨会话群发；sidecar 重试复用同一 outbox ID 作为 wx 幂等键。
 - **发送治理**：所有外发都经过 outbox → Governor；频率限额、会话间隔与回复窗口、拟人打字延迟、免打扰时段、新号养号爬坡、重复与跨会话群发拦截、风控熔断（1h → 4h → 16h → 24h）及随时暂停。
 - **Bot 接入**：`/api/v1` Bot API（Bearer 令牌、幂等键）+ `message.inbound` / `risk.triggered` Webhook（HMAC-SHA256 签名、退避重试、持久化投递记录）。
-- **OneBot v11 兼容**：HTTP API、正向 WebSocket 与反向 WebSocket；标准 `message.private` / `message.group` 事件、lifecycle/heartbeat、`send_private_msg` / `send_group_msg` / `send_msg` 及标准查询动作；持久化 wxid/群 ↔ 数字 OneBot ID 映射；外发消息段支持 text/at/reply/image/file/record/video、图文混排与多图，各段按顺序分别入队并经过 outbox/Governor。
+- **OneBot v11 兼容**：HTTP API、正向 WebSocket 与反向 WebSocket；标准 `message.private` / `message.group` 事件、lifecycle/heartbeat、`send_private_msg` / `send_group_msg` / `send_msg` 及标准查询动作；持久化 wxid/群 ↔ 数字 OneBot ID 映射；外发消息段支持 text/at/reply/image/file/record/video、图文混排与多图、本地/base64/data 与经 SSRF 防护的公网远程媒体 URL，各段按顺序分别入队并经过 outbox/Governor。
 - **两种界面**：中文网页管理控制台与终端 CLI。
 - **可审计**：每条外发都有状态与原因；消息、规则、队列、风控事件、Webhook 投递与用户数据均保存在本地 SQLite。
 
@@ -59,7 +59,7 @@ CLI (cli/) / 控制台 (web/) / Bot API / OneBot v11 / Agent API
    sidecars/agent_wechat ─▶ Agent WeChat wx daemon ─▶ 微信
 ```
 
-- **发送路径唯一**：规则回复、命令回复、Agent 最终回复、Agent `wx_send_message`/`wx_send_image`/`wx_send_file` 工具外发、CLI/API/Bot API/控制台发送（含图片/文件）都必须经过 `outbox → SendScheduler → SendGovernor → adapter`；适配器或路由不得直接发送。
+- **发送路径唯一**：规则回复、命令回复、Agent 最终回复、Agent `wx_send_message`/`wx_send_image`/`wx_send_file`/`wx_send_voice`/`wx_send_video` 工具外发、CLI/API/Bot API/控制台发送（含图片/文件/语音/视频与独立排队的 caption）都必须经过 `outbox → SendScheduler → SendGovernor → adapter`；适配器或路由不得直接发送。
 - **边界清晰**：适配器只负责传输；业务状态变更、限流判定与写入分别归属领域服务、`SendGovernor` 与 SQLite 仓储；路由只做输入校验并调用服务。
 - **正式控制台**：网页界面不包含演示/模拟面板；模拟适配器是受服务端开关控制的开发选项（`WX_BRIDGE_ENABLE_MOCK=1`，开发环境默认开启）；`npm run demo` 使用临时数据目录与模拟账号，不连接微信。
 - **密钥与证据**：不得把真实 `ADMIN_TOKEN`、Bot 令牌、Webhook 密钥、sidecar API Key、数据库文件或聊天记录写入仓库/日志/文档。测试与文档必须如实区分「已执行」与「未执行（环境限制）」；真实设备记录保存在 [docs/real-device-test.md](docs/real-device-test.md)。
@@ -119,7 +119,7 @@ npm run cli -- onebot --show-token   # 打印 HTTP/WS 地址与专用 access tok
 - 反向 WebSocket：设置 `WX_BRIDGE_ONEBOT_REVERSE_WS=ws://<框架地址>/onebot/v11/ws`
 - Access Token：`Authorization: Bearer <token>` / `Authorization: Token <token>` / `X-Access-Token` / `?access_token=`
 
-发送动作（`send_private_msg`、`send_group_msg`、`send_msg`）只入队并经过 Governor，不绕过 outbox；支持 text/at/reply/image/file/record/video 段、图文混排与多图（base64/data URL/允许媒体目录内的本地路径；各段按顺序分别入队并经 Governor）；不支持群管理动作与 http(s) 远程媒体 URL。事件、ID 映射、支持的动作与限制见 [OneBot v11 接入指南](docs/onebot.md)。
+发送动作（`send_private_msg`、`send_group_msg`、`send_msg`）只入队并经过 Governor，不绕过 outbox；支持 text/at/reply/image/file/record/video 段、图文混排与多图（base64/data URL/允许媒体目录内的本地路径/逐跳 SSRF 校验的公网 http(s) URL；各段按顺序分别入队并经 Governor）；不支持群管理动作与 OneBot 入站附件下载。事件、ID 映射、支持的动作与限制见 [OneBot v11 接入指南](docs/onebot.md)。
 
 ### Agent 服务端（bot = agent）
 
@@ -132,7 +132,7 @@ npm start                                           # 或 npm run cli -- up（�
 ```
 
 - 管理 API：`GET /api/agent/tools`、`POST /api/agent/chat`、`GET /api/agent/sessions`、`GET /api/agent/sessions/:id/messages`、`POST /api/agent/sessions/:id/reset`、`GET /api/agent/runs`、`GET /api/agent/runs/:id`
-- 工具：参考 DSH 的 `read`/`write`/`edit`/`apply_patch`/`glob`/`grep`/`web_fetch`（以及需显式开启的 `bash`），以及 wx-bridge 工具 `wx_send_message`/`wx_send_image`/`wx_send_file`/`wx_list_conversations`/`wx_get_messages`/`wx_get_media`/`wx_get_user_profile`/`wx_remember`/`wx_update_profile`
+- 工具：参考 DSH 的 `read`/`write`/`edit`/`apply_patch`/`glob`/`grep`/`web_fetch`（以及需显式开启的 `bash`），以及 wx-bridge 工具 `wx_send_message`/`wx_send_image`/`wx_send_file`/`wx_send_voice`/`wx_send_video`/`wx_list_conversations`/`wx_get_messages`/`wx_get_media`/`wx_get_user_profile`/`wx_remember`/`wx_update_profile`
 - 环境变量：`WX_BRIDGE_AGENT_PROVIDER`（默认 `openai`，可设 `mock`）、`WX_BRIDGE_AGENT_MODEL`、`WX_BRIDGE_AGENT_BASE_URL`、`WX_BRIDGE_AGENT_TOOLS`（`all` 启用 `bash`）、`WX_BRIDGE_AGENT_ALLOWED_WXIDS`、`WX_BRIDGE_AGENT_WORKSPACE`
 - 优先级：内置命令 → Agent → 自动回复规则；最终回答与工具外发均经 outbox/Governor 入队
 
@@ -198,12 +198,12 @@ npm run demo           # 使用临时数据目录启动带模拟账号的演示�
 
 ```bash
 npm run cli -- help    # CLI 入口，见 cli/README.md
-npm run test:cli       # CLI 测试（12 项）
+npm run test:cli       # CLI 测试（13 项）
 npm run smoke:sidecar  # Sidecar Protocol 冒烟脚本
 cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py  # 原生 sidecar 单测（14 项）
 ```
 
-当前自动化基线：服务端 78 项 + CLI 12 项 + sidecar 14 项测试，`npm run typecheck` 与 `npm run build` 通过。真实微信检查单独记录在 [docs/real-device-test.md](docs/real-device-test.md)；自动化覆盖不等同于真实设备验证。
+当前自动化基线：服务端 81 项 + CLI 13 项 + sidecar 14 项测试，`npm run typecheck` 与 `npm run build` 通过。真实微信检查单独记录在 [docs/real-device-test.md](docs/real-device-test.md)；自动化覆盖不等同于真实设备验证。
 
 默认开发分支为 `dev`，`main` 为主分支，远端为 `origin`。本地提交信息使用 `<type>: <中文说明>`，未授权不 push。
 

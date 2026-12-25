@@ -325,28 +325,44 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
     },
   };
 
-  const mediaTool = (kind: 'image' | 'file'): AgentToolDefinition => {
-    const isImage = kind === 'image';
+  const mediaTool = (kind: 'image' | 'file' | 'voice' | 'video'): AgentToolDefinition => {
+    const configs = {
+      image: {
+        name: 'wx_send_image', arg: 'image_path',
+        description: 'Send an image file from the agent workspace to a conversation. Defaults to the current conversation. Supported: jpg/jpeg/png/gif/webp within size limits; enqueued through outbox and SendGovernor.',
+      },
+      file: {
+        name: 'wx_send_file', arg: 'file_path',
+        description: 'Send a file attachment from the agent workspace to a conversation. Defaults to the current conversation. Executable/script extensions are blocked; enqueued through outbox and SendGovernor.',
+      },
+      voice: {
+        name: 'wx_send_voice', arg: 'voice_path',
+        description: 'Send a voice file from the agent workspace to a conversation. Defaults to the current conversation. Supported: silk/amr/mp3/wav/m4a/ogg within size limits; enqueued through outbox and SendGovernor.',
+      },
+      video: {
+        name: 'wx_send_video', arg: 'video_path',
+        description: 'Send an mp4 video from the agent workspace to a conversation. Defaults to the current conversation; enqueued through outbox and SendGovernor.',
+      },
+    } as const;
+    const config = configs[kind];
     return {
-      name: isImage ? 'wx_send_image' : 'wx_send_file',
-      description: isImage
-        ? 'Send an image file from the agent workspace to a conversation. Defaults to the current conversation. Supported: jpg/jpeg/png/gif/webp within size limits; enqueued through outbox and SendGovernor.'
-        : 'Send a file attachment from the agent workspace to a conversation. Defaults to the current conversation. Executable/script extensions are blocked; enqueued through outbox and SendGovernor.',
+      name: config.name,
+      description: config.description,
       parameters: {
         type: 'object',
         properties: {
-          [isImage ? 'image_path' : 'file_path']: {
+          [config.arg]: {
             type: 'string',
             description: `Path to the ${kind} file inside the agent workspace (relative paths resolve against the workspace).`,
           },
           conversation_id: { type: 'string', description: 'Target conversation ID (peer wxid or group ID). Defaults to the current conversation.' },
-          caption: { type: 'string', description: 'Optional caption/description stored with the outbox record (media is sent without caption text).' },
+          caption: { type: 'string', description: 'Optional caption; enqueued as a separate governed text message by the core.' },
         },
-        required: [isImage ? 'image_path' : 'file_path'],
+        required: [config.arg],
       },
       source: 'wx-bridge',
       async execute(args: JsonObject, context: AgentToolContext): Promise<string> {
-        const rawPath = toolArgString(args, isImage ? 'image_path' : 'file_path')!;
+        const rawPath = toolArgString(args, config.arg)!;
         const mediaPath = resolveWorkspaceFile(deps.config.agentWorkspace, rawPath);
         const conversationId = (toolArgString(args, 'conversation_id', false) || context.conversationId).trim();
         if (!conversationId) throw new Error('conversation_id 不能为空');
@@ -360,7 +376,7 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
           source: 'api',
           priority: 5,
           humanDelay: true,
-          meta: { agent: { runId: context.runId, sessionId: context.sessionId, tool: isImage ? 'wx_send_image' : 'wx_send_file' } },
+          meta: { agent: { runId: context.runId, sessionId: context.sessionId, tool: config.name } },
         });
         return json({
           queued: true,
@@ -368,6 +384,7 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
           kind: item.kind,
           conversation_id: conversationId,
           media: item.meta?.media,
+          caption_outbox_id: item.meta?.captionOutboxId,
         });
       },
     };
@@ -383,5 +400,7 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
     updateProfile,
     mediaTool('image'),
     mediaTool('file'),
+    mediaTool('voice'),
+    mediaTool('video'),
   ];
 }

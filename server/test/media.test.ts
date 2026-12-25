@@ -89,7 +89,7 @@ test('媒体外发：图片/文件校验、mock 发送、按文件哈希去重�
   }
 });
 
-test('Agent 文本格式化/分段，以及 wx_send_image / wx_send_file 工具', async () => {
+test('Agent 文本格式化/分段，以及 wx_send_image / wx_send_file / wx_send_voice / wx_send_video 工具', async () => {
   const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
   try {
     const account = await createMockAccount(ctx, { profile: 'balanced' });
@@ -99,6 +99,8 @@ test('Agent 文本格式化/分段，以及 wx_send_image / wx_send_file 工具'
       Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x61, 0x67, 0x65, 0x6e, 0x74]),
     );
     writeFileSync(path.join(ctx.config.agentWorkspace, 'report.txt'), 'agent file report');
+    writeFileSync(path.join(ctx.config.agentWorkspace, 'voice.silk'), 'agent voice bytes');
+    writeFileSync(path.join(ctx.config.agentWorkspace, 'clip.mp4'), 'agent video bytes');
     let seq = 0;
     const send = async (content: string) => {
       await ctx.api('POST', `/api/dev/accounts/${account.id}/inbound`, {
@@ -149,6 +151,16 @@ test('Agent 文本格式化/分段，以及 wx_send_image / wx_send_file 工具'
     assert.equal(fileRows[0].content, '[文件] report.txt');
     assert.ok(String(fileRows[0].media_path).endsWith('report.txt'));
     assert.equal(JSON.parse(String(fileRows[0].meta_json)).agent.tool, 'wx_send_file');
+    await send('CALL wx_send_voice {"conversation_id":"wxid_media_target","voice_path":"voice.silk"}');
+    const voiceRows = outboxRows("conversation_id = 'wxid_media_target' AND kind = 'voice'");
+    assert.equal(voiceRows.length, 1);
+    assert.equal(voiceRows[0].content, '[语音] voice.silk');
+    assert.equal(JSON.parse(String(voiceRows[0].meta_json)).agent.tool, 'wx_send_voice');
+    await send('CALL wx_send_video {"conversation_id":"wxid_media_target","video_path":"clip.mp4"}');
+    const videoRows = outboxRows("conversation_id = 'wxid_media_target' AND kind = 'video'");
+    assert.equal(videoRows.length, 1);
+    assert.equal(videoRows[0].content, '[视频] clip.mp4');
+    assert.equal(JSON.parse(String(videoRows[0].meta_json)).agent.tool, 'wx_send_video');
 
     await send('CALL wx_send_image {"conversation_id":"wxid_media_target","image_path":"../escape.png"}');
     const outsideRows = outboxRows("conversation_id = 'wxid_media_target' AND kind = 'image'");
@@ -228,6 +240,34 @@ test('媒体上传 API：Base64 写入私有媒体目录并可入队；拒绝非
     assert.equal(Buffer.from(fileDownload.rawPayload).toString('utf8'), 'hello attachment');
     assert.equal((await ctx.api('GET', `/api/outbox/${outboxId}/file`)).statusCode, 404);
     assert.equal((await ctx.app.inject({ method: 'GET', url: `/api/outbox/${fileOutbox}/file` })).statusCode, 401);
+    const voiceUpload = await ctx.api('POST', '/api/media', {
+      fileName: 'voice.silk',
+      kind: 'voice',
+      contentBase64: Buffer.from('voice-bytes').toString('base64'),
+    });
+    assert.equal(voiceUpload.statusCode, 201, voiceUpload.body);
+    const queuedVoice = await ctx.api('POST', '/api/messages/send', {
+      conversationId: 'wxid_upload_voice',
+      kind: 'voice',
+      mediaPath: voiceUpload.json().media.mediaPath,
+      text: '语音说明',
+    });
+    assert.equal(queuedVoice.statusCode, 202, queuedVoice.body);
+    assert.equal(queuedVoice.json().outbox.kind, 'voice');
+    assert.equal(ctx.bridge.outbox.get(queuedVoice.json().outbox.meta.captionOutboxId).content, '语音说明');
+    const videoUpload = await ctx.api('POST', '/api/media', {
+      fileName: 'clip.mp4',
+      kind: 'video',
+      contentBase64: Buffer.from('video-bytes').toString('base64'),
+    });
+    assert.equal(videoUpload.statusCode, 201, videoUpload.body);
+    const queuedVideo = await ctx.api('POST', '/api/messages/send', {
+      conversationId: 'wxid_upload_video',
+      kind: 'video',
+      mediaPath: videoUpload.json().media.mediaPath,
+    });
+    assert.equal(queuedVideo.statusCode, 202, queuedVideo.body);
+    assert.equal(queuedVideo.json().outbox.kind, 'video');
 
     const badExt = await ctx.api('POST', '/api/media', { fileName: 'evil.exe', kind: 'file', contentBase64: pngBytes.toString('base64') });
     assert.equal(badExt.statusCode, 422);
@@ -246,7 +286,7 @@ test('媒体上传 API：Base64 写入私有媒体目录并可入队；拒绝非
       payload: { fileName: 'pic.png', kind: 'image', contentBase64: pngBytes.toString('base64') },
     });
     assert.equal(unauthorized.statusCode, 401);
-    assert.equal(readdirSync(uploadsDir).length, 2);
+    assert.equal(readdirSync(uploadsDir).length, 4);
   } finally {
     await ctx.close();
   }

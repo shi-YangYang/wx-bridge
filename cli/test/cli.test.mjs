@@ -424,3 +424,31 @@ test('CLI send --image：复制到私有媒体目录并以 kind/mediaPath 入队
     await new Promise((resolve) => fake.server.close(resolve));
   }
 });
+
+test('CLI send --voice / --video：复制到私有媒体目录并以对应 kind 入队', async () => {
+  for (const [flag, kind, filename] of [['--voice', 'voice', 'sample.silk'], ['--video', 'video', 'clip.mp4']]) {
+    const { env, root } = tempEnv();
+    const loaded = loadConfig({ env, home: root, create: true });
+    const fake = await startFakeCore(loaded.config, loaded.secrets.adminToken);
+    loaded.config.core.url = `http://127.0.0.1:${fake.port}`;
+    loaded.config.core.port = fake.port;
+    saveConfig(loaded.config, loaded.paths);
+    const source = path.join(root, filename);
+    fs.writeFileSync(source, Buffer.from(`${kind}-cli-bytes`));
+    try {
+      const result = await runCliAsync(
+        ['send', 'wxid_media', flag, source, '--text', '媒体说明', '--json'],
+        { ...process.env, ...env },
+      );
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      const call = fake.calls.find((entry) => entry.method === 'POST' && entry.url === '/api/v1/messages');
+      assert.ok(call);
+      assert.equal(call.body.kind, kind);
+      assert.equal(call.body.text, '媒体说明');
+      assert.ok(call.body.mediaPath.startsWith(path.join(loaded.config.core.dataDir, 'media') + path.sep));
+      assert.equal(fs.readFileSync(call.body.mediaPath, 'utf8'), `${kind}-cli-bytes`);
+    } finally {
+      await new Promise((resolve) => fake.server.close(resolve));
+    }
+  }
+});

@@ -87,7 +87,7 @@ export const sendMessageSchema = z.object({
 
 export const mediaUploadSchema = z.object({
   fileName: z.string().trim().min(1).max(255),
-  kind: z.enum(['image', 'file']),
+  kind: z.enum(['image', 'file', 'voice', 'video']),
   contentBase64: z.string().min(1),
 });
 

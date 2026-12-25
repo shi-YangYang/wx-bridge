@@ -32,6 +32,7 @@ Bot API 发送 ─┼─▶ OutboxService.enqueue（静态守卫）─▶ outbox
 | 重复内容 | 同一会话在窗口内已有相同文本处于 pending / sending / sent | 10 分钟 | 立即拦截；`outbox` 记一条 `blocked/duplicate_content` 审计；API 返回 429 |
 | 跨会话群发模式 | 相同文本在窗口内已发往的不同会话数达到阈值 | 5 个会话 / 10 分钟 | 立即拦截；`blocked/broadcast_pattern`；API 返回 429 |
 | 媒体文件校验 | `kind=image/file/voice/video` 必须位于 Agent 工作目录或 `WX_BRIDGE_MEDIA_DIR`（按 realpath 判定、拒绝越界 symlink）；非空且 ≤ `WX_BRIDGE_MEDIA_MAX_BYTES`；图片仅 jpg/jpeg/png/gif/webp 且校验文件头魔数；文件拒绝 exe/bat/cmd/ps1/sh/js/py/app/dmg/apk/jar 等可执行或脚本扩展名，并拦截 MZ/ELF/Mach-O 二进制与 `#!` 脚本签名；语音仅 silk/amr/mp3/wav/m4a/ogg；视频仅 mp4 | 默认 25 MiB | 422，不写入 outbox |
+| OneBot 远程媒体 URL | 仅 http(s)、拒绝凭证 URL；DNS 解析后固定校验过的公网地址连接；拒绝本机/localhost/内网/链路本地/保留/组播地址与 IPv4 映射内网；重定向最多 3 次且逐跳重复校验 | 超时 15s/跳；≤ `WX_BRIDGE_MEDIA_MAX_BYTES` | 422/102 `remote_media_blocked` / `remote_media_failed`，不进入 outbox |
 | 链接扩散（换文案群发） | 同一链接（忽略 http/https、主机大小写、`www.`、尾部标点、根路径斜杠）在窗口内已发往的不同会话数达到阈值；仅统计文本外发，媒体 caption 不参与 | 5 个会话 / 10 分钟 | `blocked/link_broadcast_pattern`；API 返回 429 |
 | 媒体重复 | 同一会话窗口内已有相同 `sha256` 与 `kind` 的媒体处于 pending / sending / sent（`caption` 不参与判定，换说明不能绕过） | 10 分钟 | `blocked/duplicate_content`；API 返回 429 |
 | 媒体群发模式 | 相同 `sha256` 与 `kind` 的媒体在窗口内发往多个不同会话达到阈值（与文本群发规则独立计数） | 5 个会话 / 10 分钟 | `blocked/broadcast_pattern`；API 返回 429 |
@@ -39,7 +40,7 @@ Bot API 发送 ─┼─▶ OutboxService.enqueue（静态守卫）─▶ outbox
 
 拦截记录 `status=blocked` 不参与后续的重复/群发计数，也不会被调度发送；记录保留请求的 `idempotencyKey`，相同键重放被拦截的请求仍返回 429 并指向同一条 `blocked` 记录（不堆积重复审计行）。
 
-补充：Agent 长文本回复会在入队前做 Markdown→微信纯文本整理，并按 `content.maxChars` 拆成最多 4 段（每段独立入队、各自受额度/间隔约束），避免一次性超长触发 422 或被模型输出撑爆；媒体消息带 `humanDelay` 时在打字延迟基础上额外增加 1.5s（图片）/3s（文件/语音）/4s（视频）。**媒体 caption 不再只做记录**：非空 caption 会作为独立文本 outbox 项入队（优先级比媒体低 1，同样受文本重复/群发/链接守卫与额度约束），媒体项 `content` 为 `[图片]/[文件]/[语音]/[视频] 文件名` 占位；caption 被守卫拦截时撤销媒体项。CLI `send --image/--file` 先把用户文件复制进核心私有 `media/` 再入队；控制台发送队列页与 `POST /api/media` 上传的媒体写入 `media/uploads/`（0600，基名净化、仅管理认证、请求体上限随 `WX_BRIDGE_MEDIA_MAX_BYTES` 计算），并同样经过上述校验与哈希守卫；入队与发送幂等键在重试时复用同一 outbox ID，避免重复外发。
+补充：Agent 长文本回复会在入队前做 Markdown→微信纯文本整理，并按 `content.maxChars` 拆成最多 4 段（每段独立入队、各自受额度/间隔约束），避免一次性超长触发 422 或被模型输出撑爆；媒体消息带 `humanDelay` 时在打字延迟基础上额外增加 1.5s（图片）/3s（文件、语音）/4s（视频）。**媒体 caption 不再只做记录**：非空 caption 会作为独立文本 outbox 项入队（优先级比媒体低 1，同样受文本重复/群发/链接守卫与额度约束），媒体项 `content` 为 `[图片]/[文件]/[语音]/[视频] 文件名` 占位；caption 被守卫拦截时撤销媒体项。CLI `send --image/--file/--voice/--video` 先把用户文件复制进核心私有 `media/` 再入队；控制台发送队列页与 `POST /api/media`（kind=image/file/voice/video）上传的媒体写入 `media/uploads/`（0600，基名净化、仅管理认证、请求体上限随 `WX_BRIDGE_MEDIA_MAX_BYTES` 计算），并同样经过上述校验与哈希守卫；入队与发送幂等键在重试时复用同一 outbox ID，避免重复外发。
 
 > 账号被停用（`enabled=false`）时，其已入队未发送的任务在调度时作废为 `cancelled`（原因 `account_disabled`）；这与被守卫拦截的 `blocked` 在队列筛选中分开显示。停用同时清除旧的 `risk_until/risk_reason/pace_until`，但保留连续风控次数供 7 天重置规则判断。
 

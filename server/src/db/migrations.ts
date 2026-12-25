@@ -385,4 +385,8 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX idx_outbox_conv ON outbox(account_id, conversation_id, created_at);
   CREATE INDEX idx_outbox_created ON outbox(account_id, created_at);
   `,
+  `
+  -- v10：Agent 运行记录持久化本次附件消息 ID，供多轮图片上下文重放。
+  ALTER TABLE agent_runs ADD COLUMN attachment_message_ids TEXT;
+  `,
 ];

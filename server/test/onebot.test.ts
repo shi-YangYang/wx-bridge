@@ -224,7 +224,7 @@ test('OneBot v11 HTTP API：鉴权、身份、列表、发送动作、消息段�
     assert.equal(fileBase64Row.kind, 'file');
     assert.equal((await call('send_private_msg', {
       user_id: friendId,
-      message: [{ type: 'image', data: { file: 'https://example.com/a.png' } }],
+      message: [{ type: 'image', data: { file: 'http://127.0.0.1:9/a.png' } }],
     })).json().retcode, 102);
     assert.equal((await call('send_private_msg', {
       user_id: friendId,

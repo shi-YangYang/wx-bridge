@@ -116,6 +116,7 @@ interface RunRow extends Row {
   input: string;
   deliver: number;
   message_id: string | null;
+  attachment_message_ids: string | null;
   status: 'queued' | 'running' | 'completed' | 'failed';
   reply: string | null;
   error: string | null;
@@ -206,14 +207,16 @@ export class AgentService {
     text: string;
     deliver: boolean;
     messageId: string | null;
+    attachmentMessageIds?: string[];
   }): { runId: string; sessionId: string } {
     const now = this.deps.clock.now();
     const sessionId = this.ensureSession(input.accountId, input.conversationId, input.conversationType, now);
     const runId = newId('arun');
+    const attachmentIds = [...new Set((input.attachmentMessageIds ?? []).filter(Boolean))].slice(0, 8);
     this.deps.db.prepare(`
       INSERT INTO agent_runs (id, session_id, account_id, conversation_id, conversation_type, sender_id, sender_name,
-                              input, deliver, message_id, status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)
+                              input, deliver, message_id, attachment_message_ids, status, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)
     `).run(
       runId,
       sessionId,
@@ -225,6 +228,7 @@ export class AgentService {
       input.text,
       input.deliver ? 1 : 0,
       input.messageId,
+      attachmentIds.length > 0 ? JSON.stringify(attachmentIds) : null,
       now,
     );
     return { runId, sessionId };
@@ -351,12 +355,13 @@ export class AgentService {
 
   private insertMessage(sessionId: string, role: 'user' | 'assistant' | 'tool', content: string, extra: {
     toolCallsJson?: string | null; toolCallId?: string | null; name?: string | null;
-  } = {}): void {
+  } = {}): string {
+    const id = newId('amsg');
     this.deps.db.prepare(`
       INSERT INTO agent_messages (id, session_id, role, content, tool_calls_json, tool_call_id, name, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-      newId('amsg'),
+      id,
       sessionId,
       role,
       content,
@@ -365,6 +370,7 @@ export class AgentService {
       extra.name ?? null,
       this.deps.clock.now(),
     );
+    return id;
   }
 
   private loadHistory(sessionId: string): LlmMessage[] {
@@ -403,23 +409,31 @@ export class AgentService {
   // ---------- 入站与 API 入口 ----------
 
   /**
-   * 入站消息交给 Agent：文本与图片、非自己、账号在线时接受；群聊需 @机器人。
+   * 入站消息交给 Agent：文本与图片/文件/语音/视频、非自己、账号在线时接受；群聊需 @机器人。
    * 返回 true 表示已入队，此时 Runtime 不再走规则引擎，避免 Agent 与规则双重回复。
    */
   acceptInbound(account: Account, message: Message): boolean {
     if (!this.isAvailable()) return false;
     if (!account.enabled || account.status !== 'online') return false;
     if (message.isSelf) return false;
-    if (message.kind !== 'text' && message.kind !== 'image') return false;
+    const mediaPlaceholders: Record<string, string> = {
+      image: '[图片]',
+      file: '[文件]',
+      voice: '[语音]',
+      video: '[视频]',
+    };
+    const isText = message.kind === 'text';
+    const isMedia = !isText && Object.prototype.hasOwnProperty.call(mediaPlaceholders, message.kind);
+    if (!isText && !isMedia) return false;
     if (this.deps.config.agentAllowedWxids.length > 0 && !this.deps.config.agentAllowedWxids.includes(message.senderId)) {
       return false;
     }
     const limits = effectiveLimits(account, this.deps.config.timezone);
     const botName = account.nickname?.trim() || account.name;
     const extracted = extractTextForMatching(message.content, message.conversationType, limits.group.requireMention, botName);
-    if (message.kind === 'text' && !extracted) return false;
-    if (message.kind === 'image' && message.conversationType === 'group' && limits.group.requireMention && !extracted) return false;
-    const text = (extracted?.text.trim() || '') || (message.kind === 'image' ? '[图片]' : '');
+    if (isText && !extracted) return false;
+    if (isMedia && message.conversationType === 'group' && limits.group.requireMention && !extracted) return false;
+    const text = (extracted?.text.trim() || '') || (isMedia ? mediaPlaceholders[message.kind] : '');
     if (!text) return false;
     try {
       const { runId } = this.createRun({
@@ -431,6 +445,7 @@ export class AgentService {
         text,
         deliver: true,
         messageId: message.id,
+        attachmentMessageIds: isMedia ? [message.id] : [],
       });
       const key = `${account.id}:${message.conversationId}`;
       const previous = this.queues.get(key) ?? Promise.resolve();
@@ -486,8 +501,9 @@ export class AgentService {
       text,
       deliver: Boolean(input.deliver),
       messageId: input.messageId ?? null,
+      attachmentMessageIds: input.imageMessageIds ?? [],
     });
-    return this.executeRun(runId, input.imageMessageIds);
+    return this.executeRun(runId);
   }
 
   /** 等待当前所有已入队的会话任务完成（测试/优雅关闭用）。 */
@@ -582,50 +598,155 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
     }
   }
 
+  private async loadImagePart(account: Account, messageId: string): Promise<LlmContentPart> {
+    const message = this.deps.messages.findById(messageId);
+    if (!message || message.accountId !== account.id) throw new Error(`图片消息不存在或不属于当前账号：${messageId}`);
+    if (message.kind !== 'image') throw new Error(`消息不是图片：${messageId}`);
+    let bytes: Buffer;
+    let contentType: string;
+    if (message.mediaPath) {
+      const media = resolveSendableMedia(
+        message.mediaPath,
+        'image',
+        [this.deps.config.agentWorkspace, this.deps.config.mediaDir],
+        this.deps.config.mediaMaxBytes,
+      );
+      const ext = path.extname(media.name).toLowerCase();
+      contentType = ext === '.png' ? 'image/png' : ext === '.gif' ? 'image/gif' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+      bytes = fs.readFileSync(media.path);
+    } else if (message.externalId) {
+      const adapter = this.deps.adapters.get(account.adapter);
+      if (typeof adapter.fetchMedia !== 'function') throw new Error('当前适配器不支持读取图片附件');
+      const downloaded = await adapter.fetchMedia(account, {
+        conversationId: message.conversationId,
+        messageId: message.externalId,
+        maxBytes: this.deps.config.mediaMaxBytes,
+      });
+      bytes = downloaded.bytes;
+      contentType = downloaded.contentType.split(';')[0].trim().toLowerCase();
+      if (!contentType.startsWith('image/')) throw new Error(`下载的附件不是图片：${contentType || 'unknown'}`);
+    } else {
+      throw new Error(`图片消息缺少可读取的路径或外部 ID：${messageId}`);
+    }
+    return {
+      type: 'image_url',
+      image_url: { url: `data:${contentType || 'image/png'};base64,${bytes.toString('base64')}` },
+    };
+  }
+
   private async loadImageParts(account: Account, messageIds: string[]): Promise<LlmContentPart[]> {
     const parts: LlmContentPart[] = [];
     const seen = new Set<string>();
     for (const messageId of messageIds.slice(0, 4)) {
       if (!messageId || seen.has(messageId)) continue;
       seen.add(messageId);
-      const message = this.deps.messages.findById(messageId);
-      if (!message || message.accountId !== account.id) throw new Error(`图片消息不存在或不属于当前账号：${messageId}`);
-      if (message.kind !== 'image') throw new Error(`消息不是图片：${messageId}`);
-      let bytes: Buffer;
-      let contentType: string;
-      if (message.mediaPath) {
-        const media = resolveSendableMedia(
-          message.mediaPath,
-          'image',
-          [this.deps.config.agentWorkspace, this.deps.config.mediaDir],
-          this.deps.config.mediaMaxBytes,
-        );
-        const ext = path.extname(media.name).toLowerCase();
-        contentType = ext === '.png' ? 'image/png' : ext === '.gif' ? 'image/gif' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
-        bytes = fs.readFileSync(media.path);
-      } else if (message.externalId) {
-        const adapter = this.deps.adapters.get(account.adapter);
-        if (typeof adapter.fetchMedia !== 'function') throw new Error('当前适配器不支持读取图片附件');
-        const downloaded = await adapter.fetchMedia(account, {
-          conversationId: message.conversationId,
-          messageId: message.externalId,
-          maxBytes: this.deps.config.mediaMaxBytes,
-        });
-        bytes = downloaded.bytes;
-        contentType = downloaded.contentType.split(';')[0].trim().toLowerCase();
-        if (!contentType.startsWith('image/')) throw new Error(`下载的附件不是图片：${contentType || 'unknown'}`);
-      } else {
-        throw new Error(`图片消息缺少可读取的路径或外部 ID：${messageId}`);
-      }
-      parts.push({
-        type: 'image_url',
-        image_url: { url: `data:${contentType || 'image/png'};base64,${bytes.toString('base64')}` },
-      });
+      parts.push(await this.loadImagePart(account, messageId));
     }
     return parts;
   }
 
-  private async executeRun(runId: string, extraImageIds?: string[]): Promise<AgentChatResult> {
+  /** 将非图片入站附件（file/voice/video）经 sidecar /media 下载并保存到 Agent 工作目录 inbox/。 */
+  private async saveMediaAttachment(
+    account: Account,
+    message: Message,
+  ): Promise<{ savedPath: string; contentType: string; size: number; filename: string }> {
+    let bytes: Buffer;
+    let contentType = 'application/octet-stream';
+    let originalName = '';
+    if (message.mediaPath) {
+      const media = resolveSendableMedia(
+        message.mediaPath,
+        message.kind as 'file' | 'voice' | 'video',
+        [this.deps.config.agentWorkspace, this.deps.config.mediaDir],
+        this.deps.config.mediaMaxBytes,
+      );
+      bytes = fs.readFileSync(media.path);
+      originalName = media.name;
+      const ext = path.extname(media.name).toLowerCase();
+      contentType = ext === '.mp4' ? 'video/mp4'
+        : ext === '.silk' ? 'audio/silk'
+          : ext === '.amr' ? 'audio/amr'
+            : ext === '.mp3' ? 'audio/mpeg'
+              : ext === '.wav' ? 'audio/wav'
+                : ext === '.m4a' ? 'audio/mp4'
+                  : ext === '.ogg' ? 'audio/ogg'
+                    : ext === '.pdf' ? 'application/pdf'
+                      : ext === '.txt' ? 'text/plain' : 'application/octet-stream';
+    } else if (message.externalId) {
+      const adapter = this.deps.adapters.get(account.adapter);
+      if (typeof adapter.fetchMedia !== 'function') throw new Error('当前适配器不支持读取附件');
+      const downloaded = await adapter.fetchMedia(account, {
+        conversationId: message.conversationId,
+        messageId: message.externalId,
+        maxBytes: this.deps.config.mediaMaxBytes,
+      });
+      bytes = downloaded.bytes;
+      contentType = downloaded.contentType.split(';')[0].trim().toLowerCase() || 'application/octet-stream';
+      originalName = downloaded.filename || '';
+    } else {
+      throw new Error(`附件消息缺少可读取的路径或外部 ID：${message.id}`);
+    }
+    const mimeExt: Record<string, string> = {
+      'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp',
+      'application/pdf': '.pdf', 'text/plain': '.txt', 'video/mp4': '.mp4',
+      'audio/mpeg': '.mp3', 'audio/mp3': '.mp3', 'audio/wav': '.wav', 'audio/amr': '.amr',
+      'audio/mp4': '.m4a', 'audio/ogg': '.ogg', 'audio/silk': '.silk',
+    };
+    let ext = mimeExt[contentType] || '';
+    if (!ext && originalName) {
+      const candidate = path.extname(path.basename(originalName)).toLowerCase();
+      if (/^\.[a-z0-9]{1,8}$/.test(candidate)) ext = candidate;
+    }
+    if (!ext) ext = message.kind === 'video' ? '.mp4' : message.kind === 'voice' ? '.silk' : '.bin';
+    if (!/^\.[a-z0-9]{1,8}$/.test(ext)) ext = '.bin';
+    let workspaceRoot = path.resolve(this.deps.config.agentWorkspace);
+    try {
+      workspaceRoot = fs.realpathSync(workspaceRoot);
+    } catch {
+      // 工作目录尚未创建时使用解析后的绝对路径
+    }
+    const inboxDir = path.join(workspaceRoot, 'inbox');
+    fs.mkdirSync(inboxDir, { recursive: true, mode: 0o700 });
+    const fileName = `${message.id.replace(/[^A-Za-z0-9_-]/g, '_')}${ext}`;
+    fs.writeFileSync(path.join(inboxDir, fileName), bytes, { mode: 0o600 });
+    return {
+      savedPath: `inbox/${fileName}`,
+      contentType,
+      size: bytes.length,
+      filename: originalName || fileName,
+    };
+  }
+
+  private parseAttachmentIds(raw: unknown): string[] {
+    if (typeof raw !== 'string' || !raw.trim()) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === 'string' && value.length > 0) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /** 取同会话最近运行中的图片附件 ID（用于纯文本追问时重放多模态上下文）。 */
+  private recentImageAttachmentIds(runRow: RunRow, exclude: Set<string>): string[] {
+    const rows = this.deps.db.prepare(`
+      SELECT * FROM agent_runs WHERE session_id = ? AND id <> ? ORDER BY created_at DESC, rowid DESC LIMIT 12
+    `).all(runRow.session_id, runRow.id) as RunRow[];
+    const ids: string[] = [];
+    for (const row of rows) {
+      let candidates = this.parseAttachmentIds(row.attachment_message_ids);
+      if (candidates.length === 0 && row.message_id) candidates = [row.message_id];
+      for (const id of candidates) {
+        if (exclude.has(id) || ids.includes(id)) continue;
+        const message = this.deps.messages.findById(id);
+        if (message && message.kind === 'image') ids.push(id);
+      }
+      if (ids.length >= 4) break;
+    }
+    return ids.slice(0, 4);
+  }
+
+  private async executeRun(runId: string): Promise<AgentChatResult> {
     const runRow = this.deps.db.prepare('SELECT * FROM agent_runs WHERE id = ?').get(runId) as RunRow | undefined;
     if (!runRow) throw notFound('agent_run_not_found', 'Agent 运行记录不存在');
     const startedAt = this.deps.clock.now();
@@ -634,28 +755,63 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
     let steps = 0;
     try {
       const account = this.deps.accounts.get(runRow.account_id);
-      this.insertMessage(runRow.session_id, 'user', runRow.input);
+      const userAgentMessageId = this.insertMessage(runRow.session_id, 'user', runRow.input);
       this.deps.db.prepare('UPDATE agent_sessions SET updated_at = ? WHERE id = ?').run(startedAt, runRow.session_id);
       const history = this.loadHistory(runRow.session_id);
       const llmMessages: LlmMessage[] = [{ role: 'system', content: this.systemPrompt(account, runRow) }, ...history];
-      const imageMessageIds: string[] = [...(extraImageIds ?? [])];
-      if (runRow.message_id) {
-        const runMessage = this.deps.messages.findById(runRow.message_id);
-        if (runMessage?.kind === 'image') imageMessageIds.unshift(runMessage.id);
+      const storedIds = this.parseAttachmentIds(runRow.attachment_message_ids);
+      if (runRow.message_id && !storedIds.includes(runRow.message_id)) {
+        const linked = this.deps.messages.findById(runRow.message_id);
+        if (linked && ['image', 'file', 'voice', 'video'].includes(linked.kind)) storedIds.unshift(linked.id);
       }
-      const imageParts = imageMessageIds.length > 0 ? await this.loadImageParts(account, imageMessageIds) : [];
-      if (imageParts.length > 0) {
-        for (let index = llmMessages.length - 1; index >= 0; index -= 1) {
-          if (llmMessages[index].role !== 'user') continue;
-          const previous = llmMessages[index];
-          const currentText = typeof previous.content === 'string'
-            ? previous.content
-            : runRow.input;
-          llmMessages[index] = {
-            role: 'user',
-            content: [{ type: 'text' as const, text: currentText || '请查看图片' }, ...imageParts],
-          };
+      const currentImageIds: string[] = [];
+      const currentOtherIds: string[] = [];
+      for (const messageId of storedIds) {
+        const attachment = this.deps.messages.findById(messageId);
+        if (!attachment || attachment.accountId !== account.id) throw new Error(`附件消息不存在或不属于当前账号：${messageId}`);
+        if (attachment.kind === 'image') currentImageIds.push(messageId);
+        else if (attachment.kind === 'file' || attachment.kind === 'voice' || attachment.kind === 'video') currentOtherIds.push(messageId);
+        else throw new Error(`附件消息类型不支持：${messageId}`);
+      }
+      const currentImageParts = currentImageIds.length > 0 ? await this.loadImageParts(account, currentImageIds) : [];
+      const notes: string[] = [];
+      for (const messageId of currentOtherIds.slice(0, 4)) {
+        const attachment = this.deps.messages.findById(messageId)!;
+        const saved = await this.saveMediaAttachment(account, attachment);
+        notes.push(`[入站附件 ${attachment.kind}] ${saved.filename} 已保存到 ${saved.savedPath}（${saved.contentType}, ${saved.size} 字节）`);
+      }
+      const currentText = [runRow.input, ...notes].filter(Boolean).join('\n');
+      if (notes.length > 0) {
+        this.deps.db.prepare('UPDATE agent_messages SET content = ? WHERE id = ?').run(currentText, userAgentMessageId);
+      }
+      const oldImageParts: LlmContentPart[] = [];
+      const oldImageIds = this.recentImageAttachmentIds(runRow, new Set(storedIds));
+      for (const oldId of oldImageIds) {
+        if (currentImageParts.length + oldImageParts.length >= 4) break;
+        try {
+          oldImageParts.push(await this.loadImagePart(account, oldId));
+        } catch (error) {
+          this.deps.logger.warn({ err: error, runId, messageId: oldId }, 'failed to reload previous image attachment');
+        }
+      }
+      let lastUserIndex = -1;
+      for (let index = llmMessages.length - 1; index >= 0; index -= 1) {
+        if (llmMessages[index].role === 'user') {
+          lastUserIndex = index;
           break;
+        }
+      }
+      if (lastUserIndex >= 0) {
+        if (currentImageParts.length > 0 || oldImageParts.length > 0) {
+          const content: LlmContentPart[] = [{ type: 'text', text: currentText || '请查看图片或附件' }];
+          content.push(...currentImageParts);
+          if (oldImageParts.length > 0) {
+            content.push({ type: 'text', text: '以下是本会话早前出现的图片附件（供结合上下文）：' });
+            content.push(...oldImageParts);
+          }
+          llmMessages[lastUserIndex] = { role: 'user', content };
+        } else if (notes.length > 0) {
+          llmMessages[lastUserIndex] = { role: 'user', content: currentText };
         }
       }
       const tools = this.providerTools();

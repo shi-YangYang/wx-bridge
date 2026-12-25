@@ -45,7 +45,7 @@ function OutboxContent({ accountId }: { accountId: string }) {
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState<FilterKey>('all');
   const [mediaOpen, setMediaOpen] = useState(false);
-  const [mediaKind, setMediaKind] = useState<'image' | 'file'>('image');
+  const [mediaKind, setMediaKind] = useState<'image' | 'file' | 'voice' | 'video'>('image');
   const [mediaFile, setMediaFile] = useState<File | null>(null);
   const [mediaTarget, setMediaTarget] = useState('');
   const [mediaCaption, setMediaCaption] = useState('');
@@ -331,7 +331,7 @@ function OutboxContent({ accountId }: { accountId: string }) {
       </div>
       <Modal
         open={mediaOpen}
-        title="发送图片/文件"
+        title="发送图片/文件/语音/视频"
         okText="上传并入队"
         cancelText="取消"
         confirmLoading={mediaSendMutation.isPending}
@@ -342,7 +342,7 @@ function OutboxContent({ accountId }: { accountId: string }) {
         destroyOnHidden
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <Segmented<'image' | 'file'>
+          <Segmented<'image' | 'file' | 'voice' | 'video'>
             value={mediaKind}
             onChange={(value) => {
               setMediaKind(value);
@@ -351,6 +351,8 @@ function OutboxContent({ accountId }: { accountId: string }) {
             options={[
               { label: '图片', value: 'image' },
               { label: '文件', value: 'file' },
+              { label: '语音', value: 'voice' },
+              { label: '视频', value: 'video' },
             ]}
           />
           <Input
@@ -362,22 +364,26 @@ function OutboxContent({ accountId }: { accountId: string }) {
           <input
             key={`${mediaKind}-${mediaOpen ? 'open' : 'closed'}`}
             type="file"
-            accept={mediaKind === 'image' ? '.jpg,.jpeg,.png,.gif,.webp' : undefined}
+            accept={mediaKind === 'image' ? '.jpg,.jpeg,.png,.gif,.webp' : mediaKind === 'voice' ? '.silk,.amr,.mp3,.wav,.m4a,.ogg' : mediaKind === 'video' ? '.mp4' : undefined}
             onChange={(event) => setMediaFile(event.target.files?.[0] ?? null)}
             disabled={mediaSendMutation.isPending}
-            aria-label={mediaKind === 'image' ? '选择图片' : '选择文件'}
+            aria-label={mediaKind === 'image' ? '选择图片' : mediaKind === 'voice' ? '选择语音' : mediaKind === 'video' ? '选择视频' : '选择文件'}
             style={{ fontSize: 13 }}
           />
           <div className="wb-muted" style={{ fontSize: 12 }}>
             {mediaKind === 'image'
               ? '图片仅支持 jpg/jpeg/png/gif/webp；默认单文件上限 25 MiB。'
-              : '文件不能是 exe/bat/sh/js/py/app/dmg/apk/jar 等可执行或脚本类型；默认单文件上限 25 MiB。'}
+              : mediaKind === 'voice'
+                ? '语音仅支持 silk/amr/mp3/wav/m4a/ogg；默认单文件上限 25 MiB。'
+                : mediaKind === 'video'
+                  ? '视频仅支持 mp4；默认单文件上限 25 MiB。'
+                  : '文件不能是 exe/bat/sh/js/py/app/dmg/apk/jar 等可执行或脚本类型；默认单文件上限 25 MiB。'}
             文件会上传到核心私有媒体目录，经 outbox 与发送 Governor 校验后发送。
           </div>
           <Input
             value={mediaCaption}
             onChange={(event) => setMediaCaption(event.target.value)}
-            placeholder="说明（可选，仅作为队列/消息记录，不会单独发送为文本）"
+            placeholder="说明（可选；会作为独立文本消息经 outbox 与 Governor 发送）"
             disabled={mediaSendMutation.isPending}
           />
           {mediaFile ? (

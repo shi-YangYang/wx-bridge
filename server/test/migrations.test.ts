@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { migrate } from '../src/db/index.js';
 import { MIGRATIONS } from '../src/db/migrations.js';
 
-test('迁移 v7-v9：从 v6 重建 outbox 保留历史记录并允许 voice/video；messages 增加 media_path', () => {
+test('迁移 v7-v10：从 v6 重建 outbox 保留历史记录并允许 voice/video；messages/agent_runs 增加媒体字段', () => {
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
   for (let index = 0; index < 6; index += 1) db.exec(MIGRATIONS[index]);
@@ -18,9 +18,11 @@ test('迁移 v7-v9：从 v6 重建 outbox 保留历史记录并允许 voice/vide
   `).run('out_old', 'acc_migrate', 'wxid_old', '历史文本', 1000, 1000, 'old-key', '{"old":true}', 1000, 1005, 1005);
 
   migrate(db);
-  assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 9);
+  assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 10);
   const messageColumns = (db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>).map((column) => column.name);
   assert.equal(messageColumns.includes('media_path'), true);
+  const agentColumns = (db.prepare('PRAGMA table_info(agent_runs)').all() as Array<{ name: string }>).map((column) => column.name);
+  assert.equal(agentColumns.includes('attachment_message_ids'), true);
   const old = db.prepare('SELECT * FROM outbox WHERE id = ?').get('out_old') as Record<string, unknown>;
   assert.equal(old.kind, 'text');
   assert.equal(old.media_path, null);

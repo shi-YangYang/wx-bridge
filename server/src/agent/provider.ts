@@ -142,7 +142,10 @@ export class MockProvider implements LlmProvider {
       return { content: `工具结果：${contentToText(last.content).slice(0, 600)}`, toolCalls: [] };
     }
     const lastUser = [...input.messages].reverse().find((message) => message.role === 'user');
-    const text = contentToText(lastUser?.content).trim();
+    // Mock 的 CALL 指令只看当前用户消息的第一个 text 块；历史图片上下文附加在后面的文本块中。
+    const text = (Array.isArray(lastUser?.content)
+      ? lastUser.content.find((part): part is Extract<LlmContentPart, { type: 'text' }> => part.type === 'text')?.text ?? ''
+      : contentToText(lastUser?.content)).trim();
     const hasImage = Array.isArray(lastUser?.content) && lastUser.content.some((part) => part.type === 'image_url');
     const match = /^CALL\s+([A-Za-z0-9_]+)(?:\s+([\s\S]+))?$/.exec(text);
     if (match) {

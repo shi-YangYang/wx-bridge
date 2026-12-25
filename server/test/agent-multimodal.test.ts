@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
@@ -131,5 +132,154 @@ test('Agent 管理 API：imageMessageIds 支持本地图片附件，Mock Provide
     assert.equal(response.json().result.toolCalls.length, 0);
   } finally {
     await ctx.close();
+  }
+});
+
+test('入站文件自动触发 Agent：sidecar 下载到 inbox，模型收到附件路径说明', async () => {
+  const requests: Array<{ body: any }> = [];
+  const llm = createServer((request, response) => {
+    let raw = '';
+    request.setEncoding('utf8');
+    request.on('data', (chunk) => { raw += chunk; });
+    request.on('end', () => {
+      requests.push({ body: JSON.parse(raw || '{}') });
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '已收到文件' } }] }));
+    });
+  });
+  await new Promise<void>((resolve) => llm.listen(0, '127.0.0.1', () => resolve()));
+  const llmPort = (llm.address() as AddressInfo).port;
+  const fileBytes = Buffer.from('hello from sidecar');
+  const sidecar = await FakeSidecar.start();
+  sidecar.mediaHandler = () => ({
+    status: 200,
+    body: {
+      ok: true,
+      media: {
+        contentBase64: fileBytes.toString('base64'),
+        contentType: 'text/plain',
+        filename: 'note.txt',
+        size: fileBytes.length,
+        sha256: createHash('sha256').update(fileBytes).digest('hex'),
+      },
+    },
+  });
+  const ctx = await createTestApp({
+    overrides: {
+      agentEnabled: true,
+      agentProvider: 'openai',
+      agentBaseUrl: `http://127.0.0.1:${llmPort}/v1`,
+      agentApiKey: 'test-key',
+      agentModel: 'vision-test-model',
+    },
+  });
+  try {
+    const created = await ctx.api('POST', '/api/accounts', {
+      name: '文件侧车',
+      adapter: 'sidecar',
+      adapterConfig: { baseUrl: `${sidecar.baseUrl}/`, apiKey: 'sc-secret-key' },
+      profile: 'balanced',
+      warmupStartedAt: null,
+    });
+    assert.equal(created.statusCode, 201, created.body);
+    const account = created.json().account;
+    await waitFor(async () => (await ctx.api('GET', `/api/accounts/${account.id}`)).json().account.status === 'online');
+    sidecar.emit('message', {
+      conversationId: 'wxid_file_in',
+      conversationName: '朋友',
+      conversationType: 'private',
+      senderId: 'wxid_file_in',
+      senderName: '朋友',
+      kind: 'file',
+      content: '',
+      externalId: 'sc_file_1',
+    });
+    await waitFor(() => requests.length >= 1, 4000);
+    await waitFor(() => {
+      const run = ctx.bridge.db.prepare("SELECT status FROM agent_runs WHERE conversation_id = 'wxid_file_in' ORDER BY rowid DESC LIMIT 1")
+        .get() as { status?: string } | undefined;
+      return run?.status === 'completed';
+    }, 4000);
+    const message = ctx.bridge.db.prepare("SELECT id FROM messages WHERE external_id = 'sc_file_1'")
+      .get() as { id: string };
+    const saved = path.join(ctx.config.agentWorkspace, 'inbox', `${message.id}.txt`);
+    assert.equal(existsSync(saved), true);
+    assert.equal(readFileSync(saved, 'utf8'), 'hello from sidecar');
+    const userMessage = [...(requests[0].body.messages as Array<{ role: string; content: unknown }>)].reverse()
+      .find((item) => item.role === 'user');
+    assert.equal(typeof userMessage?.content, 'string');
+    assert.match(String(userMessage?.content), /\[文件\]/);
+    assert.match(String(userMessage?.content), /note\.txt/);
+    assert.match(String(userMessage?.content), /已保存到 inbox\//);
+  } finally {
+    await sidecar.close();
+    await ctx.close();
+    await new Promise<void>((resolve) => llm.close(() => resolve()));
+  }
+});
+
+test('多轮图片上下文：后续纯文本追问自动重放本会话早前图片附件', async () => {
+  const requests: Array<{ body: any }> = [];
+  const llm = createServer((request, response) => {
+    let raw = '';
+    request.setEncoding('utf8');
+    request.on('data', (chunk) => { raw += chunk; });
+    request.on('end', () => {
+      requests.push({ body: JSON.parse(raw || '{}') });
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: requests.length === 1 ? '这是一张图' : '红色' } }] }));
+    });
+  });
+  await new Promise<void>((resolve) => llm.listen(0, '127.0.0.1', () => resolve()));
+  const llmPort = (llm.address() as AddressInfo).port;
+  const ctx = await createTestApp({
+    overrides: {
+      agentEnabled: true,
+      agentProvider: 'openai',
+      agentBaseUrl: `http://127.0.0.1:${llmPort}/v1`,
+      agentApiKey: 'test-key',
+      agentModel: 'vision-test-model',
+    },
+  });
+  try {
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    mkdirSync(ctx.config.mediaDir, { recursive: true });
+    const file = path.join(ctx.config.mediaDir, 'history.png');
+    writeFileSync(file, PNG_BYTES);
+    const message = ctx.bridge.messages.recordOutbound(account, {
+      conversationId: 'wxid_history',
+      conversationType: 'private',
+      content: '',
+      kind: 'image',
+      mediaPath: realpathSync(file),
+    });
+    const first = await ctx.api('POST', '/api/agent/chat', {
+      accountId: account.id,
+      conversationId: 'wxid_history',
+      senderId: 'wxid_history',
+      text: '看这张图',
+      deliver: false,
+      imageMessageIds: [message.id],
+    });
+    assert.equal(first.statusCode, 200, first.body);
+    const second = await ctx.api('POST', '/api/agent/chat', {
+      accountId: account.id,
+      conversationId: 'wxid_history',
+      senderId: 'wxid_history',
+      text: '刚才的图片是什么颜色？',
+      deliver: false,
+    });
+    assert.equal(second.statusCode, 200, second.body);
+    assert.equal(second.json().result.reply, '红色');
+    assert.equal(requests.length, 2);
+    const secondUser = [...(requests[1].body.messages as Array<{ role: string; content: unknown }>)].reverse()
+      .find((item) => item.role === 'user');
+    assert.ok(Array.isArray(secondUser?.content));
+    const parts = secondUser!.content as Array<{ type: string; text?: string; image_url?: { url: string } }>;
+    assert.equal(parts.filter((part) => part.type === 'image_url' && part.image_url?.url.startsWith('data:image/png;base64,')).length, 1);
+    assert.equal(parts.some((part) => part.type === 'text' && part.text?.includes('早前出现的图片附件')), true);
+  } finally {
+    await ctx.close();
+    await new Promise<void>((resolve) => llm.close(() => resolve()));
   }
 });

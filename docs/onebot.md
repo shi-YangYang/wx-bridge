@@ -169,11 +169,11 @@ HTTP 动作统一返回 OneBot v11 响应结构：
 - `base64://<base64>`（可另给 `data.name` / `data.filename` 指定原文件名；图片不提供时按文件头自动选择 png/jpg/webp/gif，语音默认为 `.silk`，视频为 `.mp4`，文件为 `.bin` 或按 data URL MIME 推断）；
 - `data:<mime>;base64,...`（图片、音频、视频、文件 data URL）；
 - 核心主机上、位于 Agent 工作目录或 `WX_BRIDGE_MEDIA_DIR` 内的绝对路径，或指向这些路径的 `file://` URI；
-- **不支持** `http(s)://` URL（避免 SSRF，由调用方先下载/转 base64 或放到媒体目录）；相对路径也不支持。
+- 公网 `http(s)://` URL：先经 SSRF 防护下载到私有媒体目录再入队。实现会解析 DNS 并把连接固定到校验过的公网地址；拒绝本机/localhost/内网/链路本地/保留/组播地址以及带凭证 URL；重定向最多 3 次且逐跳重复校验；默认 15 秒单跳超时、大小受 `WX_BRIDGE_MEDIA_MAX_BYTES` 限制。相对路径不支持。
 
 **图文混排与多图**：同一条消息可包含多个 `text`/`at` 与多个 `image`/`file`/`record`/`video` 段。按原顺序，连续文字合并为一个文本 outbox 项，每个媒体段各生成一个媒体 outbox 项；入队优先级按段顺序递减（`100-i`）保证发送顺序，`meta.onebot = {action, part, parts}` 记录批次信息。返回的 `message_id` 是**首个** outbox 项的行号；其余分段仍在 outbox 中可查询。单条消息的媒体/文本分段都独立经过静态守卫与 Governor；同图同会话重复仍会被哈希守卫拦截，因此同一条混排消息中的两张相同图片会被拒绝。
 
-`record` 映射到 outbox `kind=voice`（支持 `silk/amr/mp3/wav/m4a/ogg`），`video` 映射到 `kind=video`（仅 `mp4`），`file` 映射到 `kind=file`（拒绝可执行/脚本扩展名及危险内容签名）。媒体会经 `storeUploadedMedia`/outbox 校验魔数、扩展名、大小与文件哈希守卫再进入 Governor。字符串形式也支持 `[CQ:image,file=...]`、`[CQ:record,file=...]`、`[CQ:video,file=...]`、`[CQ:file,file=...]`。`face`/`json`/`xml` 等其他段返回 `retcode=102`。
+`record` 映射到 outbox `kind=voice`（支持 `silk/amr/mp3/wav/m4a/ogg`），`video` 映射到 `kind=video`（仅 `mp4`），`file` 映射到 `kind=file`（拒绝可执行/脚本扩展名及危险内容签名）。媒体会经 `storeUploadedMedia`/outbox 校验魔数、扩展名、大小与文件哈希守卫再进入 Governor。字符串形式也支持 `[CQ:image,file=...]`、`[CQ:record,file=...]`、`[CQ:video,file=...]`、`[CQ:file,file=...]`。远程下载被 SSRF 防护拒绝或下载失败返回 `retcode=102` / `remote_media_failed`；`face`/`json`/`xml` 等其他段返回 `retcode=102`。多段消息任一段被守卫/校验拒绝时，本批次此前入队的 pending 分段会被撤销，避免只发出半条消息。
 
 所有 `send_*` 动作只负责调用 `OutboxService.enqueue(..., source="api")`，随后由 `SendScheduler` / `SendGovernor` 按限额、免打扰、风控状态决定何时真正发送；HTTP/WS 返回成功仅代表已入队。
 
