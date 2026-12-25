@@ -119,7 +119,7 @@ npm run dev          # 服务端 :8787 + Vite :5173
 npm test             # 服务端自动化测试（node:test + tsx，46 项）
 npm run typecheck    # server + web 类型检查
 npm run build        # 构建 web 与 server
-npm run test:cli     # CLI 测试（5 项）
+npm run test:cli     # CLI 测试（6 项）
 cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py  # 原生协议 sidecar 单测（13 项）
 ```
 

@@ -7,7 +7,7 @@ import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, saveConfig, readSecret } from '../src/config.mjs';
-import { parseArgv } from '../src/commands.mjs';
+import { formatMessageLine, parseArgv } from '../src/commands.mjs';
 import { parseJsonOutput } from '../src/runtime.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -46,6 +46,36 @@ test('parseJsonOutput：忽略尾部回执提示行', () => {
   const value = parseJsonOutput('{"id":"m1","state":"accepted"}\nSubmission receipt: /tmp/x\n');
   assert.equal(value.id, 'm1');
   assert.equal(value.state, 'accepted');
+});
+
+test('formatMessageLine：wxid 与会话 ID 为主标识，昵称仅作括号辅助显示', () => {
+  const line = formatMessageLine({
+    createdAt: 1798169005000,
+    direction: 'in',
+    conversationType: 'group',
+    conversationId: '123@chatroom',
+    conversationName: '测试群',
+    senderId: 'wxid_member_a',
+    senderName: '阿明',
+    isSelf: false,
+    kind: 'text',
+    content: '大家好',
+  });
+  assert.match(line, /123@chatroom（测试群）/);
+  assert.match(line, /wxid_member_a（阿明）/);
+  assert.match(line, /\[text\]/);
+  assert.match(line, /大家好/);
+  const oldGroup = formatMessageLine({
+    createdAt: 1798169005000,
+    direction: 'in',
+    conversationId: '123@chatroom',
+    conversationName: '123@chatroom',
+    senderId: 'wxid_member_a',
+    senderName: '阿明',
+    kind: 'text',
+    content: '同样能区分',
+  });
+  assert.match(oldGroup, /123@chatroom  wxid_member_a（阿明）/);
 });
 
 test('loadConfig：在私有目录创建配置和 600 secret，重复加载保持原值', () => {

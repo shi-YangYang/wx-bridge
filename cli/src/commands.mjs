@@ -82,6 +82,27 @@ function truncate(text, length = 320) {
   return normalized.length > length ? `${normalized.slice(0, length)}…` : normalized;
 }
 
+/**
+ * 消息的人类可读格式：wxid / 会话 ID 在前作为稳定标识，昵称只放在括号里辅助显示。
+ */
+export function formatMessageLine(message) {
+  const arrow = message.direction === 'out' ? '→ 发出' : '← 收到';
+  const self = message.isSelf ? ' [self]' : '';
+  const conversationId = message.conversationId || '';
+  const conversationName = message.conversationName || '';
+  const peer =
+    conversationId && conversationName && conversationName !== conversationId
+      ? `${conversationId}（${conversationName}）`
+      : conversationId || conversationName || '?';
+  const senderId = message.senderId || '?';
+  const senderName = message.senderName && message.senderName !== senderId ? `（${message.senderName}）` : '';
+  const sender = `${senderId}${senderName}`;
+  return (
+    `${formatTime(message.createdAt)}  ${arrow}  ${peer}  ${sender}${self}  [${message.kind}]` +
+    `${message.content ? `  ${truncate(message.content)}` : ''}`
+  );
+}
+
 function accountDisplayName(account) {
   return account?.nickname || account?.name || account?.id || '(未知)';
 }
@@ -453,13 +474,7 @@ async function cmdMessages(config, flags) {
     return 0;
   }
   for (const message of [...messages].reverse()) {
-    const arrow = message.direction === 'out' ? '→ 发出' : '← 收到';
-    const self = message.isSelf ? ' [self]' : '';
-    const peer = message.conversationName || message.conversationId;
-    const sender = message.senderName || message.senderId || '?';
-    out(
-      `${formatTime(message.createdAt)}  ${arrow}  ${peer}  ${sender}${self}  [${message.kind}]${message.content ? `  ${truncate(message.content)}` : ''}`,
-    );
+    out(formatMessageLine(message));
   }
   return 0;
 }

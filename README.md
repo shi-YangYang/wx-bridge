@@ -119,7 +119,7 @@ npm run dev          # server :8787 + Vite :5173
 npm test             # server test suite (node:test + tsx, 46 tests)
 npm run typecheck    # server + web
 npm run build        # build web and server
-npm run test:cli     # CLI tests (5 tests)
+npm run test:cli     # CLI tests (6 tests)
 cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py  # native protocol sidecar tests (13 tests)
 ```
 

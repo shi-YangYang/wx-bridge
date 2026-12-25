@@ -82,6 +82,18 @@ npm run cli -- logs sidecar --follow
 
 `send` 的实际发送时间由 wx-bridge 的 Governor 决定（拟人延迟、配额、免打扰时段、重复/群发守卫等）；默认最多等待 30 秒，可用 `--no-wait` 只入队不等待。
 
+## 身份模型：wxid 是主键，昵称只是辅助
+
+`wx-bridge` 在接收消息时以微信内部 **wxid** 作为用户的稳定身份，昵称/备注只作为可变的显示信息：
+
+- 每条消息持久化 `senderId`（wxid）和 `senderName`（昵称/备注），二者分开存储；
+- 私聊：`conversationId` 是对方 wxid，`senderId` 是对方 wxid；自己账号发出的消息以 `isSelf=true` 和自身 wxid 标识；
+- 群聊：`conversationId` 是群 ID（`xxx@chatroom`），`senderId` 是群成员各自的 wxid，因此同一群里不同成员可以稳定区分；
+- CLI `messages` 默认以 `conversationId` 和 `senderId` 为主显示，昵称放在括号里（例如 `wxid_xxx（昵称）`）；`--json` 保留原始字段供程序按 wxid 处理；
+- 昵称/备注可以重复、修改或为空的成员，不会影响按 `senderId` 归并用户；非好友成员查不到昵称时仅显示 wxid。
+
+如果后续加入用户级白名单、偏好、记忆或按人限流，应以 `(accountId, senderId)` 为键，昵称只做展示缓存，绝不能当作用户主键。当前规则引擎的 `{{nickname}}` 仍只是回复文案的显示变量。
+
 ## 配置、数据与登录保存位置
 
 默认遵循 XDG 目录，全部位于仓库之外：
@@ -123,7 +135,7 @@ npm run cli -- logs sidecar --follow
 ## 测试
 
 ```bash
-npm run test:cli     # 5 项 CLI 测试（参数解析、私有配置、fake 核心发送集成、help/version）
+npm run test:cli     # 6 项 CLI 测试（参数解析、wxid 主显示格式、私有配置、fake 核心发送集成、help/version）
 cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py   # 13 项 sidecar 测试
 npm test             # 46 项服务端测试
 npm run typecheck
