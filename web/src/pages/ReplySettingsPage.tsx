@@ -12,7 +12,6 @@ import {
 import { api, errorMessage } from '@/lib/api';
 import { formatDateTime, formatRelative } from '@/lib/format';
 import type {
-  AgentSettingsResponse,
   AgentToolsResponse,
   ConversationReplyMode,
   ConversationReplySetting,
@@ -50,37 +49,7 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
     queryFn: () => api<AgentToolsResponse>('/api/agent/tools'),
   });
 
-  const globalAutoReply = listQuery.data?.globalAutoReply ?? true;
   const items = listQuery.data?.items ?? [];
-  const busy = listQuery.isFetching && !listQuery.data;
-
-  const globalMutation = useMutation({
-    mutationFn: (enabled: boolean) => api<AgentSettingsResponse>('/api/agent/settings', {
-      method: 'PUT',
-      body: { autoReply: enabled },
-    }),
-    onMutate: async (enabled) => {
-      await queryClient.cancelQueries({ queryKey });
-      const previous = queryClient.getQueryData<ConversationReplySettings>(queryKey);
-      if (previous) {
-        queryClient.setQueryData<ConversationReplySettings>(queryKey, {
-          globalAutoReply: enabled,
-          items: previous.items.map((item) => ({ ...item, effective: effectiveFor(item.mode, enabled) })),
-        });
-      }
-      return { previous };
-    },
-    onSuccess: (data) => {
-      queryClient.setQueryData<AgentSettingsResponse>(['agent', 'settings'], data);
-      queryClient.setQueryData<AgentToolsResponse>(['agent', 'tools'], (old) => (old ? { ...old, autoReply: data.autoReply } : old));
-      toast.success(data.autoReply ? '全局默认已开启，跟随全局的会话将自动回复' : '全局默认已关闭，跟随全局的会话不再自动回复');
-    },
-    onError: (error, _enabled, context) => {
-      if (context?.previous) queryClient.setQueryData(queryKey, context.previous);
-      toast.error(errorMessage(error));
-    },
-    onSettled: () => { void queryClient.invalidateQueries({ queryKey }); },
-  });
 
   const rowMutation = useMutation({
     mutationFn: (variables: { conversationId: string; mode: ConversationReplyMode }) =>
@@ -135,7 +104,7 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
     return items.filter((item) => item.name.toLowerCase().includes(needle));
   }, [items, keyword]);
 
-  const controlsLocked = bulkMutation.isPending || globalMutation.isPending;
+  const controlsLocked = bulkMutation.isPending;
 
   const columns: ColumnsType<ConversationReplySetting> = [
     {
@@ -221,32 +190,6 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
           ) : null}
 
           <div className="wb-reply-surface">
-          <div className="wb-reply-global-card">
-            <div className="wb-reply-global-left">
-              <span className="wb-reply-global-icon"><GlobalOutlined /></span>
-              <div>
-                <div className="wb-reply-global-title">
-                  <h2>全局默认</h2>
-                  <span className={`wb-reply-default-pill ${globalAutoReply ? 'on' : ''}`}>
-                    <i />
-                    {globalAutoReply ? '默认自动回复' : '默认不自动回复'}
-                  </span>
-                </div>
-                <p>没有单独设置的会话都按全局默认执行；为某个群聊或好友单独开启、关闭后，以单独设置为准。</p>
-              </div>
-            </div>
-            <Button
-              type={globalAutoReply ? 'primary' : 'default'}
-              className={`wb-auto-reply-btn wb-agent-reply-toggle ${globalAutoReply ? 'on' : ''}`}
-              icon={globalAutoReply ? <CheckCircleOutlined /> : <StopOutlined />}
-              loading={globalMutation.isPending || busy}
-              aria-pressed={globalAutoReply}
-              onClick={() => globalMutation.mutate(!globalAutoReply)}
-            >
-              全局默认{globalAutoReply ? '已开启' : '已关闭'}
-            </Button>
-          </div>
-
           <div className="wb-reply-table-card">
             <div className="wb-reply-table-head">
               <div>

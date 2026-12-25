@@ -5,6 +5,7 @@ import { App as AntdApp, Button, Select } from 'antd';
 import {
   ControlOutlined,
   DashboardOutlined,
+  DownOutlined,
   MessageOutlined,
   ReloadOutlined,
   RobotOutlined,
@@ -113,7 +114,7 @@ function Shell() {
             >
               <span className="wb-nav-icon"><SettingOutlined /></span>
               <span className="wb-nav-text">设置</span>
-              <span className={`wb-nav-caret ${settingsOpen ? 'open' : ''}`} aria-hidden>▾</span>
+              <DownOutlined className={`wb-nav-caret ${settingsOpen ? 'open' : ''}`} aria-hidden />
             </button>
             {settingsOpen ? (
               <div className="wb-nav-sub">

@@ -4972,3 +4972,302 @@ kbd,
   border-radius: 0;
   box-shadow: none;
 }
+
+/* ---------- 设置折叠箭头：改为线性 Chevron 图标 ---------- */
+.wb-nav-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: #8eb0a5;
+  font-size: 11px;
+  line-height: 1;
+  transition: transform 0.18s ease, color 0.18s ease;
+}
+
+.wb-nav-caret.open {
+  transform: rotate(180deg);
+}
+
+.wb-nav-group-toggle:hover .wb-nav-caret,
+.wb-nav-group-toggle.active-parent .wb-nav-caret {
+  color: #d8ede5;
+}
+
+/* ============================================================
+   全幅右侧画布：内容铺满侧栏以外的完整区域，不再留外层画框
+   ============================================================ */
+.wb-main {
+  min-height: 100vh;
+  background: #f7f9f7;
+}
+
+.wb-content {
+  flex: 1 0 auto;
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.wb-content > .wb-stack {
+  gap: 0;
+}
+
+.wb-content > .wb-stack > .ant-alert {
+  margin: 18px 30px;
+  border-radius: 10px;
+}
+
+.wb-content > .wb-stack > .wb-agent-settings-warning {
+  margin: 18px 30px;
+}
+
+.wb-content > .wb-state {
+  display: grid;
+  place-items: center;
+  min-height: calc(100vh - 56px);
+  padding: 24px 30px;
+}
+
+.wb-content > .wb-loading-state {
+  min-height: calc(100vh - 56px);
+  padding: 28px 30px;
+}
+
+/* 概览 / 风控：指标带与面板自适应撑满整行，细线直接落在画布上 */
+.wb-ov-metrics {
+  background: transparent;
+  border-top: 0;
+  border-bottom: 1px solid var(--wb-line);
+}
+
+.wb-ov-metric {
+  padding: 24px 30px 26px;
+}
+
+.wb-ov-metric + .wb-ov-metric::before {
+  top: 24px;
+  bottom: 24px;
+}
+
+.wb-ov-panel {
+  padding: 26px 30px 28px;
+}
+
+/* 设置：左栏为完整竖向边线，右栏分区撑满剩余宽度 */
+.wb-settings-workspace {
+  grid-template-columns: 268px minmax(0, 1fr);
+  gap: 0;
+  align-items: start;
+  min-height: calc(100vh - 56px);
+}
+
+.wb-settings-aside {
+  position: sticky;
+  top: 56px;
+  align-self: start;
+  min-height: calc(100vh - 56px);
+  padding: 30px 26px 30px 30px;
+  border-right: 1px solid var(--wb-line);
+}
+
+.wb-settings-content {
+  gap: 0;
+  min-width: 0;
+}
+
+.wb-settings-content > .wb-agent-settings-warning {
+  margin: 22px 32px 0;
+}
+
+.wb-settings-canvas {
+  border-top: 0;
+}
+
+.wb-settings-section {
+  padding: 28px 32px 30px;
+}
+
+.wb-settings-section-last {
+  padding-bottom: 30px;
+}
+
+#agent-reply.wb-settings-section {
+  background: transparent;
+}
+
+/* 回复管理：顶部条带已移除；表格区域独立铺满画布 */
+.wb-reply-surface .wb-reply-table-card {
+  padding: 26px 30px 14px;
+}
+
+.wb-reply-table-card .ant-table-thead > tr > th:first-child,
+.wb-reply-table-card .ant-table-tbody > tr > td:first-child {
+  padding-left: 0 !important;
+}
+
+.wb-reply-table-card .ant-table-thead > tr > th:last-child,
+.wb-reply-table-card .ant-table-tbody > tr > td:last-child {
+  padding-right: 0 !important;
+}
+
+/* 发送队列：工具条与表格贴边铺满，左右文字统一 30px 内边距 */
+.wb-table-surface-toolbar {
+  padding: 22px 30px 16px;
+}
+
+.wb-table-surface-body {
+  padding: 0;
+}
+
+.wb-table-surface-empty {
+  padding: 26px 30px;
+}
+
+.wb-table-surface-body .ant-table-thead > tr > th:first-child,
+.wb-table-surface-body .ant-table-tbody > tr > td:first-child {
+  padding-left: 30px !important;
+}
+
+.wb-table-surface-body .ant-table-thead > tr > th:last-child,
+.wb-table-surface-body .ant-table-tbody > tr > td:last-child {
+  padding-right: 30px !important;
+}
+
+/* 消息：会话列表 + 聊天区铺满顶栏以下的全部高度 */
+@media (min-width: 961px) {
+  .wb-chat {
+    height: calc(100vh - 56px);
+    height: calc(100dvh - 56px);
+    max-height: none;
+  }
+}
+
+/* 账号：平铺行撑满宽度，首行不再重复顶栏下边线 */
+.wb-account-grid {
+  border-top: 0;
+}
+
+.wb-account-card {
+  padding: 24px 30px;
+}
+
+.wb-onboarding-simple {
+  justify-content: center;
+  min-height: calc(100vh - 56px);
+  padding: 60px 30px;
+}
+
+/* 响应式：保持铺满，不恢复外层画框，只收紧分区内边距 */
+@media (max-width: 960px) {
+  .wb-settings-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    min-height: 0;
+  }
+
+  .wb-settings-aside {
+    position: static;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 18px;
+    min-height: 0;
+    padding: 18px 20px 14px;
+    border-right: 0;
+    border-bottom: 1px solid var(--wb-line);
+  }
+
+  .wb-settings-content > .wb-agent-settings-warning {
+    margin: 18px 20px 0;
+  }
+
+  .wb-settings-section {
+    padding: 24px 20px;
+  }
+
+  .wb-settings-section-last {
+    padding-bottom: 24px;
+  }
+}
+
+@media (max-width: 760px) {
+  .wb-content > .wb-stack > .ant-alert,
+  .wb-content > .wb-stack > .wb-agent-settings-warning {
+    margin: 14px 16px;
+  }
+
+  .wb-content > .wb-state {
+    min-height: calc(100vh - 110px);
+    padding: 24px 16px;
+  }
+
+  .wb-content > .wb-loading-state {
+    min-height: auto;
+    padding: 20px 16px;
+  }
+
+  .wb-ov-metric {
+    padding: 20px 18px;
+  }
+
+  .wb-ov-metric + .wb-ov-metric::before {
+    top: 20px;
+    bottom: 20px;
+  }
+
+  .wb-ov-panel {
+    padding: 22px 18px;
+  }
+
+  .wb-reply-surface .wb-reply-table-card {
+    padding: 22px 16px 12px;
+  }
+
+  .wb-table-surface-toolbar {
+    padding: 20px 16px 14px;
+  }
+
+  .wb-table-surface-empty {
+    padding: 22px 16px;
+  }
+
+  .wb-table-surface-body .ant-table-thead > tr > th:first-child,
+  .wb-table-surface-body .ant-table-tbody > tr > td:first-child {
+    padding-left: 16px !important;
+  }
+
+  .wb-table-surface-body .ant-table-thead > tr > th:last-child,
+  .wb-table-surface-body .ant-table-tbody > tr > td:last-child {
+    padding-right: 16px !important;
+  }
+
+  .wb-account-card {
+    padding: 20px 16px;
+  }
+
+  .wb-onboarding-simple {
+    min-height: calc(100vh - 110px);
+    padding: 40px 16px;
+  }
+}
+
+@media (max-width: 620px) {
+  .wb-settings-aside {
+    padding: 16px;
+  }
+
+  .wb-settings-content > .wb-agent-settings-warning {
+    margin: 16px 16px 0;
+  }
+
+  .wb-settings-section {
+    padding: 22px 16px;
+  }
+
+  .wb-settings-section-last {
+    padding-bottom: 22px;
+  }
+}
