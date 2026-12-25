@@ -165,6 +165,10 @@ export class FakeSidecar {
   account: { wxid: string; nickname: string } = { wxid: 'wxid_sidecar_1', nickname: '侧车号' };
   healthOk = true;
   sendHandler: (body: any) => { status: number; body: unknown } = () => ({ status: 200, body: { ok: true, messageId: 'sc_msg_1' } });
+  avatarHandler: (body: any) => { status: number; body: unknown } = () => {
+    const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x61, 0x76, 0x61, 0x74, 0x61, 0x72]);
+    return { status: 200, body: { ok: true, avatar: { contentBase64: bytes.toString('base64'), contentType: 'image/png', size: bytes.length } } };
+  };
   mediaHandler: (body: any) => { status: number; body: unknown } = () => {
     const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x73, 0x63, 0x2d, 0x6d, 0x65, 0x64, 0x69, 0x61]);
     return {
@@ -229,6 +233,11 @@ export class FakeSidecar {
     }
     if (req.method === 'POST' && pathName === '/media') {
       const reply = this.mediaHandler(json ?? {});
+      sendJson(res, reply.status, reply.body);
+      return;
+    }
+    if (req.method === 'POST' && pathName === '/avatar') {
+      const reply = this.avatarHandler(json ?? {});
       sendJson(res, reply.status, reply.body);
       return;
     }

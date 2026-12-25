@@ -17,6 +17,10 @@ export interface MessagingAdapter {
     account: Account,
     request: { conversationId: string; messageId: string; maxBytes?: number },
   ): Promise<DownloadedMedia>;
+  fetchAvatar?(
+    account: Account,
+    request: { kind: 'self' | 'contact' | 'group'; target?: string },
+  ): Promise<DownloadedAvatar>;
   stopAll(): Promise<void> | void;
 }
 
@@ -26,4 +30,10 @@ export interface DownloadedMedia {
   filename: string;
   size: number;
   sha256: string;
+}
+
+export interface DownloadedAvatar {
+  bytes: Buffer;
+  contentType: string;
+  size: number;
 }

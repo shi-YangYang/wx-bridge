@@ -644,6 +644,80 @@ class AgentWechatDriver:
                 "filename": str(payload.get("filename") or ""),
             }
 
+    def fetch_avatar(self, kind: str = "contact", target: str = "") -> dict:
+        """读取本账号/联系人的已保存头像并返回 Base64；本地未缓存时触发一次刷新再读取。"""
+        kind = str(kind or "contact")
+        target = str(target or "").strip()
+        if kind not in ("self", "contact", "group"):
+            raise SidecarSendError("invalid", "kind 仅支持 self / contact / group")
+        if kind != "self" and not target:
+            raise SidecarSendError("invalid", "target 不能为空")
+        with tempfile.TemporaryDirectory(prefix="wxbridge-avatar-") as tmp_dir:
+            output = os.path.join(tmp_dir, "avatar")
+            if kind == "self":
+                base_args = ["me", "avatar", "get", "--output", output]
+            else:
+                # 微信 daemon 要求群与联系人头像统一走 contacts avatar
+                base_args = ["contacts", "avatar", target, "--output", output, "--wait", "15"]
+            payload = None
+            used_refresh = False
+            try:
+                payload, _ = self._run_json(base_args, timeout=min(35.0, max(self.command_timeout, 20.0)))
+            except CliFailure as exc:
+                if kind == "self":
+                    raise SidecarSendError(classify_error(exc.code, exc.message), exc.message)
+                # 本地头像未缓存时 wx CLI 可能返回 media_not_cached（部分版本归为 unknown）；
+                # 对联系人/群统一尝试一次刷新，再由下方轮询重试读取。
+                refresh_args = ["contacts", "avatar", target, "--output", output, "--refresh", "--wait", "20"]
+                try:
+                    self._run_json(refresh_args, timeout=min(40.0, max(self.command_timeout, 25.0)))
+                except CliFailure as refresh_exc:
+                    raise SidecarSendError(classify_error(exc.code, exc.message), exc.message)
+                used_refresh = True
+                if not os.path.isfile(output):
+                    # 刷新任务返回成功后，daemon 写入本地缓存可能滞后；短暂轮询重试。
+                    for attempt in range(4):
+                        time.sleep(0.6 + attempt * 0.4)
+                        try:
+                            payload, _ = self._run_json(base_args, timeout=min(35.0, max(self.command_timeout, 20.0)))
+                            break
+                        except CliFailure as retry_exc:
+                            if attempt < 3:
+                                continue
+                            raise SidecarSendError(classify_error(retry_exc.code, retry_exc.message), retry_exc.message)
+            if payload is not None:
+                state = str(payload.get("state") or "").lower()
+                if payload.get("errorCode") or state in ("failed", "rejected", "cancelled", "canceled"):
+                    message = str(payload.get("errorCode") or payload.get("error") or "wx 头像获取失败（state={}）".format(state or "未知"))
+                    raise SidecarSendError(classify_error(str(payload.get("errorCode") or ""), message), message)
+                saved = str(payload.get("output") or output)
+            else:
+                saved = output
+            if not os.path.isfile(saved):
+                if used_refresh and os.path.isfile(output):
+                    saved = output
+                else:
+                    raise SidecarSendError("transient", "wx 头像获取未产生输出文件")
+            size = os.path.getsize(saved)
+            if size <= 0 or size > 10 * 1024 * 1024:
+                raise SidecarSendError("invalid", "头像文件大小异常")
+            with open(saved, "rb") as fh:
+                data = fh.read()
+            if data.startswith(b"\x89PNG\r\n\x1a\n"):
+                content_type = "image/png"
+            elif data.startswith(b"\xff\xd8\xff"):
+                content_type = "image/jpeg"
+            elif data.startswith((b"GIF87a", b"GIF89a")):
+                content_type = "image/gif"
+            elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+                content_type = "image/webp"
+            else:
+                content_type = "application/octet-stream"
+            return {
+                "contentBase64": base64.b64encode(data).decode("ascii"),
+                "contentType": content_type,
+                "size": len(data),
+            }
 
 # --------------------------------------------------------------------------- #
 # HTTP 服务
@@ -754,7 +828,7 @@ class SidecarApp:
 
             def do_POST(self):
                 path = self.path.split("?", 1)[0]
-                if path not in ("/messages", "/media"):
+                if path not in ("/messages", "/media", "/avatar"):
                     self._send_json(404, {"ok": False, "error": {"code": "unsupported", "message": "not found"}})
                     return
                 if not self._check_auth():
@@ -778,6 +852,20 @@ class SidecarApp:
                     try:
                         media = app.driver.fetch_media(conversation_id, message_id, body.get("maxBytes", 25 * 1024 * 1024))
                         self._send_json(200, {"ok": True, "media": media})
+                    except SidecarSendError as exc:
+                        self._send_json(200, {"ok": False, "error": {"code": exc.code, "message": exc.message}})
+                    except Exception as exc:
+                        self._send_json(200, {"ok": False, "error": {"code": "transient", "message": str(exc)}})
+                    return
+                if path == "/avatar":
+                    kind = str(body.get("kind") or "contact")
+                    target = str(body.get("target") or "").strip()
+                    if not hasattr(app.driver, "fetch_avatar"):
+                        self._send_json(200, {"ok": False, "error": {"code": "unsupported", "message": "当前驱动不支持头像获取"}})
+                        return
+                    try:
+                        avatar = app.driver.fetch_avatar(kind=kind, target=target)
+                        self._send_json(200, {"ok": True, "avatar": avatar})
                     except SidecarSendError as exc:
                         self._send_json(200, {"ok": False, "error": {"code": exc.code, "message": exc.message}})
                     except Exception as exc:

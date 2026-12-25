@@ -181,6 +181,7 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 | `GET /api/outbox/:id/media` | 管理端图片预览（仅 image 且 mediaPath 仍在允许目录/大小/格式内；返回二进制流；供 Outbox 页缩略图与点击查看） |
 | `GET /api/outbox/:id/file` | 管理端文件附件下载：仅 file，按 outbox `media_path` 重新校验目录/大小/可执行签名后返回 `Content-Disposition: attachment` 二进制流 |
 | `GET /api/messages/:id/media` | 管理端图片消息预览：出站图片按 `messages.media_path` 校验目录/魔数后流式返回；入站图片按 `externalId` 经 sidecar `POST /media` 按需下载返回二进制（不落盘） |
+| `GET /api/avatars?accountId=&kind=self\|contact\|group&target=` | 管理端真实头像：通过 SidecarAdapter `fetchAvatar` 调用侧车 `POST /avatar`，返回图片二进制并带私有缓存；不可用时前端回退首字母头像 |
 | `GET/POST /api/rules`、`PUT/DELETE /api/rules/:id` | 规则 CRUD |
 | `POST /api/rules/test` `{text, conversationType, nickname?, conversationId?, accountId?}` | 规则试跑：与线上相同的 @ 提及处理、账号昵称/时区渲染与会话范围匹配；有多个账号时必须传 `accountId`；未 @ 时返回 `note` |
 | `GET/POST /api/tokens`、`DELETE /api/tokens/:id` | Bot 令牌管理（创建返回一次性明文） |

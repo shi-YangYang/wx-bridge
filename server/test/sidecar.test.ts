@@ -81,6 +81,31 @@ test('Sidecar 适配器：图片经 outbox 以 kind=image + mediaPath 发给 sid
   }
 });
 
+test('真实头像接口：管理端经 sidecar /avatar 读取本人/联系人头像并设置私有缓存', async () => {
+  const sidecar = await FakeSidecar.start();
+  const ctx = await createTestApp();
+  try {
+    const account = await registerSidecar(ctx, sidecar);
+    await waitFor(async () => (await accountOf(ctx, account.id)).status === 'online');
+    const selfAvatar = await ctx.api('GET', `/api/avatars?accountId=${account.id}&kind=self`);
+    assert.equal(selfAvatar.statusCode, 200, selfAvatar.body);
+    assert.equal(selfAvatar.headers['content-type'], 'image/png');
+    assert.match(String(selfAvatar.headers['cache-control']), /private, max-age=86400/);
+    assert.equal(Buffer.from(selfAvatar.rawPayload).subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+    const selfRequest = sidecar.requests.find((item) => item.method === 'POST' && item.path === '/avatar');
+    assert.deepEqual(selfRequest?.json, { kind: 'self' });
+    const contactAvatar = await ctx.api('GET', `/api/avatars?accountId=${account.id}&kind=contact&target=wxid_friend`);
+    assert.equal(contactAvatar.statusCode, 200, contactAvatar.body);
+    const contactRequest = sidecar.requests.filter((item) => item.method === 'POST' && item.path === '/avatar').at(-1);
+    assert.deepEqual(contactRequest?.json, { kind: 'contact', target: 'wxid_friend' });
+    const anonymous = await ctx.app.inject({ method: 'GET', url: `/api/avatars?accountId=${account.id}&kind=self` });
+    assert.equal(anonymous.statusCode, 401);
+  } finally {
+    await sidecar.close();
+    await ctx.close();
+  }
+});
+
 test('Sidecar 适配器：发送重试复用同一 outbox requestId（稳定幂等键）', async () => {
   const sidecar = await FakeSidecar.start();
   const ctx = await createTestApp();

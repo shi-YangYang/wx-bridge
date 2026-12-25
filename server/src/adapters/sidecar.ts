@@ -15,7 +15,7 @@ import {
   type SidecarConfig,
   type OutboxKind,
 } from '../domain/types.js';
-import type { DownloadedMedia, MessagingAdapter } from './types.js';
+import type { DownloadedAvatar, DownloadedMedia, MessagingAdapter } from './types.js';
 
 export interface SseEvent {
   event: string;
@@ -366,6 +366,46 @@ export class SidecarAdapter implements MessagingAdapter {
       throw new AdapterSendError(errorBody.code, message);
     }
     throw new AdapterSendError(response.status >= 500 ? 'transient' : 'invalid', message);
+  }
+
+  async fetchAvatar(
+    account: Account,
+    request: { kind: 'self' | 'contact' | 'group'; target?: string },
+  ): Promise<DownloadedAvatar> {
+    const conn = this.conns.get(account.id);
+    if (!conn || !conn.connected) throw new AdapterSendError('offline', 'sidecar 未连接');
+    let response: Response;
+    try {
+      response = await fetch(`${conn.baseUrl}/avatar`, {
+        method: 'POST',
+        headers: this.headers(conn, { 'content-type': 'application/json' }),
+        body: JSON.stringify(request),
+        signal: AbortSignal.timeout(30_000),
+      });
+    } catch (error) {
+      throw new AdapterSendError('transient', `sidecar 头像请求失败：${(error as Error).message}`);
+    }
+    let body: Record<string, unknown> | null = null;
+    try {
+      body = (await response.json()) as Record<string, unknown>;
+    } catch {
+      body = null;
+    }
+    if (!response.ok || body?.ok !== true) {
+      const errorBody = (body?.error ?? {}) as { code?: string; message?: string };
+      throw new AdapterSendError(errorBody.code === 'invalid' ? 'invalid' : 'transient', errorBody.message || 'sidecar 头像获取失败');
+    }
+    const avatar = (body.avatar ?? {}) as { contentBase64?: unknown; contentType?: unknown; size?: unknown };
+    if (typeof avatar.contentBase64 !== 'string' || !avatar.contentBase64) {
+      throw new AdapterSendError('invalid', 'sidecar 返回的头像数据不完整');
+    }
+    const bytes = Buffer.from(avatar.contentBase64, 'base64');
+    if (bytes.length === 0) throw new AdapterSendError('invalid', 'sidecar 返回空头像');
+    return {
+      bytes,
+      contentType: typeof avatar.contentType === 'string' && avatar.contentType ? avatar.contentType.split(';')[0].trim() : 'image/png',
+      size: bytes.length,
+    };
   }
 
   private sleep(conn: SidecarConn, ms: number): Promise<void> {

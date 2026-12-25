@@ -379,9 +379,9 @@ function RiskContent({ accountId }: { accountId: string }) {
               </div>
             </div>
             {eventsQuery.isLoading ? (
-              <div className="wb-muted" style={{ fontSize: 12.5 }}>加载中…</div>
+              <div className="wb-muted" style={{ fontSize: 13.5 }}>加载中…</div>
             ) : eventsQuery.error ? (
-              <div className="wb-muted" style={{ fontSize: 12.5 }}>风控事件加载失败：{errorMessage(eventsQuery.error)}</div>
+              <div className="wb-muted" style={{ fontSize: 13.5 }}>风控事件加载失败：{errorMessage(eventsQuery.error)}</div>
             ) : (
               <RiskEventList events={events} />
             )}
@@ -395,7 +395,7 @@ function RiskContent({ accountId }: { accountId: string }) {
               </div>
             </div>
             {ranking.length === 0 ? (
-              <div className="wb-muted" style={{ fontSize: 12.5, padding: '14px 0 6px' }}>过去 24 小时暂无发送记录。</div>
+              <div className="wb-muted" style={{ fontSize: 13.5, padding: '14px 0 6px' }}>过去 24 小时暂无发送记录。</div>
             ) : (
               ranking.map((row, index) => (
                 <div className="wb-risk-row" key={row.conversationId}>
@@ -537,7 +537,7 @@ function LimitDrawer({
             ]}
           />
         </Form.Item>
-        <div className="wb-muted" style={{ fontSize: 12, marginBottom: 6 }}>
+        <div className="wb-muted" style={{ fontSize: 13.5, marginBottom: 6 }}>
           {editable
             ? '自定义模式：以下所有字段均可编辑，保存后立即生效。'
             : `当前为内置「${PROFILE_LABEL[selectedProfile]}」档案，字段只读；切换到「自定义」后可逐项修改。`}

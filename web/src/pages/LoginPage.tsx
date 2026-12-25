@@ -34,7 +34,7 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: () => void }) {
           <img src="/favicon.svg" alt="" width={48} height={48} style={{ borderRadius: 14, flex: '0 0 48px' }} />
           <div>
             <div className="wb-login-title">微信桥</div>
-            <div className="wb-login-sub">个人微信机器人桥接控制台</div>
+            <div className="wb-login-sub">微信机器人控制台</div>
           </div>
         </div>
 
@@ -46,7 +46,7 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: () => void }) {
           size="large"
           value={password}
           onChange={(event) => setPassword(event.target.value)}
-          placeholder="请输入管理密码（默认 1234）"
+          placeholder="请输入密码"
           prefix={<KeyOutlined style={{ color: '#84958f' }} />}
           autoComplete="current-password"
           autoFocus
@@ -64,9 +64,7 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: () => void }) {
         </Button>
 
         <p className="wb-login-hint">
-          默认管理密码为 <span className="wb-mono">1234</span>，可用环境变量
-          <span className="wb-mono"> WX_BRIDGE_ADMIN_PASSWORD</span> 修改；API/CLI 仍可使用管理令牌
-          <span className="wb-mono"> admin-token.txt</span>。登录后会下发仅本机可用的 HttpOnly 会话 Cookie，有效期 7 天。
+          默认密码 <span className="wb-mono">1234</span>，可在服务端通过 <span className="wb-mono">WX_BRIDGE_ADMIN_PASSWORD</span> 修改。
         </p>
       </form>
     </div>

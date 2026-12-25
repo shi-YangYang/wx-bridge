@@ -7,7 +7,7 @@ import { api, errorMessage } from '@/lib/api';
 import { formatClock, formatRelative, formatShort, reasonText, truncate } from '@/lib/format';
 import type { ConversationSummary, Message, OutboxItem } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
-import { EmptyState, ErrorState, InitialAvatar, NoAccountState, PageHeader } from '@/components/ui';
+import { EmptyState, ErrorState, EntityAvatar, NoAccountState, PageHeader } from '@/components/ui';
 
 const KIND_LABEL: Record<string, string> = {
   image: '图片',
@@ -56,7 +56,7 @@ export function MessagesPage() {
   if (!selectedId || !selectedAccount) {
     return (
       <>
-        <PageHeader title="消息" description="查看与微信好友、群聊的往来消息，并通过防封队列主动发送。" />
+        <PageHeader title="消息" />
         <NoAccountState />
       </>
     );
@@ -163,7 +163,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
   if (conversationsQuery.isLoading) {
     return (
       <>
-        <PageHeader title="消息" description="查看与微信好友、群聊的往来消息，并通过防封队列主动发送。" />
+        <PageHeader title="消息" />
         <div className="wb-card wb-card-pad" style={{ display: 'grid', placeItems: 'center', minHeight: 320 }}>
           <Spin />
         </div>
@@ -183,7 +183,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
     <>
       <PageHeader
         title="消息"
-        description={`账号「${accountName}」的会话与消息记录。主动发送会先进入发送队列，由风控策略决定投递时间。`}
+
       />
 
       {conversations.length === 0 ? (
@@ -191,7 +191,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
           <EmptyState
             icon={<MessageOutlined />}
             title="还没有会话"
-            description="微信侧收到第一条消息后，会话会出现在这里。也可以先配置自动回复规则，让账号在收到关键词时自动回应。"
+            description="收到第一条微信消息后，会话会出现在这里。"
             action={
               <Link to="/rules">
                 <Button type="primary">配置自动回复</Button>
@@ -213,7 +213,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
             </div>
             <div className="wb-chat-items">
               {filteredConversations.length === 0 ? (
-                <div className="wb-muted" style={{ fontSize: 12.5, padding: '18px 10px' }}>
+                <div className="wb-muted" style={{ fontSize: 13.5, padding: '18px 10px' }}>
                   没有匹配的会话
                 </div>
               ) : (
@@ -224,7 +224,14 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                     className={`wb-conv ${item.conversationId === selectedConversation ? 'active' : ''}`}
                     onClick={() => setSelectedConversation(item.conversationId)}
                   >
-                    <InitialAvatar name={item.name} seed={item.conversationId} size={38} />
+                    <EntityAvatar
+                      name={item.name}
+                      seed={item.conversationId}
+                      size={40}
+                      accountId={accountId}
+                      kind={item.conversationType === 'group' ? 'group' : 'contact'}
+                      target={item.conversationId}
+                    />
                     <span className="wb-conv-body">
                       <span className="wb-conv-top">
                         <span className="wb-conv-name">{item.name}</span>
@@ -245,7 +252,14 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
             {currentConversation ? (
               <>
                 <div className="wb-chat-head">
-                  <InitialAvatar name={currentConversation.name} seed={currentConversation.conversationId} size={38} />
+                  <EntityAvatar
+                    name={currentConversation.name}
+                    seed={currentConversation.conversationId}
+                    size={42}
+                    accountId={accountId}
+                    kind={currentConversation.conversationType === 'group' ? 'group' : 'contact'}
+                    target={currentConversation.conversationId}
+                  />
                   <div style={{ minWidth: 0 }}>
                     <div className="wb-chat-head-name">
                       {currentConversation.name}
@@ -265,7 +279,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                   ) : messagesQuery.error ? (
                     <div className="wb-muted">消息加载失败：{errorMessage(messagesQuery.error)}</div>
                   ) : rows.length === 0 ? (
-                    <div className="wb-muted" style={{ fontSize: 12.5, textAlign: 'center', marginTop: 28 }}>
+                    <div className="wb-muted" style={{ fontSize: 13.5, textAlign: 'center', marginTop: 28 }}>
                       这个会话还没有消息
                     </div>
                   ) : (
@@ -301,9 +315,11 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                       return (
                         <div className={`wb-bubble-row ${outgoing ? 'out' : 'in'}`} key={item.id}>
                           {outgoing ? (
-                            <InitialAvatar name={accountName} seed={accountId} size={28} />
+                            <EntityAvatar name={accountName} seed={accountId} size={32} accountId={accountId} kind="self" />
+                          ) : isGroupInbound ? (
+                            <EntityAvatar name={item.senderName || '群成员'} seed={item.senderId} size={32} accountId={accountId} kind="contact" target={item.senderId} />
                           ) : (
-                            <InitialAvatar name={isGroupInbound ? item.senderName || '群成员' : currentConversation.name} seed={item.senderId} size={28} />
+                            <EntityAvatar name={currentConversation.name} seed={currentConversation.conversationId} size={32} accountId={accountId} kind="contact" target={currentConversation.conversationId} />
                           )}
                           <div className="wb-bubble-wrap">
                             {isGroupInbound ? <div className="wb-sender">{item.senderName || item.senderId}</div> : null}
@@ -339,7 +355,6 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                     }}
                   />
                   <div className="wb-composer-foot">
-                    <span className="wb-composer-hint">经防封队列发送：受额度、间隔与免打扰时段约束，不会立即直发。</span>
                     <Button
                       type="primary"
                       icon={<SendOutlined />}

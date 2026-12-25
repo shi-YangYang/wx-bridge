@@ -18,7 +18,7 @@ import {
   ActivityLegend,
   AnimatedCount,
   ErrorState,
-  InitialAvatar,
+  EntityAvatar,
   LoadingBlock,
   Meter,
   NoAccountState,
@@ -213,13 +213,20 @@ function OverviewContent({ accountId }: { accountId: string }) {
               </Link>
             </div>
             {recentMessages.length === 0 ? (
-              <div className="wb-muted" style={{ fontSize: 12.5, padding: '14px 0 6px' }}>
+              <div className="wb-muted" style={{ fontSize: 13.5, padding: '14px 0 6px' }}>
                 还没有消息。账号在线后收到的消息会显示在这里。
               </div>
             ) : (
               recentMessages.map((item) => (
                 <div className="wb-mini-row" key={item.id}>
-                  <InitialAvatar name={messageName(item)} seed={item.conversationId} size={32} />
+                  <EntityAvatar
+                    name={messageName(item)}
+                    seed={item.conversationId}
+                    size={36}
+                    accountId={accountId}
+                    kind={item.conversationType === 'group' ? 'group' : 'contact'}
+                    target={item.conversationId}
+                  />
                   <div className="wb-mini-body">
                     <div className="wb-mini-title">{messageName(item)}</div>
                     <div className="wb-mini-sub">

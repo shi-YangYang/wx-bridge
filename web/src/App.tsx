@@ -81,11 +81,9 @@ function Shell() {
           <img src="/favicon.svg" alt="" width={36} height={36} style={{ borderRadius: 11, flex: '0 0 36px' }} />
           <div className="wb-brand-text">
             <div className="wb-brand-name">微信桥</div>
-            <div className="wb-brand-sub">wx-bridge</div>
           </div>
         </div>
         <nav className="wb-nav" aria-label="主导航">
-          <div className="wb-nav-label">工作台</div>
           {NAV_ITEMS.map((item) => (
             <NavLink key={item.to} to={item.to} end={item.end} className={({ isActive }) => `wb-nav-item ${isActive ? 'active' : ''}`} title={item.label}>
               <span className="wb-nav-icon">{item.icon}</span>
@@ -96,16 +94,14 @@ function Shell() {
         </nav>
         <div className="wb-sider-foot">
           <span className="wb-foot-text">
-            <strong>wx-bridge</strong> v{overview?.version ?? '0.1.0'}
+            <strong>微信桥</strong> · v{overview?.version ?? '0.1.0'}
           </span>
-          <span className="wb-foot-text">自托管 · 数据留在本机</span>
         </div>
       </aside>
 
       <div className="wb-main">
         <header className="wb-topbar">
           <div className="wb-topbar-left">
-            <span className="wb-topbar-caption">当前账号</span>
             {accounts.length > 0 ? (
               <Select
                 value={selectedId ?? undefined}
@@ -125,7 +121,7 @@ function Shell() {
           <div className="wb-topbar-right">
             <span className="wb-live-pill" title={live ? 'SSE 实时事件已连接' : '实时事件连接中断，正在自动重连'}>
               <i className={`wb-live-dot ${live ? 'on' : ''}`} />
-              {live ? '实时同步中' : '实时连接中断，重连中'}
+              {live ? '实时' : '离线'}
             </span>
             <Button
               type="text"

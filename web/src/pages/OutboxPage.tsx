@@ -5,7 +5,7 @@ import type { ColumnsType } from 'antd/es/table';
 import { PictureOutlined, SendOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import { formatDateTime, formatRelative, formatShort, OUTBOX_STATUS_META, reasonText, SOURCE_LABEL, truncate } from '@/lib/format';
-import type { OutboxItem, OutboxStatus } from '@/lib/types';
+import type { ConversationSummary, OutboxItem, OutboxStatus } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
 import { EmptyState, ErrorState, LoadingBlock, NoAccountState, PageHeader } from '@/components/ui';
 
@@ -32,7 +32,7 @@ export function OutboxPage() {
   if (!selectedId) {
     return (
       <>
-        <PageHeader title="发送队列" description="所有外发消息都会进入队列，由风控策略决定何时投递，并保留完整的决策原因。" />
+        <PageHeader title="发送队列" />
         <NoAccountState />
       </>
     );
@@ -49,6 +49,15 @@ function OutboxContent({ accountId }: { accountId: string }) {
   const [mediaFile, setMediaFile] = useState<File | null>(null);
   const [mediaTarget, setMediaTarget] = useState('');
   const [mediaCaption, setMediaCaption] = useState('');
+
+  const conversationsQuery = useQuery({
+    queryKey: ['conversations', accountId],
+    queryFn: () => api<{ conversations: ConversationSummary[] }>(`/api/conversations?accountId=${accountId}&limit=200`),
+  });
+  const conversationNames = useMemo(
+    () => new Map((conversationsQuery.data?.conversations ?? []).map((item) => [item.conversationId, item.name])),
+    [conversationsQuery.data],
+  );
 
   const query = useQuery({
     queryKey: ['outbox', accountId, filter],
@@ -150,25 +159,14 @@ function OutboxContent({ accountId }: { accountId: string }) {
               </Tag>
             ) : null}
             <Tooltip title={<span style={{ whiteSpace: 'pre-wrap' }}>{value}</span>}>
-              <span style={{ fontWeight: 500 }}>{truncate(value.replace(/\n/g, ' ↵ '), 42)}</span>
+              <span style={{ fontWeight: 500 }}>{truncate(value.replace(/\n/g, ' ↵ '), 46)}</span>
             </Tooltip>
+            {item.kind === 'file' && item.mediaPath ? (
+              <a href={`/api/outbox/${encodeURIComponent(item.id)}/file`} className="wb-link" style={{ marginLeft: 6 }}>
+                下载
+              </a>
+            ) : null}
           </span>
-          {item.mediaPath ? (
-            <div className="wb-muted wb-mono" style={{ marginTop: 2, wordBreak: 'break-all' }} title={item.mediaPath}>
-              {truncate(item.mediaPath, 54)}
-              {item.kind === 'file' ? (
-                <>
-                  {' · '}
-                  <a href={`/api/outbox/${encodeURIComponent(item.id)}/file`} className="wb-link" style={{ fontFamily: 'inherit' }}>
-                    下载文件
-                  </a>
-                </>
-              ) : null}
-            </div>
-          ) : null}
-          <div className="wb-muted wb-mono" style={{ marginTop: 2 }}>
-            {item.id}
-          </div>
         </div>
       ),
     },
@@ -177,8 +175,8 @@ function OutboxContent({ accountId }: { accountId: string }) {
       dataIndex: 'conversationId',
       width: 168,
       render: (value: string) => (
-        <span className="wb-mono" style={{ wordBreak: 'break-all' }} title={value}>
-          {value}
+        <span style={{ fontWeight: 500 }} title={value}>
+          {conversationNames.get(value) || (value === 'filehelper' ? '文件传输助手' : value)}
         </span>
       ),
     },
@@ -206,7 +204,7 @@ function OutboxContent({ accountId }: { accountId: string }) {
             </Tag>
             {reason ? (
               <Tooltip title={item.lastError && item.status === 'failed' ? item.lastError : reason}>
-                <span className="wb-muted" style={{ fontSize: 12, maxWidth: 160 }}>
+                <span style={{ color: 'var(--wb-ink-2)', fontSize: 13.5, maxWidth: 175 }}>
                   {truncate(reason, 24)}
                 </span>
               </Tooltip>
@@ -223,11 +221,11 @@ function OutboxContent({ accountId }: { accountId: string }) {
         const when = item.status === 'sent' ? item.sentAt ?? item.updatedAt : item.status === 'pending' || item.status === 'sending' ? item.nextAttemptAt : item.updatedAt;
         return (
           <Tooltip title={`创建 ${formatDateTime(item.createdAt, true)}${item.sentAt ? ` · 发送 ${formatDateTime(item.sentAt, true)}` : ''}`}>
-            <div style={{ fontSize: 12.5, color: '#354a43' }}>
+            <div style={{ fontSize: 13.5, color: '#354a43' }}>
               {item.status === 'sent' ? '已发送 ' : item.status === 'pending' || item.status === 'sending' ? '计划 ' : ''}
               {formatShort(when)}
             </div>
-            <div className="wb-muted" style={{ fontSize: 11.5 }}>
+            <div style={{ color: 'var(--wb-ink-2)', fontSize: 13.5 }}>
               {formatRelative(when)}
             </div>
           </Tooltip>
@@ -278,10 +276,9 @@ function OutboxContent({ accountId }: { accountId: string }) {
     <>
       <PageHeader
         title="发送队列"
-        description="所有外发消息都会先进入队列，由风控策略决定立即发送、延迟还是拦截；这里保留每条消息的最终状态与原因。"
         actions={
           <Button type="primary" icon={<PictureOutlined />} onClick={() => setMediaOpen(true)}>
-            发送图片/文件
+            发送媒体
           </Button>
         }
       />
@@ -312,7 +309,7 @@ function OutboxContent({ accountId }: { accountId: string }) {
             <EmptyState
               icon={<SendOutlined />}
               title="还没有发送记录"
-              description="自动回复、Bot API 或控制台发出的消息都会先在这里排队并接受限流检查。"
+              description="所有外发消息都会显示在这里。"
             />
           </div>
         ) : (
@@ -370,24 +367,14 @@ function OutboxContent({ accountId }: { accountId: string }) {
             aria-label={mediaKind === 'image' ? '选择图片' : mediaKind === 'voice' ? '选择语音' : mediaKind === 'video' ? '选择视频' : '选择文件'}
             style={{ fontSize: 13 }}
           />
-          <div className="wb-muted" style={{ fontSize: 12 }}>
-            {mediaKind === 'image'
-              ? '图片仅支持 jpg/jpeg/png/gif/webp；默认单文件上限 25 MiB。'
-              : mediaKind === 'voice'
-                ? '语音仅支持 silk/amr/mp3/wav/m4a/ogg；默认单文件上限 25 MiB。'
-                : mediaKind === 'video'
-                  ? '视频仅支持 mp4；默认单文件上限 25 MiB。'
-                  : '文件不能是 exe/bat/sh/js/py/app/dmg/apk/jar 等可执行或脚本类型；默认单文件上限 25 MiB。'}
-            文件会上传到核心私有媒体目录，经 outbox 与发送 Governor 校验后发送。
-          </div>
           <Input
             value={mediaCaption}
             onChange={(event) => setMediaCaption(event.target.value)}
-            placeholder="说明（可选；会作为独立文本消息经 outbox 与 Governor 发送）"
+            placeholder="添加说明（可选）"
             disabled={mediaSendMutation.isPending}
           />
           {mediaFile ? (
-            <span className="wb-muted" style={{ fontSize: 12 }}>
+            <span style={{ fontSize: 13.5, color: 'var(--wb-ink-2)' }}>
               已选择：{mediaFile.name} · {Math.max(1, Math.round(mediaFile.size / 1024))} KB
             </span>
           ) : null}

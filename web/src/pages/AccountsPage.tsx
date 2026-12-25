@@ -6,7 +6,7 @@ import { api, errorMessage } from '@/lib/api';
 import { ADAPTER_LABEL, formatDateTime, formatShort, PROFILE_LABEL, RISK_TYPE_LABEL } from '@/lib/format';
 import type { AccountView, GovernorProfile } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
-import { InitialAvatar, LoadingBlock, PageHeader, StatusBadge } from '@/components/ui';
+import { EntityAvatar, LoadingBlock, PageHeader, StatusBadge } from '@/components/ui';
 
 interface AccountFormValues {
   name: string;
@@ -76,9 +76,6 @@ export function AccountsPage() {
             </div>
             <div>
               <div className="wb-empty-title">接入第一个微信账号</div>
-              <div className="wb-muted" style={{ fontSize: 13, marginTop: 2 }}>
-                核心服务负责消息、规则、队列与风控；真正的微信收发由 sidecar 完成。
-              </div>
             </div>
           </div>
           <div className="wb-step-grid">
@@ -112,11 +109,11 @@ export function AccountsPage() {
               <div className="wb-card wb-account-card" key={account.id}>
                 <div className="wb-account-top">
                   <div className="wb-account-id">
-                    <InitialAvatar name={account.name} seed={account.id} size={44} />
+                    <EntityAvatar name={account.nickname || account.name} seed={account.id} size={44} accountId={account.id} kind="self" />
                     <div style={{ minWidth: 0 }}>
                       <div className="wb-account-name">{account.name}</div>
                       <div className="wb-account-meta">
-                        {account.nickname || account.wxid ? `${account.nickname ?? '微信账号'} · ${account.wxid ?? '未获取 ID'}` : '尚未连接微信身份'}
+                        {account.nickname || (account.wxid ? '微信账号' : '尚未连接微信身份')}
                       </div>
                     </div>
                   </div>
@@ -125,11 +122,7 @@ export function AccountsPage() {
 
                 <dl className="wb-kv">
                   <dt>适配器</dt>
-                  <dd>
-                    {ADAPTER_LABEL[account.adapter]}
-                    {account.adapter === 'sidecar' && account.adapterConfig.baseUrl ? <span className="wb-mono"> · {account.adapterConfig.baseUrl}</span> : null}
-                    {!account.enabled ? ' · 已停用' : account.connected ? ' · 已连接' : ' · 未连接'}
-                  </dd>
+                  <dd>{ADAPTER_LABEL[account.adapter]}</dd>
                   <dt>发送策略</dt>
                   <dd>
                     {PROFILE_LABEL[account.profile as GovernorProfile]} · {seniority}
@@ -204,7 +197,7 @@ export function AccountsPage() {
                       切换为当前账号
                     </button>
                   ) : (
-                    <span className="wb-muted" style={{ marginLeft: 'auto', fontSize: 12 }}>
+                    <span style={{ marginLeft: 'auto', fontSize: 13.5, color: 'var(--wb-ink-2)' }}>
                       当前账号
                     </span>
                   )}
@@ -354,4 +347,3 @@ function AccountModal({
     </Modal>
   );
 }
-

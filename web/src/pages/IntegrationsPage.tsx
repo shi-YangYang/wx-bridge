@@ -100,13 +100,13 @@ function TokensPanel({ copy }: { copy: (text: string) => Promise<void> }) {
     {
       title: '创建时间',
       dataIndex: 'createdAt',
-      render: (value: number) => <span style={{ fontSize: 12.5, color: '#50655e' }}>{formatDateTime(value)}</span>,
+      render: (value: number) => <span style={{ fontSize: 13.5, color: '#50655e' }}>{formatDateTime(value)}</span>,
     },
     {
       title: '最近使用',
       dataIndex: 'lastUsedAt',
       render: (value: number | null) => (
-        <span style={{ fontSize: 12.5, color: '#50655e' }}>{value ? formatShort(value) : '从未使用'}</span>
+        <span style={{ fontSize: 13.5, color: '#50655e' }}>{value ? formatShort(value) : '从未使用'}</span>
       ),
     },
     {
@@ -146,7 +146,7 @@ function TokensPanel({ copy }: { copy: (text: string) => Promise<void> }) {
 
       {created ? (
         <div className="wb-secret-box">
-          <div style={{ flex: '1 1 100%', fontSize: 12.5, color: '#1c4a3a' }}>
+          <div style={{ flex: '1 1 100%', fontSize: 13.5, color: '#1c4a3a' }}>
             令牌「{created.name}」已创建。请立即复制保存，关闭后无法再次查看完整明文：
           </div>
           <span className="wb-secret-value">{created.secret}</span>
@@ -182,7 +182,7 @@ GET  /api/v1/outbox/:id`}
 
       {created ? (
         <>
-          <div className="wb-muted" style={{ fontSize: 12, margin: '16px 0 6px' }}>
+          <div className="wb-muted" style={{ fontSize: 13.5, margin: '16px 0 6px' }}>
             发送示例（消息会先进入防封队列；账号暂停或内容命中守卫时返回 409 / 422 / 429）：
           </div>
           <pre className="wb-code">{curlSample}</pre>
@@ -430,15 +430,15 @@ function WebhooksPanel({ copy }: { copy: (text: string) => Promise<void> }) {
       >
         {drawerWebhook ? (
           <>
-            <div className="wb-muted wb-mono" style={{ fontSize: 12, wordBreak: 'break-all', marginBottom: 14 }}>
+            <div className="wb-muted wb-mono" style={{ fontSize: 13.5, wordBreak: 'break-all', marginBottom: 14 }}>
               {drawerWebhook.url}
             </div>
             {deliveriesQuery.isLoading ? (
-              <div className="wb-muted" style={{ fontSize: 12.5 }}>加载中…</div>
+              <div className="wb-muted" style={{ fontSize: 13.5 }}>加载中…</div>
             ) : deliveriesQuery.error ? (
-              <div className="wb-muted" style={{ fontSize: 12.5 }}>加载失败：{errorMessage(deliveriesQuery.error)}</div>
+              <div className="wb-muted" style={{ fontSize: 13.5 }}>加载失败：{errorMessage(deliveriesQuery.error)}</div>
             ) : (deliveriesQuery.data?.deliveries ?? []).length === 0 ? (
-              <div className="wb-muted" style={{ fontSize: 12.5 }}>还没有投递记录。</div>
+              <div className="wb-muted" style={{ fontSize: 13.5 }}>还没有投递记录。</div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                 {(deliveriesQuery.data?.deliveries ?? []).map((delivery) => {
@@ -450,18 +450,18 @@ function WebhooksPanel({ copy }: { copy: (text: string) => Promise<void> }) {
                           {meta.label}
                         </Tag>
                         <span style={{ fontWeight: 600, fontSize: 13 }}>{EVENT_LABEL[delivery.event] ?? delivery.event}</span>
-                        <span className="wb-muted" style={{ fontSize: 12 }}>
+                        <span className="wb-muted" style={{ fontSize: 13.5 }}>
                           {formatDateTime(delivery.createdAt, true)}
                         </span>
                       </div>
-                      <div className="wb-muted" style={{ fontSize: 12, margin: '5px 0 8px' }}>
+                      <div className="wb-muted" style={{ fontSize: 13.5, margin: '5px 0 8px' }}>
                         尝试 {delivery.attempts} 次
                         {delivery.lastStatusCode ? ` · HTTP ${delivery.lastStatusCode}` : ''}
                         {delivery.lastError ? ` · ${delivery.lastError}` : ''}
                         {delivery.deliveredAt ? ` · 送达于 ${formatShort(delivery.deliveredAt)}` : ''}
                         {delivery.status === 'pending' && delivery.nextAttemptAt ? ` · 下次重试 ${formatShort(delivery.nextAttemptAt)}` : ''}
                       </div>
-                      <pre className="wb-code" style={{ maxHeight: 190, overflow: 'auto', fontSize: 11.5 }}>
+                      <pre className="wb-code" style={{ maxHeight: 190, overflow: 'auto', fontSize: 12.5 }}>
                         {JSON.stringify(delivery.payload, null, 2)}
                       </pre>
                     </div>
@@ -510,14 +510,14 @@ function SidecarPanel({ copy }: { copy: (text: string) => Promise<void> }) {
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12, marginBottom: 16 }}>
         <div>
-          <div className="wb-muted" style={{ fontSize: 12, marginBottom: 6, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div className="wb-muted" style={{ fontSize: 13.5, marginBottom: 6, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span>安装依赖（Python 3.9+）</span>
             <Button size="small" type="text" icon={<CopyOutlined />} onClick={() => void copy(install)} aria-label="复制安装命令" />
           </div>
           <pre className="wb-code">{install}</pre>
         </div>
         <div>
-          <div className="wb-muted" style={{ fontSize: 12, marginBottom: 6, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div className="wb-muted" style={{ fontSize: 13.5, marginBottom: 6, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span>启动 sidecar</span>
             <Button size="small" type="text" icon={<CopyOutlined />} onClick={() => void copy(run)} aria-label="复制启动命令" />
           </div>
@@ -541,7 +541,7 @@ function SidecarPanel({ copy }: { copy: (text: string) => Promise<void> }) {
           { title: '说明', dataIndex: 'desc' },
         ]}
       />
-      <div className="wb-muted" style={{ fontSize: 12, marginTop: 12, lineHeight: 1.7 }}>
+      <div className="wb-muted" style={{ fontSize: 13.5, marginTop: 12, lineHeight: 1.7 }}>
         错误分类：<span className="wb-mono">risk</span> 触发风控熔断与暂停；<span className="wb-mono">transient</span> 与 <span className="wb-mono">offline</span> 退避重试；<span className="wb-mono">invalid</span> 与{' '}
         <span className="wb-mono">unsupported</span> 直接失败。完整报文格式与实现要点见仓库 <span className="wb-mono">docs/sidecar-protocol.md</span>。
       </div>

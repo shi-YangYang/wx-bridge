@@ -21,7 +21,7 @@ wx-bridge（微信桥）是一个自托管的个人微信机器人桥接服务�
 - **Sidecar（`sidecars/`）** — 微信传输适配器。`sidecars/agent_wechat/` 是仅用 Python 标准库实现的 sidecar，对接固定版本、MIT 开源的 Agent WeChat `wx` v4.15.0 原生协议 daemon；核心通过 Sidecar Protocol v1（HTTP + SSE）与它通信，核心自身不实现任何微信协议。
 - **脚本（`scripts/`）** — 演示环境与 Sidecar Protocol 冒烟脚本。
 
-> **使用前须知**：当前为 v0.1.0。自动化测试覆盖核心（81 项）、CLI（13 项）与原生 sidecar（14 项）。2026-12-25 已在 macOS arm64 上验证原生 Agent WeChat 链路：扫码登录、账号上线、经 outbox → Governor → sidecar → 微信的受治理主动发送、回声入库、真实私聊入站触发自动回复、CLI 发送、CLI `down → up` 无需重新扫码，真实核心上的 OneBot v11 只读 HTTP/WebSocket 调用（`get_version_info`、`get_login_info`、`get_status`、列表查询、lifecycle/heartbeat），CLI 向文件传输助手真实发送图片/文件，媒体 caption 作为独立文本经队列发送，真实 OpenCode Go 多模态 Agent 调用（`deepseek-v4.1-flash`，文本、图片与多轮追问均成功：第二轮纯文本追问时自动重放此前绿色图片并回答“绿色”，投递到文件传输助手），真实公网远程媒体下载（SSRF 防护，PNG），以及真实核心 `/api/agent/tools` 状态（注册 18 个工具）。**尚未在真实微信账号验证**：群聊 @ 提及/命令触发、离线/重连/风控熔断/会话失效演练、聊天内斜杠命令（仅自动化覆盖）、OneBot 动作触发的真实联系人外发，以及另一真实微信账号入站消息触发 Agent 回复。真实 LLM 凭证仅从本机用户配置读取用于实测，未写入仓库。完整状态、步骤与记录模板见 [docs/real-device-test.md](docs/real-device-test.md)。防封策略是经验规则，**不保证账号不被限制或封禁**，详见 [docs/anti-ban.md](docs/anti-ban.md)。
+> **使用前须知**：当前为 v0.1.0。自动化测试覆盖核心（82 项）、CLI（13 项）与原生 sidecar（15 项）。2026-12-25 已在 macOS arm64 上验证原生 Agent WeChat 链路：扫码登录、账号上线、经 outbox → Governor → sidecar → 微信的受治理主动发送、回声入库、真实私聊入站触发自动回复、CLI 发送、CLI `down → up` 无需重新扫码，真实核心上的 OneBot v11 只读 HTTP/WebSocket 调用（`get_version_info`、`get_login_info`、`get_status`、列表查询、lifecycle/heartbeat），CLI 向文件传输助手真实发送图片/文件，媒体 caption 作为独立文本经队列发送，真实 OpenCode Go 多模态 Agent 调用（`deepseek-v4.1-flash`，文本、图片与多轮追问均成功：第二轮纯文本追问时自动重放此前绿色图片并回答“绿色”，投递到文件传输助手），真实公网远程媒体下载（SSRF 防护，PNG），以及真实核心 `/api/agent/tools` 状态（注册 18 个工具）。**尚未在真实微信账号验证**：群聊 @ 提及/命令触发、离线/重连/风控熔断/会话失效演练、聊天内斜杠命令（仅自动化覆盖）、OneBot 动作触发的真实联系人外发，以及另一真实微信账号入站消息触发 Agent 回复。真实 LLM 凭证仅从本机用户配置读取用于实测，未写入仓库。完整状态、步骤与记录模板见 [docs/real-device-test.md](docs/real-device-test.md)。防封策略是经验规则，**不保证账号不被限制或封禁**，详见 [docs/anti-ban.md](docs/anti-ban.md)。
 
 ## 功能
 
@@ -29,7 +29,7 @@ wx-bridge（微信桥）是一个自托管的个人微信机器人桥接服务�
 - **自有 SQLite 用户目录**：核心数据库维护以 `(account_id, wxid)` 为主键的 `users` 表（昵称只是可变显示缓存），由消息触发器自动维护。
 - **用户画像与记忆**：按 `(account_id, wxid)` 保存每位用户的 `note`/`tags`/`profile` 与 `user_memories`，按账号与用户隔离；可通过 CLI/管理 API 管理。
 - **内置命令系统**：`/help`、`/whoami`、`/profile`、`/bio`、`/remember`、`/memories`、`/forget`；命令优先于规则，回复仍走 outbox/Governor；群聊命令需 @；隐私数据命令仅限私聊。
-- **服务端 Agent（bot = agent）**：核心内置 `AgentService`，按会话运行 LLM 工具循环并持久化会话/运行记录；支持 OpenAI-compatible/DeepSeek Chat Completions 与确定性 mock provider。默认工具 18 个：参考 DSH 的 `read`/`write`/`edit`/`apply_patch`/`glob`/`grep`/`web_fetch`（以及需显式开启的 `bash`），以及 wx-bridge 能力工具 `wx_send_message`/`wx_send_image`/`wx_send_file`/`wx_send_voice`/`wx_send_video`/`wx_list_conversations`/`wx_get_messages`/`wx_get_media`/`wx_get_user_profile`/`wx_remember`/`wx_update_profile`。优先级为命令 > Agent > 规则；Agent 入站接受文本与图片/文件/语音/视频（群聊需 @）；图片附件经 sidecar `/media` 下载后以 `image_url` 内容块发送给已配置的多模态模型，其他附件保存到 `inbox/` 并把路径写入请求；后续纯文本追问会自动重放本会话最近的图片附件；Agent 回复与工具外发仍经过 outbox/Governor。`WX_BRIDGE_AGENT_HEADERS` 可为兼容网关附加带占位符的自定义请求头。
+- **服务端 Agent（bot = agent）**：核心内置 `AgentService`，按会话运行 LLM 工具循环并持久化会话/运行记录；支持 OpenAI-compatible/DeepSeek Chat Completions 与确定性 mock provider。默认工具 18 个：参考 DSH 的 `read`/`write`/`edit`/`apply_patch`/`glob`/`grep`/`web_fetch`（以及需显式开启的 `bash`），以及 wx-bridge 能力工具 `wx_send_message`/`wx_send_image`/`wx_send_file`/`wx_send_voice`/`wx_send_video`/`wx_list_conversations`/`wx_get_messages`/`wx_get_media`/`wx_get_user_profile`/`wx_remember`/`wx_update_profile`。优先级为命令 > Agent > 规则；Agent 入站接受文本与图片/文件/语音/视频（群聊需 @）；图片附件经 sidecar `/media` 下载后以 `image_url` 内容块发送给已配置的多模态模型，其他附件保存到 `inbox/` 并把路径写入请求；后续纯文本追问会自动重放本会话最近的图片附件；Agent 回复与工具外发仍经过 outbox/Governor。`WX_BRIDGE_AGENT_HEADERS` 可为兼容网关附加带占位符的自定义请求头。Web 控制台的 Agent 页面为仿微信聊天工作区：显示真实会话名称、通过 sidecar `/avatar` 获取的真实头像（失败回退首字母）、可折叠工具执行记录和会话选择器。
 - **微信友好文本与外发媒体**：Agent 回复会把 Markdown 转成纯文本微信排版，并按 `content.maxChars` 拆成有序分段；媒体 caption 作为独立受治理文本消息入队；图片/文件/语音/视频走同一条 outbox → Governor 路径，校验目录/大小/扩展名、图片魔数/可执行文件签名，增加媒体拟人延迟，按文件哈希做重复与群发拦截。CLI（`send --image/--file/--voice/--video`）、API（`POST /api/media` + `/api/messages/send`）和控制台发送队列页可上传并入队四类媒体，队列图片通过 `/api/outbox/:id/media` 预览（文件通过 `/api/outbox/:id/file` 下载）；入站图片可由 `/api/messages/:id/media` 按需预览，或由 Agent 入站运行自动下载；非图片入站附件自动保存到 Agent `inbox/`。静态守卫还会识别同一链接改文案/大小写跨会话群发；sidecar 重试复用同一 outbox ID 作为 wx 幂等键。
 - **发送治理**：所有外发都经过 outbox → Governor；频率限额、会话间隔与回复窗口、拟人打字延迟、免打扰时段、新号养号爬坡、重复与跨会话群发拦截、风控熔断（1h → 4h → 16h → 24h）及随时暂停。
 - **Bot 接入**：`/api/v1` Bot API（Bearer 令牌、幂等键）+ `message.inbound` / `risk.triggered` Webhook（HMAC-SHA256 签名、退避重试、持久化投递记录）。
@@ -203,7 +203,7 @@ npm run smoke:sidecar  # Sidecar Protocol 冒烟脚本
 cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py  # 原生 sidecar 单测（14 项）
 ```
 
-当前自动化基线：服务端 81 项 + CLI 13 项 + sidecar 14 项测试，`npm run typecheck` 与 `npm run build` 通过。真实微信检查单独记录在 [docs/real-device-test.md](docs/real-device-test.md)；自动化覆盖不等同于真实设备验证。
+当前自动化基线：服务端 82 项 + CLI 13 项 + sidecar 15 项测试，`npm run typecheck` 与 `npm run build` 通过。真实微信检查单独记录在 [docs/real-device-test.md](docs/real-device-test.md)；自动化覆盖不等同于真实设备验证。
 
 默认开发分支为 `dev`，`main` 为主分支，远端为 `origin`。本地提交信息使用 `<type>: <中文说明>`，未授权不 push。
 

@@ -33,6 +33,12 @@ if "auth" in args and "status" in args:
         print(json.dumps({"authenticated": False, "connection": "disconnected", "ownUsername": None}))
     else:
         print(json.dumps({"authenticated": True, "connection": "online", "ownUsername": "wxid_bot", "alias": "wxbridge"}))
+elif ("me" in args or "contacts" in args or "groups" in args) and "avatar" in args:
+    out = args[args.index("--output") + 1]
+    data = b"\x89PNG\r\n\x1a\nfake-avatar"
+    with open(out, "wb") as fh:
+        fh.write(data)
+    print(json.dumps({"state": "completed", "output": out, "byteLength": len(data)}))
 elif "me" in args and "get" in args:
     print(json.dumps({"username": "wxid_bot", "nickname": "小桥"}))
 elif "chats" in args and "list" in args:
@@ -291,6 +297,16 @@ class DriverCliTest(unittest.TestCase):
         self.assertIn("messages", args)
         self.assertIn("filehelper", args)
         self.assertIn("msg-1", args)
+
+    def test_fetch_avatar_invokes_cli_and_returns_png(self):
+        contact = self.driver.fetch_avatar("contact", "wxid_friend")
+        self.assertEqual(contact["contentType"], "image/png")
+        self.assertTrue(base64.b64decode(contact["contentBase64"]).startswith(b"\x89PNG"))
+        self_avatar = self.driver.fetch_avatar("self")
+        self.assertEqual(self_avatar["contentType"], "image/png")
+        calls = self.calls()
+        self.assertTrue(any("contacts" in call and "avatar" in call and "wxid_friend" in call for call in calls))
+        self.assertTrue(any("me" in call and "avatar" in call for call in calls))
 
     def test_health_reports_offline_when_account_disconnected(self):
         os.environ["FAKE_WX_OFFLINE"] = "1"

@@ -156,7 +156,7 @@ export function RulesPage() {
       key: 'scope',
       width: 140,
       render: (_value, rule) => (
-        <div style={{ fontSize: 12.5, color: '#50655e' }}>
+        <div style={{ fontSize: 13.5, color: '#50655e' }}>
           <div>{SCOPE_LABEL[rule.scope]}</div>
           {rule.scopeIds.length > 0 ? (
             <Tooltip title={rule.scopeIds.join('、')}>
@@ -180,7 +180,7 @@ export function RulesPage() {
       key: 'limits',
       width: 150,
       render: (_value, rule) => (
-        <div style={{ fontSize: 12.5, color: '#50655e', lineHeight: 1.7 }}>
+        <div style={{ fontSize: 13.5, color: '#50655e', lineHeight: 1.7 }}>
           <div>冷却 {rule.cooldownSec > 0 ? `${rule.cooldownSec} 秒` : '不限'}</div>
           <div>每日 {rule.maxPerDay > 0 ? `${rule.maxPerDay} 次` : '不限'}</div>
           {rule.oncePerConversation ? <Tag color="green" bordered={false} style={{ marginTop: 2 }}>每会话一次</Tag> : null}
@@ -285,11 +285,6 @@ export function RulesPage() {
               测试匹配
             </Button>
           </div>
-          {!selectedId ? (
-            <div className="wb-muted" style={{ fontSize: 12, marginTop: 8 }}>
-              请先在「账号」页接入账号，再使用规则试跑（试跑需要账号昵称与策略上下文）。
-            </div>
-          ) : null}
           {tryResult ? (
             <div className={`wb-tryout-result ${tryResult.matched ? 'hit' : ''}`}>
               {tryResult.matched ? (
@@ -483,12 +478,6 @@ function RuleModal({
             </Form.Item>
           )}
         </div>
-        {matchType === 'exact' || matchType === 'contains' || matchType === 'prefix' ? (
-          <div className="wb-muted" style={{ fontSize: 12, margin: '-10px 0 14px' }}>
-            {matchType === 'exact' ? '去除首尾空白后完全相等才命中，区分大小写。' : matchType === 'contains' ? '消息中包含该关键词即命中，区分大小写。' : '消息以该关键词开头即命中，区分大小写。'}
-          </div>
-        ) : null}
-
         <div style={{ display: 'grid', gridTemplateColumns: '160px 1fr', gap: 12 }}>
           <Form.Item name="scope" label="生效范围">
             <Select
@@ -511,12 +500,6 @@ function RuleModal({
             />
           </Form.Item>
         </div>
-        {scope === 'group' ? (
-          <div className="wb-muted" style={{ fontSize: 12, margin: '-10px 0 14px' }}>
-            群聊默认只响应 @ 机器人昵称 的消息；@ 提及要求可在风控中心的限额设置里关闭。
-          </div>
-        ) : null}
-
         <Form.Item
           name="replyText"
           label="回复内容"

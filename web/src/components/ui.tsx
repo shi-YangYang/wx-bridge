@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Button } from 'antd';
 import { InboxOutlined, ReloadOutlined, RobotOutlined } from '@ant-design/icons';
@@ -13,7 +13,6 @@ export function PageHeader({ title, description, actions }: { title: string; des
     <div className="wb-page-header">
       <div>
         <h1 className="wb-page-title">{title}</h1>
-        {description ? <p className="wb-page-desc">{description}</p> : null}
       </div>
       {actions ? <div className="wb-page-actions">{actions}</div> : null}
     </div>
@@ -40,6 +39,50 @@ export function InitialAvatar({ name, seed, size = 36 }: { name: string; seed?: 
       }}
     >
       {initialOf(name)}
+    </span>
+  );
+}
+
+const failedAvatarUrls = new Set<string>();
+
+/** 真实头像（sidecar 可用时）；加载失败或 mock 账号自动回退为首字母头像。 */
+export function EntityAvatar({
+  name,
+  seed,
+  size = 36,
+  accountId,
+  kind = 'contact',
+  target,
+}: {
+  name: string;
+  seed?: string;
+  size?: number;
+  accountId?: string | null;
+  kind?: 'self' | 'contact' | 'group';
+  target?: string | null;
+}) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [accountId, kind, target]);
+  const canFetch = Boolean(accountId && (kind === 'self' || (target && target !== 'filehelper')));
+  const query = new URLSearchParams({ accountId: accountId ?? '', kind });
+  if (kind !== 'self' && target) query.set('target', target);
+  const src = `/api/avatars?${query.toString()}`;
+  if (!canFetch || failed || failedAvatarUrls.has(src)) return <InitialAvatar name={name} seed={seed || target || name} size={size} />;
+  return (
+    <span className="wb-avatar" style={{ width: size, height: size, flex: `0 0 ${size}px` }}>
+      <InitialAvatar name={name} seed={seed || target || name} size={size} />
+      <img
+        className="wb-avatar-img wb-avatar-overlay"
+        src={src}
+        width={size}
+        height={size}
+        alt=""
+        loading="lazy"
+        onError={() => {
+          failedAvatarUrls.add(src);
+          setFailed(true);
+        }}
+      />
     </span>
   );
 }
@@ -199,7 +242,7 @@ export function ActivityChart({ series }: { series: SeriesPoint[] }) {
           })}
         </div>
       </div>
-      {!hasData ? <div className="wb-muted" style={{ fontSize: 12, textAlign: 'center', marginTop: 2 }}>过去 24 小时暂无消息</div> : null}
+      {!hasData ? <div className="wb-muted" style={{ fontSize: 13.5, textAlign: 'center', marginTop: 2 }}>过去 24 小时暂无消息</div> : null}
     </div>
   );
 }
@@ -221,7 +264,7 @@ export function ActivityLegend() {
 
 export function RiskEventList({ events, emptyText = '暂无风控事件' }: { events: RiskEvent[]; emptyText?: string }) {
   if (events.length === 0) {
-    return <div className="wb-muted" style={{ fontSize: 12.5, padding: '14px 0 6px' }}>{emptyText}</div>;
+    return <div className="wb-muted" style={{ fontSize: 13.5, padding: '14px 0 6px' }}>{emptyText}</div>;
   }
   return (
     <div>

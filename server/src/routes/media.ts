@@ -98,4 +98,33 @@ export function registerMediaRoutes(app: FastifyInstance, bridge: Bridge): void 
       throw error;
     }
   });
+
+  /** 管理端真实头像：从 sidecar 读取本账号/联系人/群头像，失败时前端回退到首字母头像。 */
+  app.get('/api/avatars', async (request, reply) => {
+    const query = request.query as Record<string, string | undefined>;
+    const accountId = String(query.accountId ?? '').trim();
+    let account;
+    if (accountId) {
+      account = bridge.accounts.get(accountId);
+    } else {
+      const accounts = bridge.accounts.list();
+      if (accounts.length === 0) throw notFound('account_not_found', '没有可用账号');
+      if (accounts.length > 1) throw unprocessable('account_required', '存在多个账号，请指定 accountId');
+      account = accounts[0];
+    }
+    const kind = query.kind === 'self' || query.kind === 'group' ? query.kind : 'contact';
+    const target = String(query.target ?? '').trim();
+    if (kind !== 'self' && !target) throw unprocessable('invalid_avatar_request', '缺少头像目标');
+    const adapter = bridge.adapters.get(account.adapter);
+    if (typeof adapter.fetchAvatar !== 'function') throw notFound('avatar_unsupported', '当前账号不支持真实头像');
+    try {
+      const avatar = await adapter.fetchAvatar(account, { kind, ...(kind === 'self' ? {} : { target }) });
+      reply.header('Cache-Control', 'private, max-age=86400');
+      reply.type(avatar.contentType.startsWith('image/') ? avatar.contentType : 'image/png');
+      return reply.send(avatar.bytes);
+    } catch (error) {
+      if (error instanceof AdapterSendError) throw notFound('avatar_unavailable', error.message);
+      throw error;
+    }
+  });
 }

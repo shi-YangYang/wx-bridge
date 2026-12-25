@@ -136,6 +136,14 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 
 兜底规则：响应无法解析出 `error.code` 时，HTTP 5xx 视为 `transient`，HTTP 4xx 视为 `invalid`；网络错误或 15 秒超时视为 `transient`。
 
+### `POST /avatar`
+
+读取真实微信头像（仅管理端通过核心调用）：请求 `{ "kind": "self" | "contact" | "group", "target": "wxid_… 或群 ID" }`；`target` 在非 `self` 时必填。返回 `{ok:true, avatar:{contentBase64, contentType, size}}`。
+
+- `self`：调用 `wx me avatar get --output <临时文件>`。
+- `contact` / `group`：调用 `wx contacts avatar <target> --output <临时文件> --wait 15`；若 daemon 返回 `media_not_cached`，sidecar 自动以 `--refresh --wait 20` 刷新后重试一次。
+- 头像仅保存在 sidecar 临时目录，返回前删除；空文件或超过 10 MiB 拒绝。
+
 ### `POST /media`
 
 按需下载一条消息的附件（图片/文件/语音/视频）并返回 Base64。核心 Agent 运行时会自动调用：图片以 `image_url` 送入多模态模型，文件/语音/视频保存到 Agent `inbox/`；`wx_get_media` 仍可显式调用下载任意附件。**v1 向后兼容新增端点**，旧侧车未实现时核心会得到 404 并报告不支持。
