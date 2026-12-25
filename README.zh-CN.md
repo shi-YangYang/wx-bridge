@@ -17,7 +17,7 @@ wx-bridge（微信桥）是一个自托管的个人微信机器人桥接服务�
 - **核心（`server/`）** — Node.js 24 + TypeScript + Fastify 5，使用内置 `node:sqlite`；负责账号、联系人、消息、规则、用户画像/记忆、命令、服务端 Agent 运行时、发送队列、发送治理、风控事件、Bot 令牌与 Webhook。
 - **管理控制台（`web/`）** — React 19 + Ant Design，提供概览、消息、自动回复、Agent（工具/会话/运行轨迹/测试运行）、发送队列（含图片/文件类型展示）、风控中心、账号与接入。
 - **CLI（`cli/`）** — `wx-bridge` 终端入口，负责保存登录、本地服务启停、发送、消息、用户、规则与日志，通过核心管理 API 工作。
-- **OneBot v11 网关** — 标准 OneBot v11 HTTP API + 正向/反向 WebSocket，数字 QQ 号/群号映射、标准消息事件与受治理的发送动作，可接入 NoneBot、Koishi 或自建机器人框架。
+- **OneBot v11 网关** — 标准 OneBot v11 HTTP API + 正向/反向 WebSocket，数字 QQ 号/群号映射、标准消息事件与受治理的发送动作（含纯 image 消息段：base64/data URL/允许目录内本地路径），可接入 NoneBot、Koishi 或自建机器人框架。
 - **Sidecar（`sidecars/`）** — 微信传输适配器。`sidecars/agent_wechat/` 是仅用 Python 标准库实现的 sidecar，对接固定版本、MIT 开源的 Agent WeChat `wx` v4.15.0 原生协议 daemon；核心通过 Sidecar Protocol v1（HTTP + SSE）与它通信，核心自身不实现任何微信协议。
 - **脚本（`scripts/`）** — 演示环境与 Sidecar Protocol 冒烟脚本。
 
@@ -119,7 +119,7 @@ npm run cli -- onebot --show-token   # 打印 HTTP/WS 地址与专用 access tok
 - 反向 WebSocket：设置 `WX_BRIDGE_ONEBOT_REVERSE_WS=ws://<框架地址>/onebot/v11/ws`
 - Access Token：`Authorization: Bearer <token>` / `Authorization: Token <token>` / `X-Access-Token` / `?access_token=`
 
-发送动作（`send_private_msg`、`send_group_msg`、`send_msg`）只入队并经过 Governor，不绕过 outbox；暂不支持富媒体与群管理动作。事件、ID 映射、支持的动作与限制见 [OneBot v11 接入指南](docs/onebot.md)。
+发送动作（`send_private_msg`、`send_group_msg`、`send_msg`）只入队并经过 Governor，不绕过 outbox；支持 text/at/reply 与纯 `image` 段（base64/data URL/允许媒体目录内的本地路径，详见接入指南）；不支持图文混排、多图、record/video/file 段与群管理动作。事件、ID 映射、支持的动作与限制见 [OneBot v11 接入指南](docs/onebot.md)。
 
 ### Agent 服务端（bot = agent）
 

@@ -17,7 +17,7 @@ wx-bridge is a self-hosted personal WeChat bot bridge. It keeps WeChat transport
 - **Core (`server/`)** — Fastify 5 + TypeScript on Node.js 24 with built-in `node:sqlite`; owns accounts, contacts, messages, rules, user profiles/memories, commands, the server-side Agent runtime, outbox, send governance, risk events, Bot tokens and webhooks.
 - **Management console (`web/`)** — React 19 + Ant Design console for overview, messages, rules, Agent (tools/sessions/run trace/test run), outbox (including image/file kinds), risk center, accounts and integrations.
 - **CLI (`cli/`)** — `wx-bridge` terminal entry for saved login, local service start/stop, sending, messages, users, rules and logs; it calls the core admin API.
-- **OneBot v11 gateway** — standard OneBot v11 HTTP API plus forward and reverse WebSocket transports, numeric user/group ID mapping, message events and governed send actions; suitable for NoneBot, Koishi or custom bot frameworks.
+- **OneBot v11 gateway** — standard OneBot v11 HTTP API plus forward and reverse WebSocket transports, numeric user/group ID mapping, message events and governed send actions including pure image segments (base64/data URL/allowed local path); suitable for NoneBot, Koishi or custom bot frameworks.
 - **Sidecars (`sidecars/`)** — WeChat transport adapters. `sidecars/agent_wechat/` is a Python standard-library sidecar for the pinned MIT Agent WeChat `wx` v4.15.0 native protocol daemon; the core speaks Sidecar Protocol v1 (HTTP + SSE) to it and contains no WeChat protocol implementation.
 - **Scripts (`scripts/`)** — demo and Sidecar Protocol smoke scripts.
 
@@ -119,7 +119,7 @@ npm run cli -- onebot --show-token   # print HTTP/WS endpoints and the dedicated
 - Reverse WebSocket: set `WX_BRIDGE_ONEBOT_REVERSE_WS=ws://<framework-host>/onebot/v11/ws`
 - Access token: `Authorization: Bearer <token>` / `Authorization: Token <token>` / `X-Access-Token` / `?access_token=`
 
-Send actions (`send_private_msg`, `send_group_msg`, `send_msg`) only enqueue through the governed outbox; rich media and group-management actions are not supported. See [OneBot v11 guide](docs/onebot.md) for events, ID ranges, supported actions and limitations.
+Send actions (`send_private_msg`, `send_group_msg`, `send_msg`) only enqueue through the governed outbox; text/at/reply and pure `image` segments (base64/data URL/local path inside allowed media roots) are supported (see guide), while mixed text+image, multi-image, record/video/file segments and group-management actions are not supported. See [OneBot v11 guide](docs/onebot.md) for events, ID ranges, supported actions and limitations.
 
 ### Agent server (bot = agent)
 

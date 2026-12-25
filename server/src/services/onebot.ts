@@ -1,4 +1,5 @@
 import WebSocket from 'ws';
+import path from 'node:path';
 import type { AppConfig } from '../config.js';
 import type { Clock } from '../domain/clock.js';
 import { AppError } from '../domain/errors.js';
@@ -13,6 +14,7 @@ import type { MessageService } from './messages.js';
 import type { OutboxService } from './outbox.js';
 import { constantTimeEqual } from './tokens.js';
 import type { UserService } from './users.js';
+import { storeUploadedMedia } from './media.js';
 
 export type JsonObject = Record<string, unknown>;
 
@@ -70,7 +72,17 @@ type EntityType = 'user' | 'group';
 
 const USER_ID_BASE = 100_000_000;
 const GROUP_ID_BASE = 2_000_000_000;
-const SUPPORTED_OUTGOING_SEGMENTS = new Set(['text', 'at', 'reply']);
+const SUPPORTED_OUTGOING_SEGMENTS = new Set(['text', 'at', 'reply', 'image']);
+
+type OutgoingSegment =
+  | { type: 'text'; text: string }
+  | { type: 'at'; qq: unknown }
+  | { type: 'reply' }
+  | { type: 'image'; data: JsonObject };
+
+type OutgoingPayload =
+  | { kind: 'text'; content: string }
+  | { kind: 'image'; mediaPath: string };
 
 function rawDataToString(data: unknown): string {
   if (typeof data === 'string') return data;
@@ -451,6 +463,7 @@ export class OneBotService {
       case 'get_version_info':
         return { app_name: 'wx-bridge', app_version: VERSION, protocol_version: 'v11' };
       case 'can_send_image':
+        return { yes: true };
       case 'can_send_record':
         return { yes: false };
       case 'get_login_info':
@@ -643,11 +656,36 @@ export class OneBotService {
     return event;
   }
 
-  private messageContent(account: Account, params: JsonObject): string {
+  private messagePayload(account: Account, params: JsonObject): OutgoingPayload {
     const raw = params.message;
-    if (typeof raw === 'string') return this.parseCqString(account, raw, params.auto_escape === true);
-    if (Array.isArray(raw)) {
-      const parts: string[] = [];
+    const segments: OutgoingSegment[] = [];
+    if (typeof raw === 'string') {
+      if (params.auto_escape === true) {
+        segments.push({ type: 'text', text: raw });
+      } else {
+        const regex = /\[CQ:([A-Za-z0-9_-]+)((?:,[^\]]*)?)\]/g;
+        let lastIndex = 0;
+        for (const match of raw.matchAll(regex)) {
+          const index = match.index ?? 0;
+          if (index > lastIndex) segments.push({ type: 'text', text: unescapeCq(raw.slice(lastIndex, index)) });
+          const type = match[1];
+          if (!SUPPORTED_OUTGOING_SEGMENTS.has(type)) {
+            throw new OneBotActionError(102, `暂不支持发送消息段：${type}（当前支持 text / at / reply / image）`, 'unsupported_segment');
+          }
+          const cqParams: Record<string, string> = {};
+          for (const piece of (match[2] ?? '').split(',').slice(1)) {
+            const at = piece.indexOf('=');
+            if (at > 0) cqParams[piece.slice(0, at)] = unescapeCq(piece.slice(at + 1));
+          }
+          if (type === 'text') segments.push({ type: 'text', text: cqParams.text ?? '' });
+          else if (type === 'at') segments.push({ type: 'at', qq: cqParams.qq });
+          else if (type === 'image') segments.push({ type: 'image', data: cqParams });
+          else segments.push({ type: 'reply' });
+          lastIndex = index + match[0].length;
+        }
+        segments.push({ type: 'text', text: unescapeCq(raw.slice(lastIndex)) });
+      }
+    } else if (Array.isArray(raw)) {
       for (const item of raw) {
         if (!item || typeof item !== 'object' || Array.isArray(item)) {
           throw new OneBotActionError(100, 'message 数组元素必须是对象', 'invalid_message');
@@ -658,39 +696,72 @@ export class OneBotService {
           ? segment.data as JsonObject
           : {};
         if (!SUPPORTED_OUTGOING_SEGMENTS.has(type)) {
-          throw new OneBotActionError(102, `暂不支持发送消息段：${type || 'unknown'}（当前仅支持 text / at / reply）`, 'unsupported_segment');
+          throw new OneBotActionError(102, `暂不支持发送消息段：${type || 'unknown'}（当前支持 text / at / reply / image）`, 'unsupported_segment');
         }
-        if (type === 'text') parts.push(String(data.text ?? ''));
-        else if (type === 'at') parts.push(this.atText(account, data.qq));
-        // reply 引用段当前忽略：微信桥只发送文本正文
+        if (type === 'text') segments.push({ type: 'text', text: String(data.text ?? '') });
+        else if (type === 'at') segments.push({ type: 'at', qq: data.qq });
+        else if (type === 'image') segments.push({ type: 'image', data });
+        else segments.push({ type: 'reply' });
       }
-      return this.requireContent(parts.join(''));
+    } else {
+      throw new OneBotActionError(100, '缺少 message（字符串或消息段数组）', 'missing_message');
     }
-    throw new OneBotActionError(100, '缺少 message（字符串或消息段数组）', 'missing_message');
+
+    const images = segments.filter((segment): segment is { type: 'image'; data: JsonObject } => segment.type === 'image');
+    if (images.length > 0) {
+      if (images.length > 1) throw new OneBotActionError(102, '一次 OneBot 消息仅支持发送一张图片', 'unsupported_segment');
+      if (segments.some((segment) => (segment.type === 'text' && segment.text.trim() !== '') || segment.type === 'at')) {
+        throw new OneBotActionError(102, '暂不支持 OneBot 图文混排；请单独发送纯图片段', 'unsupported_segment');
+      }
+      return { kind: 'image', mediaPath: this.resolveOneBotImage(images[0].data) };
+    }
+    const content = segments
+      .map((segment) => (segment.type === 'text' ? segment.text : segment.type === 'at' ? this.atText(account, segment.qq) : ''))
+      .join('');
+    return { kind: 'text', content: this.requireContent(content) };
   }
 
-  private parseCqString(account: Account, raw: string, autoEscape: boolean): string {
-    if (autoEscape) return this.requireContent(raw);
-    const parts: string[] = [];
-    const regex = /\[CQ:([A-Za-z0-9_-]+)((?:,[^\]]*)?)\]/g;
-    let lastIndex = 0;
-    for (const match of raw.matchAll(regex)) {
-      const index = match.index ?? 0;
-      parts.push(unescapeCq(raw.slice(lastIndex, index)));
-      const type = match[1];
-      if (!SUPPORTED_OUTGOING_SEGMENTS.has(type)) {
-        throw new OneBotActionError(102, `暂不支持发送消息段：${type}（当前仅支持 text / at / reply）`, 'unsupported_segment');
+  /** OneBot image 段的 file：支持 base64://、data:image/...;base64 与允许目录内绝对路径/file://；不支持远端 URL。 */
+  private resolveOneBotImage(data: JsonObject): string {
+    const file = String(data.file ?? '').trim();
+    if (!file) throw new OneBotActionError(102, 'image 消息段缺少 file', 'invalid_image_segment');
+    const explicitName = String(data.name || data.filename || '').trim();
+    if (file.startsWith('base64://') || file.startsWith('data:image/')) {
+      let contentBase64 = file.startsWith('base64://') ? file.slice('base64://'.length) : file;
+      let fileName = explicitName || 'onebot-image.png';
+      if (!explicitName) {
+        const mime = /^data:image\/(png|jpe?g|gif|webp)[;,]/i.exec(file)?.[1];
+        if (mime) fileName = `onebot-image.${mime.toLowerCase().replace('jpeg', 'jpg')}`;
+        else {
+          const head = Buffer.from(contentBase64.slice(0, 64), 'base64');
+          if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) fileName = 'onebot-image.jpg';
+          else if (head.subarray(0, 4).toString('ascii') === 'GIF8') fileName = 'onebot-image.gif';
+          else if (head.subarray(0, 4).toString('ascii') === 'RIFF' && head.subarray(8, 12).toString('ascii') === 'WEBP') fileName = 'onebot-image.webp';
+        }
       }
-      const params: Record<string, string> = {};
-      for (const piece of (match[2] ?? '').split(',').slice(1)) {
-        const at = piece.indexOf('=');
-        if (at > 0) params[piece.slice(0, at)] = unescapeCq(piece.slice(at + 1));
-      }
-      if (type === 'at') parts.push(this.atText(account, params.qq));
-      lastIndex = index + match[0].length;
+      const stored = storeUploadedMedia(this.deps.config, { fileName, kind: 'image', contentBase64 });
+      return stored.mediaPath;
     }
-    parts.push(unescapeCq(raw.slice(lastIndex)));
-    return this.requireContent(parts.join(''));
+    if (/^https?:\/\//i.test(file)) {
+      throw new OneBotActionError(102, 'OneBot 图片暂不支持 http(s) URL；请使用 base64:// 或服务端允许目录内的本地路径', 'unsupported_segment');
+    }
+    if (file.startsWith('file://') || file.startsWith('file:/')) {
+      try {
+        const url = new URL(file);
+        if (url.hostname && url.hostname !== 'localhost') {
+          throw new OneBotActionError(102, 'file:// 图片只允许指向本机路径', 'invalid_image_segment');
+        }
+        const local = decodeURIComponent(url.pathname);
+        if (path.isAbsolute(local)) return local;
+      } catch (error) {
+        if (error instanceof OneBotActionError) throw error;
+      }
+      throw new OneBotActionError(102, 'file:// 图片路径不合法', 'invalid_image_segment');
+    }
+    if (!path.isAbsolute(file)) {
+      throw new OneBotActionError(102, 'OneBot 图片本地路径必须是绝对路径或 file:// URI；也可使用 base64://', 'invalid_image_segment');
+    }
+    return file;
   }
 
   private atText(account: Account, target: unknown): string {
@@ -715,11 +786,13 @@ export class OneBotService {
     return trimmed;
   }
 
-  private sendToConversation(account: Account, conversationId: string, content: string, action: string): { message_id: number } {
+  private sendToConversation(account: Account, conversationId: string, payload: OutgoingPayload, action: string): { message_id: number } {
     const item = this.deps.outbox.enqueue({
       accountId: account.id,
       conversationId,
-      content,
+      kind: payload.kind,
+      content: payload.kind === 'text' ? payload.content : '',
+      ...(payload.kind === 'image' ? { mediaPath: payload.mediaPath } : {}),
       source: 'api',
       priority: 5,
       meta: { onebot: { action } },
@@ -734,13 +807,13 @@ export class OneBotService {
     }
     const wxid = this.resolveEntity(account.id, 'user', params.user_id);
     if (!wxid) throw new OneBotActionError(104, '用户不存在', 'user_not_found');
-    return this.sendToConversation(account, wxid, this.messageContent(account, params), 'send_private_msg');
+    return this.sendToConversation(account, wxid, this.messagePayload(account, params), 'send_private_msg');
   }
 
   private sendGroupMsg(params: JsonObject): { message_id: number } {
     const account = this.resolveAccount()!;
     const group = this.requireGroup(account, params);
-    return this.sendToConversation(account, group.conversationId, this.messageContent(account, params), 'send_group_msg');
+    return this.sendToConversation(account, group.conversationId, this.messagePayload(account, params), 'send_group_msg');
   }
 
   private sendMsg(params: JsonObject): { message_id: number } {

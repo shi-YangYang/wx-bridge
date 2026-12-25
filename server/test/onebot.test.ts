@@ -56,7 +56,8 @@ test('OneBot v11 HTTP API：鉴权、身份、列表、发送动作、消息段�
     const version = await call('get_version_info');
     assert.equal(version.json().data.protocol_version, 'v11');
     assert.equal(version.json().data.app_name, 'wx-bridge');
-    assert.deepEqual((await call('can_send_image')).json().data, { yes: false });
+    assert.deepEqual((await call('can_send_image')).json().data, { yes: true });
+    assert.deepEqual((await call('can_send_record')).json().data, { yes: false });
     assert.equal((await call('set_group_ban')).json().retcode, 1404);
     assert.equal((await ctx.app.inject({
       method: 'POST',
@@ -118,12 +119,46 @@ test('OneBot v11 HTTP API：鉴权、身份、列表、发送动作、消息段�
       .get(cqSend.json().data.message_id) as { content: string };
     assert.equal(cqRow.content, '普通文本 @阿明 结束');
 
-    const unsupported = await call('send_private_msg', {
+    const pngBase64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x6f, 0x6e, 0x65, 0x62, 0x6f, 0x74]).toString('base64');
+    const imageSend = await call('send_private_msg', {
       user_id: friendId,
-      message: [{ type: 'image', data: { file: 'x.png' } }],
+      message: [{ type: 'image', data: { file: `base64://${pngBase64}` } }],
     });
-    assert.equal(unsupported.json().status, 'failed');
-    assert.equal(unsupported.json().retcode, 102);
+    assert.equal(imageSend.json().status, 'ok', imageSend.body);
+    const imageRow = ctx.bridge.db.prepare('SELECT * FROM outbox WHERE rowid = ?')
+      .get(imageSend.json().data.message_id) as Record<string, unknown>;
+    assert.equal(imageRow.kind, 'image');
+    assert.match(String(imageRow.content), /^\[图片\]/);
+    assert.ok(String(imageRow.media_path).includes('/uploads/upl_'));
+    assert.equal(JSON.parse(String(imageRow.meta_json)).onebot.action, 'send_private_msg');
+    const pngBase64Second = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x6f, 0x6e, 0x65, 0x62, 0x6f, 0x74, 0x32]).toString('base64');
+    const cqImage = await call('send_private_msg', {
+      user_id: friendId,
+      message: `[CQ:image,file=base64://${pngBase64Second}]`,
+    });
+    assert.equal(cqImage.json().status, 'ok', cqImage.body);
+    const cqImageRow = ctx.bridge.db.prepare('SELECT kind FROM outbox WHERE rowid = ?')
+      .get(cqImage.json().data.message_id) as { kind: string };
+    assert.equal(cqImageRow.kind, 'image');
+    assert.equal((await call('can_send_image')).json().data.yes, true);
+    const mixed = await call('send_private_msg', {
+      user_id: friendId,
+      message: [{ type: 'text', data: { text: '说明' } }, { type: 'image', data: { file: `base64://${pngBase64}` } }],
+    });
+    assert.equal(mixed.json().status, 'failed');
+    assert.equal(mixed.json().retcode, 102);
+    assert.equal((await call('send_private_msg', {
+      user_id: friendId,
+      message: [{ type: 'image', data: { file: 'https://example.com/a.png' } }],
+    })).json().retcode, 102);
+    assert.equal((await call('send_private_msg', {
+      user_id: friendId,
+      message: [{ type: 'image', data: { file: 'relative.png' } }],
+    })).json().retcode, 102);
+    assert.equal((await call('send_private_msg', {
+      user_id: friendId,
+      message: [{ type: 'image', data: { file: `base64://${Buffer.from('not an image').toString('base64')}` } }],
+    })).json().retcode, 102);
     assert.equal((await call('send_private_msg', { user_id: 999999999, message: 'x' })).json().retcode, 104);
 
     // 群聊入站 → 群号映射、会员列表、发送动作

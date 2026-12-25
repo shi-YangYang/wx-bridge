@@ -140,7 +140,8 @@ HTTP 动作统一返回 OneBot v11 响应结构：
 | `send_private_msg` | 已支持 | 入队后返回 `{message_id}`；`message_id` 是 outbox 行号（整数） |
 | `send_group_msg` | 已支持 | 同上，目标为群会话 ID |
 | `send_msg` | 已支持 | 按 `message_type` / `user_id` / `group_id` 分发到私聊或群聊 |
-| `can_send_image` / `can_send_record` | 已支持（恒 false） | 当前只支持文本外发 |
+| `can_send_image` | 已支持（恒 true） | 支持纯图片段外发（见下文消息段），仍经 outbox/Governor/媒体守卫 |
+| `can_send_record` | 已支持（恒 false） | 语音/视频/文件段外发暂不支持 |
 
 暂不支持：`delete_msg`、`get_image`、`get_record`、`get_file`、好友/群管理动作、点赞、表情等动作；会返回 `retcode=1404` 或 `102`，不会绕过发送治理直发。
 
@@ -149,9 +150,9 @@ HTTP 动作统一返回 OneBot v11 响应结构：
 外发 `message` 支持：
 
 - 字符串（支持 `[CQ:at,qq=<user_id>]`；`auto_escape=true` 时按纯文本处理）；
-- 消息段数组：`text`、`at`、`reply`（`reply` 当前忽略引用，只发送文本正文）。
+- 消息段数组：`text`、`at`、`reply`、`image`（`reply` 当前忽略引用；`image` 仅支持纯图片消息，不能与 text/at 混排，一次只能一张）。
 
-`at` 段会被解析为目标昵称并转换为普通文本 `@昵称 `；由于当前 sidecar 仅发送文本，它**不是**微信原生 @ 提醒。
+`at` 段会被解析为目标昵称并转换为普通文本 `@昵称 `；它仍以普通文本发送，**不是**微信原生 @ 提醒。
 
 ```json
 [
@@ -161,7 +162,16 @@ HTTP 动作统一返回 OneBot v11 响应结构：
 ]
 ```
 
-转换成发送文本：`请@阿明 查收`。其他段类型（`image`、`record`、`video`、`face` 等）返回 `retcode=102`。
+转换成发送文本：`请@阿明 查收`。
+
+图片段 `{"type":"image","data":{"file":...}}` 的 `file` 支持：
+
+- `base64://<base64>`（可另给 `data.name` / `data.filename` 指定原文件名；不提供时按文件头自动选择 png/jpg/webp/gif 扩展名）；
+- `data:image/<png|jpeg|gif|webp>;base64,...`；
+- 核心主机上、位于 Agent 工作目录或 `WX_BRIDGE_MEDIA_DIR` 内的绝对路径，或指向这些路径的 `file://` URI；
+- **不支持** `http(s)://` URL（避免 SSRF，由调用方先下载/转 base64 或放到媒体目录）；相对路径也不支持。
+
+字符串形式也支持单个 `[CQ:image,file=base64://...]`。图片会经 `storeUploadedMedia` / outbox 统一校验图片魔数、扩展名、大小与文件哈希守卫，再进入 Governor；`can_send_image` 返回 `{yes:true}`。图文混排、多图消息、`record`/`video`/`face`/`file` 等段返回 `retcode=102`（`invalid_image_segment` / `unsupported_segment` 等）。文件、语音段外发仍不支持。
 
 所有 `send_*` 动作只负责调用 `OutboxService.enqueue(..., source="api")`，随后由 `SendScheduler` / `SendGovernor` 按限额、免打扰、风控状态决定何时真正发送；HTTP/WS 返回成功仅代表已入队。
 
