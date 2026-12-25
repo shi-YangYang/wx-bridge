@@ -26,6 +26,7 @@ It does not rely on the official clawbot and implements no WeChat protocol in th
 - **Management console**: overview, messages, rules, outbound queue, risk center, accounts and integrations.
 - **Auditable**: every outbound message keeps its state and reason; risk events, webhook deliveries and message history are stored in local SQLite.
 - **Owned SQLite user directory**: the core database keeps a `users` table keyed by `(account_id, wxid)` (nickname is only a mutable display cache), maintained by message triggers and exposed via `wx-bridge users` / `db info`.
+- **User profiles, memories & commands**: per-user `note`/`tags`/`profile` and `user_memories` are stored by `(account_id, wxid)`; built-in `/help`, `/whoami`, `/profile`, `/bio`, `/remember`, `/memories`, `/forget` commands take precedence over rules, keep private data private-chat-only, and reply through the governed outbox.
 
 ## Quick start
 
@@ -117,10 +118,10 @@ Webhook requests carry `X-WxBridge-Signature: sha256=HMAC_SHA256(secret, timesta
 
 ```bash
 npm run dev          # server :8787 + Vite :5173
-npm test             # server test suite (node:test + tsx, 48 tests)
+npm test             # server test suite (node:test + tsx, 50 tests)
 npm run typecheck    # server + web
 npm run build        # build web and server
-npm run test:cli     # CLI tests (8 tests)
+npm run test:cli     # CLI tests (9 tests)
 cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py  # native protocol sidecar tests (13 tests)
 ```
 

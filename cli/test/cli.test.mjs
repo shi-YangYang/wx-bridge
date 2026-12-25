@@ -161,6 +161,36 @@ function startFakeCore(config, adminToken) {
         send(202, { outbox: { id: 'out_test', status: 'pending', decision: null, reason: null, attempts: 0 } });
         return;
       }
+      if (request.method === 'GET' && request.url === '/api/users/wxid_friend/profile') {
+        send(200, {
+          profile: {
+            wxid: 'wxid_friend',
+            nickname: '阿明',
+            isSelf: false,
+            messageCount: 3,
+            firstSeenAt: 1798169000000,
+            lastSeenAt: 1798169005000,
+            lastMessageAt: 1798169005000,
+            note: '备注',
+            tags: ['朋友'],
+            profile: {},
+            memories: [],
+          },
+        });
+        return;
+      }
+      if (request.method === 'POST' && request.url === '/api/users/wxid_friend/memories') {
+        send(201, {
+          memory: {
+            id: 'mem_test',
+            wxid: 'wxid_friend',
+            key: body?.key ?? null,
+            content: body?.content,
+            source: body?.source,
+          },
+        });
+        return;
+      }
       if (request.method === 'GET' && request.url === '/api/v1/outbox/out_test') {
         send(200, { outbox: { id: 'out_test', status: 'sent', decision: 'send', reason: 'proactive', attempts: 1 } });
         return;
@@ -235,4 +265,29 @@ test('CLI db path 在未启动核心时也能显示自有 SQLite 路径', () => 
   });
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.equal(result.stdout.trim(), `${env.WX_BRIDGE_CLI_DATA_DIR}/core/wx-bridge.sqlite`);
+});
+
+test('CLI users：profile 展示 wxid 主身份，remember 走管理 API 写入 cli 来源记忆', async () => {
+  const { env, root } = tempEnv();
+  const loaded = loadConfig({ env, home: root, create: true });
+  const fake = await startFakeCore(loaded.config, loaded.secrets.adminToken);
+  loaded.config.core.url = `http://127.0.0.1:${fake.port}`;
+  loaded.config.core.port = fake.port;
+  saveConfig(loaded.config, loaded.paths);
+  try {
+    const profile = await runCliAsync(['users', 'profile', 'wxid_friend', '--json'], { ...process.env, ...env });
+    assert.equal(profile.status, 0, profile.stderr || profile.stdout);
+    assert.equal(JSON.parse(profile.stdout).wxid, 'wxid_friend');
+    const remember = await runCliAsync(
+      ['users', 'remember', 'wxid_friend', '--key', 'drink', '美式'],
+      { ...process.env, ...env },
+    );
+    assert.equal(remember.status, 0, remember.stderr || remember.stdout);
+    assert.match(remember.stdout, /已保存记忆：mem_test（drink）/);
+    const post = fake.calls.find((call) => call.method === 'POST' && call.url === '/api/users/wxid_friend/memories');
+    assert.ok(post);
+    assert.deepEqual(post.body, { content: '美式', source: 'cli', key: 'drink' });
+  } finally {
+    await new Promise((resolve) => fake.server.close(resolve));
+  }
 });

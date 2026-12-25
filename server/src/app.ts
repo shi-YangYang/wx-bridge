@@ -21,6 +21,7 @@ import { registerMessageRoutes } from './routes/messages.js';
 import { registerOutboxRoutes } from './routes/outbox.js';
 import { registerOverviewRoutes } from './routes/overview.js';
 import { registerRuleRoutes } from './routes/rules.js';
+import { registerUserRoutes } from './routes/users.js';
 
 /** 读取或生成管理令牌（自动生成时写入 <dataDir>/admin-token.txt，权限 0600）。 */
 export function ensureAdminToken(config: AppConfig): string {
@@ -158,6 +159,7 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
   registerAuthRoutes(app, auth);
   registerAccountRoutes(app, bridge);
   registerMessageRoutes(app, bridge);
+  registerUserRoutes(app, bridge);
   registerRuleRoutes(app, bridge);
   registerOutboxRoutes(app, bridge);
   registerIntegrationRoutes(app, bridge);

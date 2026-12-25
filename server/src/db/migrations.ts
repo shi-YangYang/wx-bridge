@@ -218,4 +218,25 @@ export const MIGRATIONS: string[] = [
       message_count = users.message_count + 1;
   END;
   `,
+  `
+  -- v4：用户画像与用户级记忆。wxid 仍是唯一身份主键；画像字段只是附加缓存。
+  ALTER TABLE users ADD COLUMN note TEXT;
+  ALTER TABLE users ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE users ADD COLUMN profile_json TEXT NOT NULL DEFAULT '{}';
+  ALTER TABLE users ADD COLUMN updated_at INTEGER;
+
+  CREATE TABLE user_memories (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    wxid TEXT NOT NULL,
+    key TEXT,
+    content TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'api' CHECK (source IN ('command', 'api', 'cli', 'system')),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    FOREIGN KEY (account_id, wxid) REFERENCES users(account_id, wxid) ON DELETE CASCADE
+  );
+  CREATE INDEX idx_user_memories_user ON user_memories(account_id, wxid, updated_at DESC);
+  CREATE UNIQUE INDEX idx_user_memories_key ON user_memories(account_id, wxid, key) WHERE key IS NOT NULL;
+  `,
 ];

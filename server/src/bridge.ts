@@ -8,6 +8,7 @@ import { MockAdapter } from './adapters/mock.js';
 import { SidecarAdapter } from './adapters/sidecar.js';
 import { SendScheduler } from './governor/scheduler.js';
 import { AccountService } from './services/accounts.js';
+import { CommandService } from './services/commands.js';
 import { EventBus } from './services/events.js';
 import { InsightsService } from './services/insights.js';
 import { MessageService } from './services/messages.js';
@@ -15,6 +16,7 @@ import { OutboxService } from './services/outbox.js';
 import { AccountRuntime } from './services/runtime.js';
 import { RuleService } from './services/rules.js';
 import { TokenService } from './services/tokens.js';
+import { UserService } from './services/users.js';
 import { WebhookService } from './services/webhooks.js';
 import { silentLogger } from './domain/logger.js';
 
@@ -38,6 +40,8 @@ export class Bridge {
   readonly messages: MessageService;
   readonly outbox: OutboxService;
   readonly rules: RuleService;
+  readonly users: UserService;
+  readonly commands: CommandService;
   readonly tokens: TokenService;
   readonly webhooks: WebhookService;
   readonly mock: MockAdapter;
@@ -58,6 +62,8 @@ export class Bridge {
     this.messages = new MessageService(this.db, this.clock, this.events);
     this.outbox = new OutboxService(this.db, this.clock, this.events, this.accounts, this.config, this.rng);
     this.rules = new RuleService(this.db, this.clock, this.events, this.accounts, this.outbox, this.config);
+    this.users = new UserService(this.db, this.clock, this.events);
+    this.commands = new CommandService(this.accounts, this.users, this.outbox, this.clock, this.config, this.events);
     this.tokens = new TokenService(this.db, this.clock);
     this.webhooks = new WebhookService(this.db, this.clock, this.config, this.events, this.logger);
     this.mock = new MockAdapter(this.config);
@@ -71,6 +77,7 @@ export class Bridge {
       this.outbox,
       this.messages,
       this.rules,
+      this.commands,
       this.webhooks,
       this.clock,
       this.config,

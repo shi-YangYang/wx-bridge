@@ -487,21 +487,99 @@ async function cmdMessages(config, flags) {
   return 0;
 }
 
-async function cmdUsers(config, flags) {
+async function cmdUsers(config, positionals, flags) {
   if (!(await pingCore(config))) throw new Error('wx-bridge 核心未运行，请先运行 `wx-bridge up`。');
-  const query = new URLSearchParams();
-  query.set('limit', String(Math.min(500, Math.max(1, Number(flags.limit || 100)))));
-  if (flags.search && flags.search !== true) query.set('search', String(flags.search));
-  if (flags['no-self']) query.set('includeSelf', '0');
-  const { json } = await adminApi(config, `/api/users?${query.toString()}`);
-  const users = json?.users || [];
-  if (flags.json) {
-    out(JSON.stringify(users, null, 2));
+  const action = positionals[1] || 'list';
+  const wxid = positionals[2];
+  if (action === 'list') {
+    const query = new URLSearchParams();
+    query.set('limit', String(Math.min(500, Math.max(1, Number(flags.limit || 100)))));
+    if (flags.search && flags.search !== true) query.set('search', String(flags.search));
+    if (flags['no-self']) query.set('includeSelf', '0');
+    const { json } = await adminApi(config, `/api/users?${query.toString()}`);
+    const users = json?.users || [];
+    if (flags.json) {
+      out(JSON.stringify(users, null, 2));
+      return 0;
+    }
+    for (const user of users) out(formatUserLine(user));
+    if (users.length === 0) out('暂无用户记录（收到或发送消息后自动建立 wxid 用户目录）');
     return 0;
   }
-  for (const user of users) out(formatUserLine(user));
-  if (users.length === 0) out('暂无用户记录（收到或发送消息后自动建立 wxid 用户目录）');
-  return 0;
+  if (action === 'profile') {
+    if (!wxid) throw new Error('用法：wx-bridge users profile <wxid> [--json]');
+    const { json } = await adminApi(config, `/api/users/${encodeURIComponent(wxid)}/profile`);
+    const profile = json.profile;
+    if (flags.json) {
+      out(JSON.stringify(profile, null, 2));
+      return 0;
+    }
+    out(`wxid：${profile.wxid}`);
+    out(`昵称：${profile.nickname || '-'}`);
+    out(`消息数：${profile.messageCount}`);
+    out(`首次出现：${formatTime(profile.firstSeenAt)}`);
+    out(`最近消息：${formatTime(profile.lastMessageAt ?? profile.lastSeenAt)}`);
+    out(`备注：${profile.note || '-'}`);
+    out(`标签：${profile.tags?.length ? profile.tags.join('、') : '-'}`);
+    out(`画像属性：${Object.keys(profile.profile || {}).length ? JSON.stringify(profile.profile) : '-'}`);
+    out(`记忆：${profile.memories?.length ?? 0} 条`);
+    return 0;
+  }
+  if (action === 'set') {
+    if (!wxid) throw new Error('用法：wx-bridge users set <wxid> [--note <备注>] [--tags a,b] [--profile <JSON>]');
+    const body = {};
+    if (flags.note !== undefined && flags.note !== true) body.note = String(flags.note);
+    if (flags.tags !== undefined && flags.tags !== true) {
+      body.tags = String(flags.tags).split(',').map((tag) => tag.trim()).filter(Boolean);
+    }
+    if (flags.profile !== undefined && flags.profile !== true) {
+      try {
+        body.profile = JSON.parse(String(flags.profile));
+      } catch {
+        throw new Error('--profile 必须是合法 JSON 对象');
+      }
+    }
+    if (Object.keys(body).length === 0) throw new Error('至少提供 --note、--tags 或 --profile 之一');
+    const { json } = await adminApi(config, `/api/users/${encodeURIComponent(wxid)}/profile`, { method: 'PATCH', body });
+    out(`已更新用户画像：${wxid}`);
+    if (flags.json) out(JSON.stringify(json.profile, null, 2));
+    return 0;
+  }
+  if (action === 'remember') {
+    const content = (flags.content !== undefined && flags.content !== true ? String(flags.content) : positionals.slice(3).join(' ')).trim();
+    if (!wxid || !content) throw new Error('用法：wx-bridge users remember <wxid> [--key key] <内容...>');
+    const body = { content, source: 'cli' };
+    if (flags.key !== undefined && flags.key !== true) body.key = String(flags.key);
+    const { json } = await adminApi(config, `/api/users/${encodeURIComponent(wxid)}/memories`, { method: 'POST', body });
+    out(`已保存记忆：${json.memory.id}${json.memory.key ? `（${json.memory.key}）` : ''}`);
+    if (flags.json) out(JSON.stringify(json.memory, null, 2));
+    return 0;
+  }
+  if (action === 'memories') {
+    if (!wxid) throw new Error('用法：wx-bridge users memories <wxid> [--limit 100] [--search <文本>] [--json]');
+    const query = new URLSearchParams();
+    query.set('limit', String(Math.min(500, Math.max(1, Number(flags.limit || 100)))));
+    if (flags.search && flags.search !== true) query.set('query', String(flags.search));
+    const { json } = await adminApi(config, `/api/users/${encodeURIComponent(wxid)}/memories?${query.toString()}`);
+    const memories = json.memories || [];
+    if (flags.json) {
+      out(JSON.stringify(memories, null, 2));
+      return 0;
+    }
+    for (const memory of memories) {
+      out(`${memory.id}${memory.key ? ` [${memory.key}]` : ''}  ${truncate(memory.content, 200)}  source=${memory.source}  updated=${formatTime(memory.updatedAt)}`);
+    }
+    if (memories.length === 0) out('没有找到记忆');
+    return 0;
+  }
+  if (action === 'forget') {
+    const idOrKey = positionals[3];
+    if (!wxid || !idOrKey) throw new Error('用法：wx-bridge users forget <wxid> <记忆ID或key>');
+    await adminApi(config, `/api/users/${encodeURIComponent(wxid)}/memories/${encodeURIComponent(idOrKey)}`, { method: 'DELETE' });
+    out(`已删除记忆：${wxid} / ${idOrKey}`);
+    return 0;
+  }
+  throw new Error(`未知 users 子命令：${action}（可用 list / profile / set / remember / memories / forget）`);
 }
 
 async function cmdDb(config, positionals) {
@@ -666,6 +744,11 @@ function printHelp() {
   send <会话ID> <文本>  经 outbox + Governor 发送文本并等待结果
   messages              查看消息（--to <会话ID> --limit <数量> --json）
   users                 查看自有 SQLite 用户目录（wxid 为主，--no-self / --search / --limit / --json）
+  users profile <wxid> 查看用户画像与记忆（--json）
+  users set <wxid>     更新画像（--note 备注 --tags a,b --profile JSON）
+  users remember <wxid> [--key key] <内容...>   管理端为用户保存记忆
+  users memories <wxid> [--limit 100] [--search 文本] [--json]
+  users forget <wxid> <记忆ID或key>
   db [path|info]        查看自有 SQLite 数据库路径/表统计
   chats                 查看 Agent WeChat 会话与名称
   rules [list|add|remove]
@@ -718,7 +801,7 @@ export async function run(argv) {
     case 'msgs':
       return cmdMessages(config, flags);
     case 'users':
-      return cmdUsers(config, flags);
+      return cmdUsers(config, positionals, flags);
     case 'db':
       return cmdDb(config, positionals);
     case 'chats':

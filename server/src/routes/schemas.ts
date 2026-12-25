@@ -74,6 +74,21 @@ export const sendMessageSchema = z.object({
 
 export const tokenCreateSchema = z.object({ name: z.string().trim().min(1).max(60) });
 
+export const userProfileUpdateSchema = z
+  .object({
+    note: z.string().trim().max(2000).nullable().optional(),
+    tags: z.array(z.string().trim().min(1).max(32)).max(50).optional(),
+    profile: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict()
+  .refine((value) => Object.keys(value).length > 0, '至少提供一个要修改的画像字段');
+
+export const memoryCreateSchema = z.object({
+  key: z.string().trim().min(1).max(64).optional(),
+  content: z.string().trim().min(1).max(2000),
+  source: z.enum(['command', 'api', 'cli', 'system']).optional().default('api'),
+});
+
 export const webhookCreateSchema = z.object({
   url: httpUrlSchema,
   events: z.array(z.enum(WEBHOOK_EVENTS)).min(1).optional().default(['message.inbound']),

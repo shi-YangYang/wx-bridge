@@ -1,4 +1,12 @@
-export type BridgeEventType = 'message' | 'account' | 'rule' | 'outbox' | 'risk' | 'webhook';
+export type BridgeEventType =
+  | 'message'
+  | 'account'
+  | 'rule'
+  | 'outbox'
+  | 'risk'
+  | 'webhook'
+  | 'user'
+  | 'command';
 
 export interface BridgeEvent {
   type: BridgeEventType;

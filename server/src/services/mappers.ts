@@ -7,6 +7,7 @@ import type {
   RiskEvent,
   Rule,
   UserIdentity,
+  UserMemory,
   Webhook,
   WebhookDelivery,
 } from '../domain/types.js';
@@ -67,6 +68,19 @@ export function mapUserIdentity(row: Row): UserIdentity {
     lastSeenAt: Number(row.last_seen_at),
     lastMessageAt: (row.last_message_at as number | null) ?? null,
     messageCount: Number(row.message_count),
+  };
+}
+
+export function mapUserMemory(row: Row): UserMemory {
+  return {
+    id: row.id as string,
+    accountId: row.account_id as string,
+    wxid: row.wxid as string,
+    key: (row.key as string | null) ?? null,
+    content: row.content as string,
+    source: row.source as UserMemory['source'],
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
   };
 }
 

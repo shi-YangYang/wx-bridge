@@ -33,24 +33,6 @@ export function sendMessageFromBody(
   });
 }
 
-export function listUsersFromQuery(bridge: Bridge, query: Record<string, unknown>) {
-  const accounts = bridge.accounts.list();
-  let accountId = queryString(query.accountId) ?? (accounts.length === 1 ? accounts[0].id : undefined);
-  if (!accountId) throw badRequest('account_required', '请指定 accountId');
-  bridge.accounts.get(accountId);
-  const includeSelfRaw = queryString(query.includeSelf);
-  const includeSelf =
-    includeSelfRaw === undefined ? true : !['0', 'false', 'no'].includes(includeSelfRaw.toLowerCase());
-  return {
-    users: bridge.messages.listUsers({
-      accountId,
-      search: queryString(query.search),
-      includeSelf,
-      limit: queryInt(query.limit, 100, 1, 500),
-    }),
-  };
-}
-
 export function registerMessageRoutes(app: FastifyInstance, bridge: Bridge): void {
   app.get('/api/conversations', async (request) => {
     const query = request.query as Record<string, unknown>;
@@ -77,11 +59,6 @@ export function registerMessageRoutes(app: FastifyInstance, bridge: Bridge): voi
       limit: queryInt(query.limit, 80, 1, 300),
     });
     return { messages };
-  });
-
-  app.get('/api/users', async (request) => {
-    const query = request.query as Record<string, unknown>;
-    return listUsersFromQuery(bridge, query);
   });
 
   app.post('/api/messages/send', async (request, reply) => {

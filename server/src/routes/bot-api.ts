@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { Bridge } from '../bridge.js';
 import type { MessageDirection } from '../domain/types.js';
-import { listUsersFromQuery, sendMessageFromBody } from './messages.js';
+import { sendMessageFromBody } from './messages.js';
 import { queryInt, queryNumber, queryString } from './helpers.js';
 
 /** Bot API v1：供外部机器人/脚本使用（Bearer Bot Token），管理会话同样可调用。 */
@@ -36,11 +36,6 @@ export function registerBotApiRoutes(app: FastifyInstance, bridge: Bridge): void
       limit: queryInt(query.limit, 50, 1, 300),
     });
     return { messages };
-  });
-
-  app.get('/api/v1/users', async (request) => {
-    const query = request.query as Record<string, unknown>;
-    return listUsersFromQuery(bridge, query);
   });
 
   app.get('/api/v1/outbox/:id', async (request) => {

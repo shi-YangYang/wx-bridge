@@ -56,6 +56,19 @@ export interface UserIdentity {
   messageCount: number;
 }
 
+export type UserMemorySource = 'command' | 'api' | 'cli' | 'system';
+
+export interface UserMemory {
+  id: string;
+  accountId: string;
+  wxid: string;
+  key: string | null;
+  content: string;
+  source: UserMemorySource;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface Message {
   id: string;
   accountId: string;
