@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Button, Input, Spin, Tag } from 'antd';
-import { FileTextOutlined, HistoryOutlined, MessageOutlined, SettingOutlined, SmileOutlined } from '@ant-design/icons';
+import { FileTextOutlined, HistoryOutlined, MessageOutlined, PaperClipOutlined, PictureOutlined, SettingOutlined, SmileOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import { formatClock, formatRelative, formatShort, reasonText, truncate } from '@/lib/format';
 import type { ConversationSummary, Message, OutboxItem, StickerInfo } from '@/lib/types';
@@ -166,6 +166,15 @@ function ChatHistoryCard({ history, content }: { history: ChatHistoryInfo | null
   );
 }
 
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(new Error('读取本地文件失败'));
+    reader.readAsDataURL(file);
+  });
+}
+
 type ChatRow =
   | { type: 'day'; label: string; key: string }
   | { type: 'message'; message: Message }
@@ -205,6 +214,8 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
   const [stickerOpen, setStickerOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickerPickerRef = useRef<HTMLDivElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const conversationsQuery = useQuery({
     queryKey: ['conversations', accountId],
@@ -310,9 +321,45 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
     onError: (error) => toast.error(errorMessage(error)),
   });
 
+  const mediaSendMutation = useMutation({
+    mutationFn: async ({ file, kind, caption, conversationId }: { file: File; kind: 'image' | 'file'; caption: string; conversationId: string }) => {
+      if (!file.size) throw new Error('不能发送空文件');
+      const contentBase64 = await readFileAsDataUrl(file);
+      const uploaded = await api<{ media: { mediaPath: string; name: string } }>('/api/media', {
+        method: 'POST',
+        body: { fileName: file.name, kind, contentBase64 },
+      });
+      return api('/api/messages/send', {
+        method: 'POST',
+        body: {
+          accountId,
+          conversationId,
+          kind,
+          mediaPath: uploaded.media.mediaPath,
+          fileName: uploaded.media.name,
+          ...(caption ? { text: caption } : {}),
+        },
+      });
+    },
+    onSuccess: (_data, variables) => {
+      setDraft((current) => (current.trim() === variables.caption ? '' : current));
+      toast.success(variables.kind === 'image' ? '图片已进入发送队列' : '文件已进入发送队列');
+      void queryClient.invalidateQueries({ queryKey: ['outbox'] });
+      void queryClient.invalidateQueries({ queryKey: ['overview'] });
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
+
+  const handleMediaSelected = (kind: 'image' | 'file', event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0] ?? null;
+    event.target.value = '';
+    if (!file || !selectedConversation || mediaSendMutation.isPending) return;
+    mediaSendMutation.mutate({ file, kind, caption: draft.trim(), conversationId: selectedConversation });
+  };
+
   const submit = () => {
     const text = draft.trim();
-    if (!text || !selectedConversation || sendMutation.isPending) return;
+    if (!text || !selectedConversation || sendMutation.isPending || mediaSendMutation.isPending) return;
     sendMutation.mutate(text);
   };
 
@@ -545,8 +592,9 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                     onSubmit={submit}
                     placeholder="输入要发送的消息…"
                     maxLength={4000}
-                    loading={sendMutation.isPending}
+                    loading={sendMutation.isPending || mediaSendMutation.isPending}
                     leftExtra={
+                      <div className="wb-composer-tools">
                       <div className="wb-sticker-trigger" ref={stickerPickerRef}>
                         <Button
                           type="text"
@@ -601,6 +649,44 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                             )}
                           </div>
                         ) : null}
+                      </div>
+                      <Button
+                        type="text"
+                        size="small"
+                        className="wb-sticker-btn"
+                        icon={<PictureOutlined />}
+                        loading={mediaSendMutation.isPending && mediaSendMutation.variables?.kind === 'image'}
+                        disabled={mediaSendMutation.isPending}
+                        onClick={() => imageInputRef.current?.click()}
+                      >
+                        图片
+                      </Button>
+                      <Button
+                        type="text"
+                        size="small"
+                        className="wb-sticker-btn"
+                        icon={<PaperClipOutlined />}
+                        loading={mediaSendMutation.isPending && mediaSendMutation.variables?.kind === 'file'}
+                        disabled={mediaSendMutation.isPending}
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        文件
+                      </Button>
+                      <input
+                        ref={imageInputRef}
+                        type="file"
+                        accept="image/jpeg,image/png,image/gif,image/webp"
+                        className="wb-hidden-file-input"
+                        onChange={(event) => handleMediaSelected('image', event)}
+                        aria-label="选择图片"
+                      />
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        className="wb-hidden-file-input"
+                        onChange={(event) => handleMediaSelected('file', event)}
+                        aria-label="选择文件"
+                      />
                       </div>
                     }
                   />

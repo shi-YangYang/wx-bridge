@@ -50,7 +50,15 @@ curl -s http://127.0.0.1:8789/api/agent/tools \
 2. **Agent**（`WX_BRIDGE_AGENT_ENABLED`、provider 可用且全局自动回复开启）：默认接管**所有聊天**——私聊与群聊均直接入队运行，群聊不要求 @；如文本里带 `@机器人昵称`，仍会剥离提及前缀。每个会话自动创建 AgentSession，**跳过规则引擎**；
 3. **自动回复规则（兼容兜底）**：仅当 Agent 未启用/不可用且全局自动回复开启时按原逻辑匹配；控制台规则页已移除。关闭全局自动回复后，Agent 与规则均不再自动回复。
 
-全局自动回复开关持久化在 `settings` 表（key=`agent.auto_reply`），默认开启；可用 `PUT /api/agent/settings` body `{"autoReply":true|false}` 切换，`GET /api/agent/settings` 或 `GET /api/agent/tools.autoReply` 读取。`WX_BRIDGE_AGENT_ALLOWED_WXIDS` 为空时接受所有发送者，显式配置后仍作为高级白名单过滤。
+Agent 设置持久化在 SQLite `settings` 表，`GET /api/agent/settings` 返回全部值与 `available` / `configured` / `provider`，`PUT /api/agent/settings` 可只提交需要修改的字段（至少一项，未知字段或越界返回 422）：
+
+- `agent.auto_reply`（`autoReply`）：默认开启；关闭后同时阻断 Agent 与旧规则自动回复，`GET /api/agent/tools.autoReply` 同步该值，管理端手动 `deliver=false` 对话不受影响。
+- `agent.system_prompt`（`systemPrompt`）：自定义基础系统提示词，最长 12000 字符，保存时去除首尾空白；留空则回退 `WX_BRIDGE_AGENT_SYSTEM_PROMPT` 或内置提示词。自定义内容只替换基础角色提示词，`[当前上下文]`、工具说明与安全边界仍由 `AgentService.systemPrompt()` 自动附加。
+- `agent.temperature`（`temperature`）：0–2，默认 0.7；作为 `temperature` 发送给 OpenAI-compatible Chat Completions 请求，mock provider 忽略。
+- `agent.max_steps`（`maxSteps`）：1–12 的整数，默认取 `WX_BRIDGE_AGENT_MAX_STEPS`（默认 6）；限制单次运行的工具循环步数，耗尽仍无最终回答则运行失败。
+- `agent.history_limit`（`historyLimit`）：2–200 的整数，默认取 `WX_BRIDGE_AGENT_HISTORY_LIMIT`（默认 30）；每次运行前读取的最近会话消息条数上限。
+
+这些修改在下一次 Agent 运行开始时生效；自动回复开关与模型参数互不覆盖。`WX_BRIDGE_AGENT_ALLOWED_WXIDS` 为空时接受所有发送者，显式配置后仍作为高级白名单过滤。
 
 补充：
 
@@ -90,7 +98,7 @@ curl -s -X POST http://127.0.0.1:8789/api/agent/chat \
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /api/agent/tools` | 启用状态、全局 `autoReply`、provider 信息、当前工具定义 |
-| `GET /api/agent/settings`、`PUT /api/agent/settings` | 读取/切换 `{autoReply}` 全局自动回复开关（默认开启） |
+| `GET /api/agent/settings`、`PUT /api/agent/settings` | 读取/更新 `{autoReply?, systemPrompt?, temperature?, maxSteps?, historyLimit?}`；同时返回启用状态、配置状态与 provider 信息 |
 | `GET /api/agent/sessions?accountId=&limit=` | 会话列表（含消息数、最近消息时间） |
 | `GET /api/agent/sessions/:id/messages?limit=` | 会话消息：user / assistant / tool（含 tool_calls 与工具结果） |
 | `POST /api/agent/sessions/:id/reset` | 删除会话及其消息/运行记录（级联） |

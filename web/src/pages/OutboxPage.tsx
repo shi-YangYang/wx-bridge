@@ -60,12 +60,11 @@ function OutboxContent({ accountId }: { accountId: string }) {
     [conversationsQuery.data],
   );
 
+  // 一次加载账号最近的完整队列，页签切换只做本地 useMemo 过滤：不重新请求、不闪现 LoadingBlock。
   const query = useQuery({
-    queryKey: ['outbox', accountId, filter],
-    queryFn: () => {
-      const status = filter === 'all' || filter === 'pending' ? '' : `&status=${filter}`;
-      return api<{ items: OutboxItem[]; counts: Record<OutboxStatus, number> }>(`/api/outbox?accountId=${accountId}&limit=200${status}`);
-    },
+    queryKey: ['outbox', accountId],
+    queryFn: () => api<{ items: OutboxItem[]; counts: Record<OutboxStatus, number> }>(`/api/outbox?accountId=${accountId}&limit=200`),
+    placeholderData: (previous) => previous,
   });
 
   const cancelMutation = useMutation({
@@ -101,6 +100,7 @@ function OutboxContent({ accountId }: { accountId: string }) {
           conversationId: target,
           kind: mediaKind,
           mediaPath: uploaded.media.mediaPath,
+          fileName: uploaded.media.name,
           ...(mediaCaption.trim() ? { text: mediaCaption.trim() } : {}),
         },
       });
@@ -120,8 +120,9 @@ function OutboxContent({ accountId }: { accountId: string }) {
   const counts = query.data?.counts;
   const items = useMemo(() => {
     const all = query.data?.items ?? [];
+    if (filter === 'all') return all;
     if (filter === 'pending') return all.filter((item) => item.status === 'pending' || item.status === 'sending');
-    return all;
+    return all.filter((item) => item.status === filter);
   }, [query.data, filter]);
 
   const total = counts ? Object.values(counts).reduce((sum, value) => sum + value, 0) : 0;

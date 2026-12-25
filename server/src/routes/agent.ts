@@ -14,17 +14,19 @@ export function registerAgentRoutes(app: FastifyInstance, bridge: Bridge): void 
   }));
 
   app.get('/api/agent/settings', async () => ({
-    autoReply: bridge.agent.getAutoReplyEnabled(),
+    ...bridge.agent.getSettings(),
     available: bridge.agent.isAvailable(),
     configured: bridge.agent.isConfigured(),
+    provider: bridge.agent.providerInfo(),
   }));
 
   app.put('/api/agent/settings', async (request) => {
     const body = parseBody(agentSettingsSchema, request.body);
     return {
-      autoReply: bridge.agent.setAutoReplyEnabled(body.autoReply),
+      ...bridge.agent.updateSettings(body),
       available: bridge.agent.isAvailable(),
       configured: bridge.agent.isConfigured(),
+      provider: bridge.agent.providerInfo(),
     };
   });
 

@@ -12,6 +12,10 @@ test('Agent 默认接管所有聊天：群聊无需 @；单个自动回复开关
     const settings = await ctx.api('GET', '/api/agent/settings');
     assert.equal(settings.json().autoReply, true);
     assert.equal(settings.json().available, true);
+    assert.equal(settings.json().systemPrompt, '');
+    assert.equal(settings.json().temperature, 0.7);
+    assert.equal(settings.json().maxSteps, 6);
+    assert.equal(settings.json().historyLimit, 30);
 
     // 群聊不带 @ 也会自动接入 Agent 并生成待发送回复
     const group = await inbound(ctx, account.id, {
@@ -32,6 +36,31 @@ test('Agent 默认接管所有聊天：群聊无需 @；单个自动回复开关
     assert.equal(off.statusCode, 200);
     assert.equal(off.json().autoReply, false);
     assert.equal((await ctx.api('GET', '/api/agent/settings')).json().autoReply, false);
+
+    // 自定义系统提示词与运行参数持久化；修改自定义项不改变自动回复开关
+    const custom = await ctx.api('PUT', '/api/agent/settings', {
+      systemPrompt: '  你是测试自定义助手，回复保持简洁。  ',
+      temperature: 0.2,
+      maxSteps: 8,
+      historyLimit: 40,
+    });
+    assert.equal(custom.statusCode, 200, custom.body);
+    assert.equal(custom.json().systemPrompt, '你是测试自定义助手，回复保持简洁。');
+    assert.equal(custom.json().temperature, 0.2);
+    assert.equal(custom.json().maxSteps, 8);
+    assert.equal(custom.json().historyLimit, 40);
+    assert.equal(custom.json().autoReply, false);
+    const customReload = (await ctx.api('GET', '/api/agent/settings')).json();
+    assert.equal(customReload.systemPrompt, '你是测试自定义助手，回复保持简洁。');
+    assert.equal(customReload.temperature, 0.2);
+    assert.equal(customReload.maxSteps, 8);
+    assert.equal(customReload.historyLimit, 40);
+    assert.equal(customReload.autoReply, false);
+    assert.equal((await ctx.api('PUT', '/api/agent/settings', {})).statusCode, 422);
+    assert.equal((await ctx.api('PUT', '/api/agent/settings', { temperature: 3 })).statusCode, 422);
+    assert.equal((await ctx.api('PUT', '/api/agent/settings', { maxSteps: 0 })).statusCode, 422);
+    assert.equal((await ctx.api('PUT', '/api/agent/settings', { historyLimit: 201 })).statusCode, 422);
+    assert.equal((await ctx.api('PUT', '/api/agent/settings', { systemPrompt: 'x'.repeat(12001) })).statusCode, 422);
     assert.equal((await ctx.api('GET', '/api/agent/tools')).json().autoReply, false);
     const rule = await ctx.api('POST', '/api/rules', { name: '全局开关测试', matchType: 'any', replyText: '规则不应回复', scope: 'all' });
     assert.equal(rule.statusCode, 201, rule.body);

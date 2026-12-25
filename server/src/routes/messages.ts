@@ -46,6 +46,7 @@ export function sendMessageFromBody(
     kind,
     content: parsed.text ?? '',
     mediaPath: parsed.mediaPath,
+    ...(parsed.fileName ? { fileName: parsed.fileName } : {}),
     source,
     idempotencyKey: explicitKey?.trim() || undefined,
     meta: { requestedVia: source, ...(Object.keys(sendOptions).length > 0 ? { sendOptions } : {}) },

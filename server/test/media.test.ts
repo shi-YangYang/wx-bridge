@@ -238,8 +238,32 @@ test('媒体上传 API：Base64 写入私有媒体目录并可入队；拒绝非
     assert.equal(fileDownload.statusCode, 200, fileDownload.body);
     assert.match(String(fileDownload.headers['content-disposition']), /notes\.txt/);
     assert.equal(Buffer.from(fileDownload.rawPayload).toString('utf8'), 'hello attachment');
+    assert.equal(queuedFile.json().outbox.content.startsWith('[文件] upl_'), true);
     assert.equal((await ctx.api('GET', `/api/outbox/${outboxId}/file`)).statusCode, 404);
     assert.equal((await ctx.app.inject({ method: 'GET', url: `/api/outbox/${fileOutbox}/file` })).statusCode, 401);
+    const namedUpload = await ctx.api('POST', '/api/media', {
+      fileName: '季度报告.txt',
+      kind: 'file',
+      contentBase64: Buffer.from('named attachment').toString('base64'),
+    });
+    assert.equal(namedUpload.statusCode, 201);
+    const namedQueue = await ctx.api('POST', '/api/messages/send', {
+      conversationId: 'wxid_upload_named',
+      kind: 'file',
+      mediaPath: namedUpload.json().media.mediaPath,
+      fileName: namedUpload.json().media.name,
+    });
+    assert.equal(namedQueue.statusCode, 202, namedQueue.body);
+    assert.equal(namedQueue.json().outbox.content, '[文件] 季度报告.txt');
+    assert.equal(namedQueue.json().outbox.meta.media.displayName, '季度报告.txt');
+    const escapeUpload = await ctx.api('POST', '/api/media', {
+      fileName: 'safe.txt', kind: 'file', contentBase64: Buffer.from('escape-path attachment').toString('base64'),
+    });
+    const escapeQueue = await ctx.api('POST', '/api/messages/send', {
+      conversationId: 'wxid_upload_escape', kind: 'file', mediaPath: escapeUpload.json().media.mediaPath, fileName: '../逃逸.txt',
+    });
+    assert.equal(escapeQueue.statusCode, 202, escapeQueue.body);
+    assert.equal(escapeQueue.json().outbox.content, '[文件] 逃逸.txt');
     const voiceUpload = await ctx.api('POST', '/api/media', {
       fileName: 'voice.silk',
       kind: 'voice',
@@ -286,7 +310,7 @@ test('媒体上传 API：Base64 写入私有媒体目录并可入队；拒绝非
       payload: { fileName: 'pic.png', kind: 'image', contentBase64: pngBytes.toString('base64') },
     });
     assert.equal(unauthorized.statusCode, 401);
-    assert.equal(readdirSync(uploadsDir).length, 4);
+    assert.equal(readdirSync(uploadsDir).length, 6);
   } finally {
     await ctx.close();
   }

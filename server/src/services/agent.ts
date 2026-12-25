@@ -134,6 +134,14 @@ interface RunRow extends Row {
  * - 同一会话串行运行，LLM 可多步调用 DSH 风格工具与 wx-bridge 能力工具；
  * - 最终回复只通过 OutboxService 入队，由 SendGovernor 决定发送。
  */
+export interface AgentSettings {
+  autoReply: boolean;
+  systemPrompt: string;
+  temperature: number;
+  maxSteps: number;
+  historyLimit: number;
+}
+
 export class AgentService {
   private readonly tools: AgentToolDefinition[];
   private readonly toolMap: Map<string, AgentToolDefinition>;
@@ -162,20 +170,58 @@ export class AgentService {
       && (this.deps.config.agentProvider === 'mock' || Boolean(this.deps.config.agentApiKey));
   }
 
-  /** 全局自动回复开关（持久化在 settings 表）；默认开启，开启时所有聊天默认接入 Agent。 */
-  getAutoReplyEnabled(): boolean {
-    const row = this.deps.db.prepare('SELECT value FROM settings WHERE key = ?').get('agent.auto_reply') as { value?: string } | undefined;
-    if (!row) return true;
-    return row.value !== '0' && row.value !== 'false';
+  private readSetting(key: string): string | undefined {
+    const row = this.deps.db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value?: string } | undefined;
+    return typeof row?.value === 'string' ? row.value : undefined;
   }
 
-  setAutoReplyEnabled(enabled: boolean): boolean {
+  private writeSetting(key: string, value: string | null): void {
+    if (value === null || value === '') {
+      this.deps.db.prepare('DELETE FROM settings WHERE key = ?').run(key);
+      return;
+    }
     this.deps.db.prepare(`
       INSERT INTO settings (key, value) VALUES (?, ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value
-    `).run('agent.auto_reply', enabled ? '1' : '0');
-    this.deps.events.emit('agent', { action: 'settings', autoReply: enabled });
-    return enabled;
+    `).run(key, value);
+  }
+
+  /** 全局 Agent 配置：自动回复、自定义系统提示词、temperature、最大工具步数与历史条数。 */
+  getSettings(): AgentSettings {
+    const autoReplyRaw = this.readSetting('agent.auto_reply');
+    const autoReply = autoReplyRaw === undefined ? true : autoReplyRaw !== '0' && autoReplyRaw !== 'false';
+    const customPrompt = (this.readSetting('agent.system_prompt') || '').trim();
+    const temperatureRaw = Number(this.readSetting('agent.temperature'));
+    const temperature = Number.isFinite(temperatureRaw) && temperatureRaw >= 0 && temperatureRaw <= 2 ? temperatureRaw : 0.7;
+    const maxStepsRaw = Number(this.readSetting('agent.max_steps'));
+    const maxSteps = Number.isFinite(maxStepsRaw) && maxStepsRaw >= 1
+      ? Math.min(12, Math.max(1, Math.round(maxStepsRaw)))
+      : Math.min(12, Math.max(1, this.deps.config.agentMaxSteps));
+    const historyRaw = Number(this.readSetting('agent.history_limit'));
+    const historyLimit = Number.isFinite(historyRaw) && historyRaw >= 2
+      ? Math.min(200, Math.max(2, Math.round(historyRaw)))
+      : Math.min(200, Math.max(2, this.deps.config.agentHistoryLimit));
+    return { autoReply, systemPrompt: customPrompt, temperature, maxSteps, historyLimit };
+  }
+
+  updateSettings(patch: Partial<AgentSettings>): AgentSettings {
+    if (patch.autoReply !== undefined) this.writeSetting('agent.auto_reply', patch.autoReply ? '1' : '0');
+    if (patch.systemPrompt !== undefined) this.writeSetting('agent.system_prompt', patch.systemPrompt.trim());
+    if (patch.temperature !== undefined) this.writeSetting('agent.temperature', String(patch.temperature));
+    if (patch.maxSteps !== undefined) this.writeSetting('agent.max_steps', String(Math.round(patch.maxSteps)));
+    if (patch.historyLimit !== undefined) this.writeSetting('agent.history_limit', String(Math.round(patch.historyLimit)));
+    const settings = this.getSettings();
+    this.deps.events.emit('agent', { action: 'settings', ...settings });
+    return settings;
+  }
+
+  /** 全局自动回复开关（持久化在 settings 表）；默认开启，开启时所有聊天默认接入 Agent。 */
+  getAutoReplyEnabled(): boolean {
+    return this.getSettings().autoReply;
+  }
+
+  setAutoReplyEnabled(enabled: boolean): boolean {
+    return this.updateSettings({ autoReply: enabled }).autoReply;
   }
 
   providerInfo(): { name: string; model: string; baseUrl: string | null } {
@@ -390,7 +436,7 @@ export class AgentService {
   }
 
   private loadHistory(sessionId: string): LlmMessage[] {
-    const limit = Math.min(200, Math.max(2, this.deps.config.agentHistoryLimit));
+    const limit = this.getSettings().historyLimit;
     const rows = this.deps.db.prepare(`
       SELECT * FROM (
         SELECT rowid AS seq, * FROM agent_messages WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?
@@ -541,7 +587,8 @@ export class AgentService {
   }
 
   private systemPrompt(account: Account, run: RunRow): string {
-    const base = this.deps.config.agentSystemPrompt || [
+    const customPrompt = this.getSettings().systemPrompt;
+    const base = customPrompt || this.deps.config.agentSystemPrompt || [
       '你是 wx-bridge 的微信智能助手（Agent）。请用简洁、自然的中文回答。',
       '最终回答会自动作为微信消息回复到当前会话；不要再用 wx_send_message 发送一次当前会话。',
       '只有需要主动通知其他会话/用户时才调用 wx_send_message；所有外发都会进入 outbox 并受发送治理约束。',
@@ -589,6 +636,7 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
     messages: LlmMessage[];
     tools: ProviderToolSchema[];
     sessionId?: string;
+    temperature?: number;
   }): Promise<Awaited<ReturnType<LlmProvider['complete']>>> {
     let lastError: unknown;
     for (let attempt = 0; attempt <= this.deps.config.agentMaxRetries; attempt += 1) {
@@ -834,6 +882,7 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
         }
       }
       const tools = this.providerTools();
+      const runSettings = this.getSettings();
       const context: AgentToolContext = {
         account,
         accountId: runRow.account_id,
@@ -846,9 +895,9 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
         messageId: runRow.message_id,
       };
       let finalReply: string | null = null;
-      for (let step = 1; step <= this.deps.config.agentMaxSteps; step += 1) {
+      for (let step = 1; step <= runSettings.maxSteps; step += 1) {
         steps = step;
-        const completion = await this.completeWithRetry({ messages: llmMessages, tools, sessionId: runRow.session_id });
+        const completion = await this.completeWithRetry({ messages: llmMessages, tools, sessionId: runRow.session_id, temperature: runSettings.temperature });
         if (completion.toolCalls.length > 0) {
           this.insertMessage(runRow.session_id, 'assistant', completion.content ?? '', {
             toolCallsJson: JSON.stringify(completion.toolCalls),
@@ -875,7 +924,7 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
         if (!finalReply) throw new Error('模型返回了空回复');
         break;
       }
-      if (!finalReply) throw new Error(`超过最大工具调用步数（${this.deps.config.agentMaxSteps}）`);
+      if (!finalReply) throw new Error(`超过最大工具调用步数（${runSettings.maxSteps}）`);
       const formattedReply = formatWechatMarkdown(finalReply);
       if (!formattedReply) throw new Error('模型返回了空回复');
       this.insertMessage(runRow.session_id, 'assistant', formattedReply);

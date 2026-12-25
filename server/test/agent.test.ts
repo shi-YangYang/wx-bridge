@@ -191,6 +191,13 @@ test('Agent OpenAI-compatible provider：真实 HTTP 请求形状、Authorizatio
   });
   try {
     await createMockAccount(ctx, { profile: 'balanced' });
+    const custom = await ctx.api('PUT', '/api/agent/settings', {
+      systemPrompt: 'CUSTOM_PROMPT_测试：回答要简洁，必须使用工具保存记忆。',
+      temperature: 0.25,
+      maxSteps: 3,
+      historyLimit: 24,
+    });
+    assert.equal(custom.statusCode, 200, custom.body);
     const response = await ctx.api('POST', '/api/agent/chat', {
       conversationId: 'wxid_friend',
       senderId: 'wxid_friend',
@@ -215,6 +222,8 @@ test('Agent OpenAI-compatible provider：真实 HTTP 请求形状、Authorizatio
     assert.equal(requests[0].headers.authorization, 'Bearer test-agent-key-123');
     assert.equal(requests[0].body.model, 'test-model');
     assert.equal(requests[0].body.messages[0].role, 'system');
+    assert.match(requests[0].body.messages[0].content, /CUSTOM_PROMPT_测试/);
+    assert.equal(requests[0].body.temperature, 0.25);
     const names = requests[0].body.tools.map((tool: any) => tool.function.name);
     assert.ok(names.includes('wx_remember'));
     assert.ok(names.includes('read'));

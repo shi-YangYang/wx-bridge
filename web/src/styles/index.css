@@ -3288,3 +3288,175 @@ kbd,
 .wb-agent-settings-details .wb-tool-list {
   max-height: none;
 }
+
+/* ---------- 消息输入区：图片/文件发送入口 ---------- */
+.wb-composer-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.wb-hidden-file-input {
+  display: none;
+}
+
+/* ---------- Agent 自定义：系统提示词与模型参数 ---------- */
+.wb-agent-custom-card {
+  padding: 22px 24px 24px;
+}
+
+.wb-agent-custom-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+
+.wb-agent-custom-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.wb-agent-custom-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: #edf6f1;
+  color: #14754e;
+  font-size: 18px;
+}
+
+.wb-agent-custom-title h3 {
+  margin: 0;
+  color: var(--wb-ink);
+  font-size: 17px;
+  font-weight: 650;
+}
+
+.wb-agent-custom-title p {
+  margin: 4px 0 0;
+  color: var(--wb-muted);
+  font-size: 13px;
+}
+
+.wb-agent-unsaved-pill {
+  flex: 0 0 auto;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #fff4df;
+  color: #96621a;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.wb-agent-custom-form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.wb-form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.wb-form-label-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.wb-form-field label,
+.wb-agent-param-item label {
+  color: var(--wb-ink);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.wb-form-hint {
+  color: var(--wb-muted);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+.wb-agent-prompt-input {
+  border-radius: 10px !important;
+  font-size: 13.5px !important;
+  line-height: 1.7 !important;
+  font-family: inherit !important;
+}
+
+.wb-prompt-actions {
+  display: flex;
+  justify-content: flex-start;
+  margin-top: -3px;
+}
+
+.wb-prompt-clear.ant-btn {
+  padding: 0;
+  height: auto;
+  font-size: 12.5px;
+}
+
+.wb-agent-param-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px 18px;
+  padding: 16px;
+  border: 1px solid var(--wb-line);
+  border-radius: 12px;
+  background: #fafcfb;
+}
+
+.wb-agent-param-item {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.wb-agent-param-item .wb-form-hint {
+  min-height: 36px;
+}
+
+.wb-agent-custom-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+.wb-agent-custom-status {
+  color: var(--wb-muted);
+  font-size: 12.5px;
+}
+
+.wb-agent-custom-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (max-width: 900px) {
+  .wb-agent-param-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .wb-agent-param-item .wb-form-hint {
+    min-height: 0;
+  }
+}

@@ -15,7 +15,7 @@
 wx-bridge（微信桥）是一个自托管的个人微信机器人桥接服务。它把微信消息传输与机器人业务逻辑解耦，让自动回复、受治理的外发、Bot API、Webhook、用户画像/记忆与内置命令运行在个人账号上，同时不把核心绑定到某一种传输方式。
 
 - **核心（`server/`）** — Node.js 24 + TypeScript + Fastify 5，使用内置 `node:sqlite`；负责账号、联系人、消息、规则、用户画像/记忆、命令、服务端 Agent 运行时、发送队列、发送治理、风控事件、Bot 令牌与 Webhook。
-- **管理控制台（`web/`）** — React 19 + Ant Design，一级菜单为概览、消息、发送队列；「设置」二级菜单收录账号、Agent 设置与风控中心。消息页是单一的仿微信时间线：真实消息、Agent 回复（本地 SQLite 标记 `role=agent`）与排队中的发送一起显示，支持引用回复块、文件下载卡片、合并转发聊天记录卡片、图片/视频/表情包内联展示和输入框表情包选择器，不再拆分「聊天 / Agent」页签。页头唯一操作进入独立的 Agent 设置页（`/agent-settings`，也可从「设置」进入），集中放自动回复开关、运行记录与工具目录。本机 CLI 模式下添加账号只需填写名称；核心为每个账号分配独立的 wx alias、端口与 sidecar，并在弹窗中运行扫码登录流程，界面不要求填写 sidecar 地址或密钥。入站/出站视频使用仿微信自定义播放器（不显示原生 HTML 控件）并支持 HTTP Range 播放。
+- **管理控制台（`web/`）** — React 19 + Ant Design，一级菜单为概览、消息、发送队列；「设置」二级菜单收录账号、Agent 设置与风控中心。消息页是单一的仿微信时间线：真实消息、Agent 回复（本地 SQLite 标记 `role=agent`）与排队中的发送一起显示，支持引用回复块、文件下载卡片、合并转发聊天记录卡片、图片/视频/表情包内联展示和输入框表情包选择器，并支持上传图片/文件，经 `/api/media` → `/api/messages/send` → outbox 发送且保留原始展示文件名，静默时段等治理决策会在待发消息中显示，不再拆分「聊天 / Agent」页签。页头唯一操作进入独立的 Agent 设置页（`/agent-settings`，也可从「设置」进入），集中放自动回复开关、自定义系统提示词、temperature、最大工具步数、历史条数、运行记录与工具目录。发送队列页签对单次加载的账号队列做本地筛选，切换时不重新请求、不闪现加载态。本机 CLI 模式下添加账号只需填写名称；核心为每个账号分配独立的 wx alias、端口与 sidecar，并在弹窗中运行扫码登录流程，界面不要求填写 sidecar 地址或密钥。入站/出站视频使用仿微信自定义播放器（不显示原生 HTML 控件）并支持 HTTP Range 播放。
 - **CLI（`cli/`）** — `wx-bridge` 终端入口，负责保存登录、本地服务启停、发送、消息、用户、规则与日志，通过核心管理 API 工作。
 - **OneBot v11 网关** — 标准 OneBot v11 HTTP API + 正向/反向 WebSocket，数字 QQ 号/群号映射、标准消息事件与受治理的发送动作（支持 text/at/reply、图文混排、多图、file、record→voice、video；base64/data URL/允许目录内本地路径/SSRF 防护的公网 http(s) URL），可接入 NoneBot、Koishi 或自建机器人框架。
 - **Sidecar（`sidecars/`）** — 微信传输适配器。`sidecars/agent_wechat/` 是仅用 Python 标准库实现的 sidecar，对接固定版本、MIT 开源的 Agent WeChat `wx` v4.15.0 原生协议 daemon；核心通过 Sidecar Protocol v1（HTTP + SSE）与它通信，核心自身不实现任何微信协议。
@@ -26,7 +26,7 @@ wx-bridge（微信桥）是一个自托管的个人微信机器人桥接服务�
 ## 功能
 
 - **表情包与扩展协议**：入站消息 type 47 映射为 `sticker`（`[表情]` 占位），经 `/api/messages/:id/media` 按需下载并以图片/GIF 或 MP4 回退内联展示；已保存表情通过 `/api/stickers` 列表、`/api/stickers/:id/preview` PNG 预览、`/api/stickers/send` 以 `kind=sticker` 进入 outbox/Governor 发送；对应 Agent 工具 `wx_list_stickers` / `wx_send_sticker`。文本发送支持引用回复与 @成员；入站 type 49 的引用回复（appMessageType 57）转为带 `meta.quote` 的文本，文件（6）转为可下载文件卡片，合并聊天记录（19）转为 `chat_history` 卡片（`meta.chatHistory` 保存标题与条目预览）；历史误标文件兼容为文本、历史未知附件自动尝试表情包预览。会话信息/状态、群成员与消息撤回提供 `/api/chats/*`、`/api/groups/members`、`/api/messages/recall` 接口及对应 Agent 工具。
-- **全局自动回复开关**：持久化在 SQLite settings（`agent.auto_reply`），默认开启；`PUT /api/agent/settings {autoReply}` 一键控制所有聊天的 Agent 自动回复，关闭时同时阻断旧规则自动回复；管理端手动 Agent 对话（`deliver=false`）仍可用。
+- **Agent 设置与全局自动回复开关**：持久化在 SQLite settings。`agent.auto_reply` 默认开启，关闭时同时阻断 Agent 与旧规则自动回复（管理端手动 Agent 对话 `deliver=false` 仍可用）。`agent.system_prompt` 自定义基础系统提示词（留空回退 `WX_BRIDGE_AGENT_SYSTEM_PROMPT` 或内置提示词，程序仍附加当前上下文、工具说明与安全边界）；`agent.temperature`（0–2，默认 0.7）随 OpenAI-compatible 请求发送；`agent.max_steps`（1–12，默认取 `WX_BRIDGE_AGENT_MAX_STEPS` 6）限制工具循环步数；`agent.history_limit`（2–200，默认取 `WX_BRIDGE_AGENT_HISTORY_LIMIT` 30）限制重放的历史条数。`GET/PUT /api/agent/settings` 读取或更新任意子集，修改在下一次 Agent 运行时生效。
 - **自动回复规则（兼容 API/CLI）**：完全匹配、包含、前缀、正则、任意消息；按优先级回退；冷却、每日上限、每会话一次；模板变量 `{{nickname}}`、`{{account}}`、`{{time}}`。控制台规则页已移除；Agent 可用时由 Agent 接管所有聊天，规则仅在 Agent 不可用时兜底。
 - **自有 SQLite 用户目录**：核心数据库维护以 `(account_id, wxid)` 为主键的 `users` 表（昵称只是可变显示缓存），由消息触发器自动维护。
 - **用户画像与记忆**：按 `(account_id, wxid)` 保存每位用户的 `note`/`tags`/`profile` 与 `user_memories`，按账号与用户隔离；可通过 CLI/管理 API 管理。
@@ -133,7 +133,7 @@ npm run build
 npm start                                           # 或 npm run cli -- up（继承当前环境变量）
 ```
 
-- 管理 API：`GET /api/agent/tools`、`GET/PUT /api/agent/settings`（`{autoReply}`）、`POST /api/agent/chat`、`GET /api/agent/sessions`、`GET /api/agent/sessions/:id/messages`、`POST /api/agent/sessions/:id/reset`、`GET /api/agent/runs`、`GET /api/agent/runs/:id`
+- 管理 API：`GET /api/agent/tools`、`GET/PUT /api/agent/settings`（`{autoReply?, systemPrompt?, temperature?, maxSteps?, historyLimit?}`）、`POST /api/agent/chat`、`GET /api/agent/sessions`、`GET /api/agent/sessions/:id/messages`、`POST /api/agent/sessions/:id/reset`、`GET /api/agent/runs`、`GET /api/agent/runs/:id`
 - 本机接入 API：`GET /api/onboarding`；`POST /api/onboarding/login`（`{accountId}`）；`GET /api/onboarding/login?accountId=`；`GET /api/onboarding/login/qr.png?accountId=`；`DELETE /api/onboarding/login?accountId=`
 - 工具：参考 DSH 的 `read`/`write`/`edit`/`apply_patch`/`glob`/`grep`/`web_fetch`（以及需显式开启的 `bash`），以及 wx-bridge 工具 `wx_send_message`/`wx_send_image`/`wx_send_file`/`wx_send_voice`/`wx_send_video`/`wx_list_conversations`/`wx_get_messages`/`wx_get_media`/`wx_get_user_profile`/`wx_remember`/`wx_update_profile`
 - 环境变量：`WX_BRIDGE_AGENT_PROVIDER`（默认 `openai`，可设 `mock`）、`WX_BRIDGE_AGENT_MODEL`、`WX_BRIDGE_AGENT_BASE_URL`、`WX_BRIDGE_AGENT_TOOLS`（`all` 启用 `bash`）、`WX_BRIDGE_AGENT_ALLOWED_WXIDS`、`WX_BRIDGE_AGENT_WORKSPACE`

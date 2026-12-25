@@ -3,7 +3,7 @@ import type { LlmCompletion, LlmContentPart, LlmMessage, ProviderToolSchema, Too
 
 export interface LlmProvider {
   readonly name: string;
-  complete(input: { messages: LlmMessage[]; tools: ProviderToolSchema[]; sessionId?: string }): Promise<LlmCompletion>;
+  complete(input: { messages: LlmMessage[]; tools: ProviderToolSchema[]; sessionId?: string; temperature?: number }): Promise<LlmCompletion>;
 }
 
 function contentToText(content: LlmMessage['content'] | undefined): string {
@@ -58,7 +58,7 @@ export class OpenAiProvider implements LlmProvider {
     headers?: Record<string, string>;
   }) {}
 
-  async complete(input: { messages: LlmMessage[]; tools: ProviderToolSchema[]; sessionId?: string }): Promise<LlmCompletion> {
+  async complete(input: { messages: LlmMessage[]; tools: ProviderToolSchema[]; sessionId?: string; temperature?: number }): Promise<LlmCompletion> {
     const url = this.options.baseUrl.endsWith('/chat/completions')
       ? this.options.baseUrl
       : `${this.options.baseUrl}/chat/completions`;
@@ -70,6 +70,7 @@ export class OpenAiProvider implements LlmProvider {
         messages: input.messages,
         stream: false,
       };
+      if (typeof input.temperature === 'number' && Number.isFinite(input.temperature)) body.temperature = input.temperature;
       if (input.tools.length > 0) {
         body.tools = input.tools;
         body.tool_choice = 'auto';
@@ -136,7 +137,7 @@ export class OpenAiProvider implements LlmProvider {
 export class MockProvider implements LlmProvider {
   readonly name = 'mock';
 
-  async complete(input: { messages: LlmMessage[]; tools: ProviderToolSchema[]; sessionId?: string }): Promise<LlmCompletion> {
+  async complete(input: { messages: LlmMessage[]; tools: ProviderToolSchema[]; sessionId?: string; temperature?: number }): Promise<LlmCompletion> {
     const last = input.messages[input.messages.length - 1];
     if (last?.role === 'tool') {
       return { content: `工具结果：${contentToText(last.content).slice(0, 600)}`, toolCalls: [] };

@@ -169,6 +169,17 @@ export interface AgentToolsResponse {
   tools: AgentToolInfo[];
 }
 
+export interface AgentSettingsResponse {
+  autoReply: boolean;
+  systemPrompt: string;
+  temperature: number;
+  maxSteps: number;
+  historyLimit: number;
+  available: boolean;
+  configured: boolean;
+  provider: AgentProviderInfo;
+}
+
 export interface AgentSession {
   id: string;
   accountId: string;

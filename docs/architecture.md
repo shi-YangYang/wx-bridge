@@ -217,7 +217,7 @@ OneBot 事件由 `EventBus` 的入站 `message` 事件转换（`message.private`
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /api/agent/tools` | Agent 启用状态、全局 `autoReply`、provider/model 与工具定义 |
-| `GET /api/agent/settings`、`PUT /api/agent/settings`（`{autoReply}`） | 读取/切换全局自动回复开关（SQLite `settings.agent.auto_reply`，默认开启）；关闭后 Agent 与规则均不自动回复 |
+| `GET /api/agent/settings`、`PUT /api/agent/settings`（`{autoReply?, systemPrompt?, temperature?, maxSteps?, historyLimit?}`） | 读取/更新 Agent 设置（SQLite `settings` 的 `agent.auto_reply` / `agent.system_prompt` / `agent.temperature` / `agent.max_steps` / `agent.history_limit`）；自动回复关闭后 Agent 与规则均不自动回复，其他参数在下次运行生效 |
 | `POST /api/agent/chat` | 同步运行一次 Agent；可传 `deliver` 决定是否将最终回复入队 |
 | `GET /api/agent/sessions`、`GET /api/agent/sessions/:id/messages`、`POST /api/agent/sessions/:id/reset` | 会话列表、消息历史与删除重置 |
 | `GET /api/agent/runs?accountId=&sessionId=&limit=`、`GET /api/agent/runs/:id` | 最近运行列表与单次运行状态/投递信息（控制台「消息」页 Agent 详情抽屉使用） |
@@ -236,7 +236,7 @@ OneBot 事件由 `EventBus` 的入站 `message` 事件转换（`message.private`
 - **新传输**：实现 Sidecar Protocol v1 的 sidecar 即可，无需修改核心。若需要新的入站事件类型或消息种类，在协议中扩展字段并同步 `SidecarAdapter` 与 `MessageKind`。
 - **新规则能力**：`RuleService` 的 `matchesText / scopeApplies / renderReply` 均为纯函数，可独立扩展匹配器或模板变量并补单测。
 - **新策略维度**：`evaluateSend` 为纯函数；新增判定时同步扩展 `PolicyContext`、`buildWindowCounts`、`InsightsService` 与测试。
-- **统一消息时间线**：`/messages` 左侧一份微信会话列表，右侧单一时间线同时展示真实消息、排队中的 outbox 与 Agent 回复，不再有聊天/Agent 页签；出站消息按 `role=agent` 显示 Agent 标签。时间线渲染引用块（`meta.quote`）、文件下载卡片（`kind=file`，`meta.file` 缓存名称）、合并聊天记录卡片（`kind=chat_history`，`meta.chatHistory`）、表情包与图片/视频；旧数据中可下载的未知附件回退尝试内联预览。页头仅保留 `Agent 设置` 入口，独立页面 `/agent-settings`（同时挂在设置侧栏）集中放置全局自动回复开关、运行记录与工具目录；旧 `/agent`、`/rules` 重定向 `/messages`；共享逻辑在 `components/ui.tsx`、`components/AgentViews.tsx` 与 `state/AppState.tsx`。
+- **统一消息时间线**：`/messages` 左侧一份微信会话列表，右侧单一时间线同时展示真实消息、排队中的 outbox 与 Agent 回复，不再有聊天/Agent 页签；出站消息按 `role=agent` 显示 Agent 标签。时间线渲染引用块（`meta.quote`）、文件下载卡片（`kind=file`，`meta.file` 缓存名称）、合并聊天记录卡片（`kind=chat_history`，`meta.chatHistory`）、表情包与图片/视频；旧数据中可下载的未知附件回退尝试内联预览。页头仅保留 `Agent 设置` 入口，独立页面 `/agent-settings`（同时挂在设置侧栏）集中放置全局自动回复开关、自定义系统提示词与模型参数（temperature、最大工具步数、历史条数）、运行记录与工具目录；消息输入区支持图片/文件上传并经 `/api/media` → `/api/messages/send` → outbox 外发，展示原始文件名；发送队列页签对单次队列快照做本地筛选，切换不触发网络请求或加载态；旧 `/agent`、`/rules` 重定向 `/messages`；共享逻辑在 `components/ui.tsx`、`components/AgentViews.tsx` 与 `state/AppState.tsx`。
 
 ## 8. 已知设计取舍
 

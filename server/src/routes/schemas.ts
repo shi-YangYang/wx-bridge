@@ -72,6 +72,7 @@ export const sendMessageSchema = z.object({
   kind: z.enum(['text', 'image', 'file', 'voice', 'video']).optional(),
   text: z.string().max(20_000).optional(),
   mediaPath: z.string().trim().min(1).max(1000).optional(),
+  fileName: z.string().trim().min(1).max(200).optional(),
   idempotencyKey: z.string().max(200).optional(),
   replyToMessageId: z.string().trim().min(1).max(200).optional(),
   mentions: z.array(z.string().trim().min(1).max(128)).max(20).optional(),
@@ -143,8 +144,12 @@ export const agentChatSchema = z.object({
 });
 
 export const agentSettingsSchema = z.object({
-  autoReply: z.boolean(),
-}).strict();
+  autoReply: z.boolean().optional(),
+  systemPrompt: z.string().max(12_000, '系统提示词不能超过 12000 个字符').optional(),
+  temperature: z.number().min(0, 'temperature 范围为 0–2').max(2, 'temperature 范围为 0–2').optional(),
+  maxSteps: z.number().int('最大步数必须是整数').min(1, '最大步数范围为 1–12').max(12, '最大步数范围为 1–12').optional(),
+  historyLimit: z.number().int('历史条数必须是整数').min(2, '历史条数范围为 2–200').max(200, '历史条数范围为 2–200').optional(),
+}).strict().refine((value) => Object.keys(value).length > 0, '至少修改一项 Agent 设置');
 
 export const webhookCreateSchema = z.object({
   url: httpUrlSchema,

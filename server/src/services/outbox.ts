@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type { AppConfig } from '../config.js';
 import type { Clock } from '../domain/clock.js';
 import { conflict, notFound, tooMany, unprocessable } from '../domain/errors.js';
@@ -19,6 +20,8 @@ export interface EnqueueInput {
   kind?: OutboxKind;
   /** image/file 的本地绝对路径；仅允许 Agent 工作目录与媒体目录内的文件 */
   mediaPath?: string;
+  /** 上传时原始展示文件名（不改变磁盘路径；缺省使用路径基名） */
+  fileName?: string;
   source: OutboxSource;
   priority?: number;
   idempotencyKey?: string;
@@ -102,8 +105,11 @@ export class OutboxService {
       );
     }
     let content = String(input.content ?? '').replace(/\r\n/g, '\n').trim();
+    const displayName = media && typeof input.fileName === 'string' && input.fileName.trim()
+      ? path.basename(input.fileName.trim()).slice(0, 200)
+      : media?.name;
     if (!content && sticker) content = '[表情]';
-    if (!content && media) content = `[${kind === 'image' ? '图片' : kind === 'file' ? '文件' : kind === 'voice' ? '语音' : '视频'}] ${media.name}`;
+    if (!content && media) content = `[${kind === 'image' ? '图片' : kind === 'file' ? '文件' : kind === 'voice' ? '语音' : '视频'}] ${displayName}`;
     if (!content) throw unprocessable('empty_content', '消息内容不能为空');
     const length = [...content].length;
     if (length > limits.content.maxChars) {
@@ -111,7 +117,7 @@ export class OutboxService {
     }
     const meta: Record<string, unknown> = { ...(input.meta ?? {}) };
     if (media) {
-      meta.media = { kind: media.kind, path: media.path, name: media.name, size: media.size, sha256: media.sha256 };
+      meta.media = { kind: media.kind, path: media.path, name: media.name, ...(displayName && displayName !== media.name ? { displayName } : {}), size: media.size, sha256: media.sha256 };
     }
     if (sticker) meta.sticker = sticker;
     const queueInput: EnqueueInput = { ...input, content, kind, ...(media ? { mediaPath: media.path } : {}) };
