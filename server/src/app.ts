@@ -90,7 +90,7 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
     logger,
   });
   const auth = createAuth(config);
-  const localLogin = new LocalLoginService(config, logger);
+  const localLogin = new LocalLoginService(config, bridge.accounts, logger);
 
   await app.register(cookie);
   if (config.onebotEnabled) await app.register(websocket);
@@ -180,7 +180,7 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
   });
 
   registerAuthRoutes(app, auth);
-  registerAccountRoutes(app, bridge);
+  registerAccountRoutes(app, bridge, localLogin);
   registerOnboardingRoutes(app, bridge, localLogin);
   registerMessageRoutes(app, bridge);
   registerMediaRoutes(app, bridge);
@@ -196,6 +196,7 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
   if (config.enableDevRoutes) registerDevRoutes(app, bridge);
 
   await bridge.init();
+  await localLogin.init();
   if (options.startScheduler !== false) bridge.startScheduler();
 
   app.addHook('onClose', async () => {

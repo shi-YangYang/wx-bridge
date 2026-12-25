@@ -2,12 +2,12 @@ import type { FastifyInstance } from 'fastify';
 import type { Bridge } from '../bridge.js';
 import type { Account } from '../domain/types.js';
 import { governorSettingsSchema } from '../governor/profiles.js';
-import { conflict, unprocessable } from '../domain/errors.js';
-import { localSidecarAccount, normalizeLocalSidecarUrl } from './onboarding.js';
+import { unprocessable } from '../domain/errors.js';
+import type { LocalLoginService } from '../services/local-login.js';
 import { parseBody, queryInt } from './helpers.js';
 import { accountCreateSchema, accountUpdateSchema } from './schemas.js';
 
-export function registerAccountRoutes(app: FastifyInstance, bridge: Bridge): void {
+export function registerAccountRoutes(app: FastifyInstance, bridge: Bridge, localLogin?: LocalLoginService): void {
   const view = (account: Account) => ({ ...account, connected: bridge.adapters.isConnected(account.id) });
 
   app.get('/api/governor/defaults', async () => ({
@@ -26,19 +26,16 @@ export function registerAccountRoutes(app: FastifyInstance, bridge: Bridge): voi
     let profile = body.profile;
     let warmupStartedAt = body.warmupStartedAt;
     const raw = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>;
-    const localUrl = normalizeLocalSidecarUrl(bridge.config.localSidecarUrl);
-    const localKey = bridge.config.localSidecarApiKey;
-    if (!adapter && localUrl && localKey) {
-      // 本机 CLI 模式：前端只需要提交名字，本机 sidecar 连接与密钥由服务端注入
-      if (localSidecarAccount(bridge)) {
-        throw conflict('local_account_exists', '本机微信账号已接入，可直接在账号页扫码登录', {
-          accountId: localSidecarAccount(bridge)?.id ?? null,
-        });
-      }
+    let preparedAccount: Awaited<ReturnType<LocalLoginService['prepareManagedAccount']>> | undefined;
+    let prepared = false;
+    if (!adapter && localLogin?.managedAvailable) {
+      // 本机模式：只需要名称，为每个账号分配独立的 wx alias、端口与 sidecar
+      preparedAccount = await localLogin.prepareManagedAccount();
+      prepared = true;
       adapter = 'sidecar';
-      adapterConfig = { baseUrl: localUrl, apiKey: localKey };
+      adapterConfig = { baseUrl: preparedAccount.baseUrl, apiKey: preparedAccount.apiKey };
       if (raw.profile === undefined) profile = 'balanced';
-      if (raw.warmupStartedAt === undefined) warmupStartedAt = Date.now() - 3 * 86_400_000;
+      if (raw.warmupStartedAt === undefined) warmupStartedAt = bridge.clock.now() - 3 * 86_400_000;
     }
     if (!adapter) throw unprocessable('adapter_required', '缺少适配器类型');
     const account = await bridge.runtime.createAccount({
@@ -49,6 +46,14 @@ export function registerAccountRoutes(app: FastifyInstance, bridge: Bridge): voi
       limits: body.limits ?? null,
       warmupStartedAt,
     });
+    if (prepared && preparedAccount && localLogin) {
+      try {
+        localLogin.registerManagedAccount(account.id, preparedAccount);
+      } catch (error) {
+        await bridge.runtime.deleteAccount(account.id);
+        throw error;
+      }
+    }
     reply.code(201);
     return { account: view(account) };
   });
@@ -68,6 +73,7 @@ export function registerAccountRoutes(app: FastifyInstance, bridge: Bridge): voi
   app.delete('/api/accounts/:id', async (request) => {
     const { id } = request.params as { id: string };
     await bridge.runtime.deleteAccount(id);
+    await localLogin?.removeAccount(id);
     return { ok: true };
   });
 

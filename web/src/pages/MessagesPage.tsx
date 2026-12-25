@@ -37,6 +37,28 @@ function MessageImage({ message }: { message: Message }) {
   );
 }
 
+function MessageVideo({ message }: { message: Message }) {
+  const [failed, setFailed] = useState(false);
+  const url = `/api/messages/${encodeURIComponent(message.id)}/media`;
+  if (failed) {
+    return (
+      <div className="wb-media-fallback">
+        <a href={url} target="_blank" rel="noreferrer">[视频] 点击打开</a>
+      </div>
+    );
+  }
+  return (
+    <video
+      className="wb-media-video"
+      src={url}
+      controls
+      playsInline
+      preload="metadata"
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
 type ChatRow =
   | { type: 'day'; label: string; key: string }
   | { type: 'message'; message: Message }
@@ -327,7 +349,9 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                       const isGroupInbound = !outgoing && currentConversation.conversationType === 'group';
                       const body = item.kind === 'text' ? item.content : `[${KIND_LABEL[item.kind] ?? '消息'}]`;
                       const hasImagePreview = item.kind === 'image' && Boolean(item.externalId || item.mediaPath);
-                      const imageCaption = hasImagePreview && !/^\[图片\](?:\s|$)/.test(item.content.trim()) ? item.content : '';
+                      const hasVideoPreview = item.kind === 'video' && Boolean(item.externalId || item.mediaPath);
+                      const hasMediaPreview = hasImagePreview || hasVideoPreview;
+                      const mediaCaption = hasMediaPreview && !/^\[(图片|视频)\](?:\s|$)/.test(item.content.trim()) ? item.content : '';
                       return (
                         <div className={`wb-bubble-row ${outgoing ? 'out' : 'in'}${isGroupInbound ? ' has-sender' : ''}`} key={item.id}>
                           {outgoing ? (
@@ -339,11 +363,11 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                           )}
                           <div className="wb-bubble-wrap">
                             {isGroupInbound ? <div className="wb-sender">{item.senderName || item.senderId}</div> : null}
-                            <div className={hasImagePreview ? 'wb-media-message' : 'wb-bubble'}>
-                              {hasImagePreview ? (
+                            <div className={hasMediaPreview ? 'wb-media-message' : 'wb-bubble'}>
+                              {hasMediaPreview ? (
                                 <>
-                                  <MessageImage message={item} />
-                                  {imageCaption ? <div className="wb-media-caption">{imageCaption}</div> : null}
+                                  {hasImagePreview ? <MessageImage message={item} /> : <MessageVideo message={item} />}
+                                  {mediaCaption ? <div className="wb-media-caption">{mediaCaption}</div> : null}
                                 </>
                               ) : (
                                 <div>{body}</div>

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Button, Checkbox, Form, Input, Modal, Popconfirm, Radio, Spin } from 'antd';
-import { CheckCircleFilled, PlusOutlined, QrcodeOutlined, RobotOutlined } from '@ant-design/icons';
+import { CheckCircleFilled, PlusOutlined, QrcodeOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import { formatDateTime, formatShort, PROFILE_LABEL, RISK_TYPE_LABEL } from '@/lib/format';
 import type { AccountView, GovernorProfile } from '@/lib/types';
@@ -19,7 +19,8 @@ interface AccountFormValues {
 interface OnboardingInfo {
   local: {
     available: boolean;
-    accountId: string | null;
+    canAdd: boolean;
+    accountIds: string[];
   };
 }
 
@@ -41,13 +42,24 @@ interface LoginResponse {
 const invalidateBridgeQueries = (queryClient: ReturnType<typeof useQueryClient>) =>
   queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] !== 'session' });
 
+const startingLogin = (): LoginResponse => ({
+  login: {
+    available: true,
+    status: 'starting',
+    message: '正在启动登录服务…',
+    authenticated: false,
+    qrReady: false,
+    updatedAt: Date.now(),
+  },
+});
+
 export function AccountsPage() {
-  const { accounts, loading, selectedId, setSelectedId, overview } = useAppState();
+  const { accounts, loading, setSelectedId, overview } = useAppState();
   const { message: toast } = App.useApp();
   const queryClient = useQueryClient();
   const [modalOpen, setModalOpen] = useState(false);
-  const [editing, setEditing] = useState<AccountView | null>(null);
   const [loginOpen, setLoginOpen] = useState(false);
+  const [loginAccountId, setLoginAccountId] = useState('');
   const [loginAccountName, setLoginAccountName] = useState('');
 
   const onboardingQuery = useQuery({
@@ -56,21 +68,10 @@ export function AccountsPage() {
     retry: false,
   });
   const localMode = Boolean(onboardingQuery.data?.local.available);
-  const localAccountId = onboardingQuery.data?.local.accountId ?? null;
-  const addAllowed = !localMode || !localAccountId;
+  const localAccountIds = new Set(onboardingQuery.data?.local.accountIds ?? []);
+  const canAdd = onboardingQuery.data ? (!localMode || onboardingQuery.data.local.canAdd) : false;
 
   const invalidate = () => invalidateBridgeQueries(queryClient);
-
-  const actionMutation = useMutation({
-    mutationFn: ({ id, action }: { id: string; action: 'pause' | 'resume' | 'enable' | 'disable' }) =>
-      api(`/api/accounts/${id}/${action}`, { method: 'POST', body: {} }),
-    onSuccess: (_data, variables) => {
-      const label = { pause: '已暂停发送', resume: '已恢复发送', enable: '账号已启用，正在连接', disable: '账号已停用并断开连接' }[variables.action];
-      toast.success(label);
-      void invalidate();
-    },
-    onError: (error) => toast.error(errorMessage(error)),
-  });
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api(`/api/accounts/${id}`, { method: 'DELETE' }),
@@ -81,25 +82,9 @@ export function AccountsPage() {
     onError: (error) => toast.error(errorMessage(error)),
   });
 
-  const openCreate = () => {
-    setEditing(null);
-    setModalOpen(true);
-  };
-  const openEdit = (account: AccountView) => {
-    setEditing(account);
-    setModalOpen(true);
-  };
-  const beginLogin = (name: string) => {
-    queryClient.setQueryData<LoginResponse>(['onboarding', 'login'], {
-      login: {
-        available: true,
-        status: 'starting',
-        message: '正在启动登录服务…',
-        authenticated: false,
-        qrReady: false,
-        updatedAt: Date.now(),
-      },
-    });
+  const beginLogin = (accountId: string, name: string) => {
+    queryClient.setQueryData<LoginResponse>(['onboarding', 'login', accountId], startingLogin());
+    setLoginAccountId(accountId);
     setLoginAccountName(name);
     setLoginOpen(true);
   };
@@ -111,8 +96,8 @@ export function AccountsPage() {
       <PageHeader
         title="账号"
         actions={
-          addAllowed && accounts.length > 0 ? (
-            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+          canAdd && accounts.length > 0 ? (
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => setModalOpen(true)}>
               添加账号
             </Button>
           ) : undefined
@@ -126,8 +111,8 @@ export function AccountsPage() {
           <div className="wb-onboarding-desc">
             {localMode ? '输入一个账号名称，然后用手机微信扫码登录。' : '添加账号并连接微信，开始管理消息与自动回复。'}
           </div>
-          {addAllowed ? (
-            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+          {canAdd ? (
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => setModalOpen(true)}>
               添加账号
             </Button>
           ) : null}
@@ -136,7 +121,7 @@ export function AccountsPage() {
         <div className="wb-account-grid">
           {accounts.map((account) => {
             const seniority = account.warmupStartedAt ? `接入于 ${formatDateTime(account.warmupStartedAt)}` : '已跳过养号期';
-            const isLocalAccount = localMode && localAccountId === account.id;
+            const canLogin = localAccountIds.has(account.id) && !account.connected;
             return (
               <div className="wb-card wb-account-card" key={account.id}>
                 <div className="wb-account-top">
@@ -154,9 +139,7 @@ export function AccountsPage() {
 
                 <dl className="wb-kv">
                   <dt>发送策略</dt>
-                  <dd>
-                    {PROFILE_LABEL[account.profile as GovernorProfile]} · {seniority}
-                  </dd>
+                  <dd>{PROFILE_LABEL[account.profile as GovernorProfile]} · {seniority}</dd>
                   <dt>风控记录</dt>
                   <dd>
                     {account.riskStrikes > 0
@@ -166,58 +149,19 @@ export function AccountsPage() {
                 </dl>
 
                 <div className="wb-account-actions">
-                  {isLocalAccount && account.status === 'offline' ? (
+                  {canLogin ? (
                     <Button
                       size="small"
                       type="primary"
                       icon={<QrcodeOutlined />}
-                      onClick={() => beginLogin(account.name)}
+                      onClick={() => beginLogin(account.id, account.name)}
                     >
                       扫码登录
                     </Button>
                   ) : null}
-                  <Button size="small" onClick={() => openEdit(account)}>
-                    编辑
-                  </Button>
-                  {account.status === 'paused' || account.status === 'risk_paused' ? (
-                    <Button
-                      size="small"
-                      type="primary"
-                      loading={actionMutation.isPending && actionMutation.variables?.id === account.id}
-                      onClick={() => actionMutation.mutate({ id: account.id, action: 'resume' })}
-                    >
-                      恢复
-                    </Button>
-                  ) : (
-                    <Button
-                      size="small"
-                      loading={actionMutation.isPending && actionMutation.variables?.id === account.id}
-                      onClick={() => actionMutation.mutate({ id: account.id, action: 'pause' })}
-                    >
-                      暂停
-                    </Button>
-                  )}
-                  {account.enabled ? (
-                    <Popconfirm
-                      title="停用这个账号？"
-                      description="停用后连接会断开，队列中的消息会保留到重新启用。"
-                      okText="停用"
-                      cancelText="取消"
-                      okButtonProps={{ danger: true }}
-                      onConfirm={() => actionMutation.mutate({ id: account.id, action: 'disable' })}
-                    >
-                      <Button size="small" danger>
-                        停用
-                      </Button>
-                    </Popconfirm>
-                  ) : (
-                    <Button size="small" onClick={() => actionMutation.mutate({ id: account.id, action: 'enable' })}>
-                      启用
-                    </Button>
-                  )}
                   <Popconfirm
                     title="删除这个账号？"
-                    description="将同时删除该账号的消息、联系人、发送队列与风控记录，且无法恢复。"
+                    description="账号的聊天记录、发送队列与风控记录会一并删除，且无法恢复。"
                     okText="删除账号"
                     cancelText="取消"
                     okButtonProps={{ danger: true }}
@@ -232,15 +176,6 @@ export function AccountsPage() {
                       删除
                     </Button>
                   </Popconfirm>
-                  {selectedId !== account.id ? (
-                    <button type="button" className="wb-link" style={{ marginLeft: 'auto' }} onClick={() => setSelectedId(account.id)}>
-                      切换为当前账号
-                    </button>
-                  ) : (
-                    <span style={{ marginLeft: 'auto', fontSize: 13.5, color: 'var(--wb-ink-2)' }}>
-                      当前账号
-                    </span>
-                  )}
                 </div>
               </div>
             );
@@ -250,7 +185,6 @@ export function AccountsPage() {
 
       <AccountModal
         open={modalOpen}
-        editing={editing}
         localMode={localMode}
         mockAvailable={overview?.features.mock ?? false}
         onClose={() => setModalOpen(false)}
@@ -258,12 +192,13 @@ export function AccountsPage() {
           setModalOpen(false);
           if (account) setSelectedId(account.id);
           void invalidate();
-          if (startLogin && account) beginLogin(account.name || '微信');
+          if (startLogin && account) beginLogin(account.id, account.name || '微信');
         }}
       />
 
       <LoginModal
         open={loginOpen}
+        accountId={loginAccountId}
         accountName={loginAccountName}
         onClose={() => setLoginOpen(false)}
       />
@@ -271,15 +206,27 @@ export function AccountsPage() {
   );
 }
 
-function LoginModal({ open, accountName, onClose }: { open: boolean; accountName: string; onClose: () => void }) {
+function LoginModal({
+  open,
+  accountId,
+  accountName,
+  onClose,
+}: {
+  open: boolean;
+  accountId: string;
+  accountName: string;
+  onClose: () => void;
+}) {
   const { message: toast } = App.useApp();
   const queryClient = useQueryClient();
   const [qrTick, setQrTick] = useState(() => Date.now());
+  const queryKey = ['onboarding', 'login', accountId] as const;
+  const accountQuery = accountId ? `accountId=${encodeURIComponent(accountId)}` : '';
 
   const loginQuery = useQuery({
-    queryKey: ['onboarding', 'login'],
-    queryFn: () => api<LoginResponse>('/api/onboarding/login'),
-    enabled: open,
+    queryKey,
+    queryFn: () => api<LoginResponse>(`/api/onboarding/login?${accountQuery}`),
+    enabled: open && Boolean(accountId),
     retry: false,
     refetchInterval: (query) => {
       if (!open) return false;
@@ -289,54 +236,39 @@ function LoginModal({ open, accountName, onClose }: { open: boolean; accountName
   });
 
   const startMutation = useMutation({
-    mutationFn: () => api<LoginResponse>('/api/onboarding/login', { method: 'POST', body: { forceQr: true } }),
+    mutationFn: () => api<LoginResponse>('/api/onboarding/login', { method: 'POST', body: { accountId, forceQr: true } }),
     onSuccess: (data) => {
-      queryClient.setQueryData(['onboarding', 'login'], data);
+      queryClient.setQueryData(queryKey, data);
     },
     onError: (error) => {
-      queryClient.setQueryData<LoginResponse>(['onboarding', 'login'], {
-        login: {
-          available: true,
-          status: 'failed',
-          message: errorMessage(error),
-          authenticated: false,
-          qrReady: false,
-          updatedAt: Date.now(),
-        },
+      queryClient.setQueryData<LoginResponse>(queryKey, {
+        login: { ...startingLogin().login, status: 'failed', message: errorMessage(error) },
       });
     },
   });
 
   const cancelMutation = useMutation({
-    mutationFn: () => api<LoginResponse>('/api/onboarding/login', { method: 'DELETE' }),
+    mutationFn: () => api<LoginResponse>(`/api/onboarding/login?${accountQuery}`, { method: 'DELETE' }),
     onSuccess: (data) => {
-      queryClient.setQueryData(['onboarding', 'login'], data);
+      queryClient.setQueryData(queryKey, data);
     },
   });
 
   const start = () => {
-    queryClient.setQueryData<LoginResponse>(['onboarding', 'login'], {
-      login: {
-        available: true,
-        status: 'starting',
-        message: '正在启动登录服务…',
-        authenticated: false,
-        qrReady: false,
-        updatedAt: Date.now(),
-      },
-    });
+    if (!accountId) return;
+    queryClient.setQueryData<LoginResponse>(queryKey, startingLogin());
     startMutation.mutate();
   };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || !accountId) return;
     start();
     setQrTick(Date.now());
     const timer = window.setInterval(() => setQrTick(Date.now()), 2000);
     return () => window.clearInterval(timer);
-    // 仅在打开弹窗时启动一轮新登录
+    // 仅在打开弹窗或切换账号时启动一轮新登录
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, accountId]);
 
   const login = loginQuery.data?.login;
   const status = login?.status ?? 'starting';
@@ -352,7 +284,7 @@ function LoginModal({ open, accountName, onClose }: { open: boolean; accountName
       cancelMutation.mutate(undefined, {
         onSettled: () => {
           onClose();
-          void queryClient.invalidateQueries({ queryKey: ['onboarding', 'login'] });
+          void queryClient.invalidateQueries({ queryKey });
         },
       });
       return;
@@ -395,7 +327,7 @@ function LoginModal({ open, accountName, onClose }: { open: boolean; accountName
               ) : login?.qrReady ? (
                 <img
                   key={qrTick}
-                  src={`/api/onboarding/login/qr.png?t=${qrTick}`}
+                  src={`/api/onboarding/login/qr.png?${accountQuery}&t=${qrTick}`}
                   alt="微信登录二维码"
                   draggable={false}
                 />
@@ -424,14 +356,12 @@ function LoginModal({ open, accountName, onClose }: { open: boolean; accountName
 
 function AccountModal({
   open,
-  editing,
   localMode,
   mockAvailable,
   onClose,
   onSaved,
 }: {
   open: boolean;
-  editing: AccountView | null;
   localMode: boolean;
   mockAvailable: boolean;
   onClose: () => void;
@@ -443,28 +373,13 @@ function AccountModal({
 
   useEffect(() => {
     if (!open) return;
-    if (editing) {
-      form.setFieldsValue({
-        name: editing.name,
-        adapter: editing.adapter,
-        baseUrl: editing.adapter === 'sidecar' ? editing.adapterConfig.baseUrl ?? '' : '',
-        apiKey: editing.adapter === 'sidecar' ? editing.adapterConfig.apiKey ?? '' : '',
-      });
-    } else {
-      form.resetFields();
-      if (!localMode) form.setFieldsValue({ adapter: 'sidecar', skipWarmup: false });
-    }
-  }, [open, editing, form, localMode]);
+    form.resetFields();
+    if (!localMode) form.setFieldsValue({ adapter: 'sidecar', skipWarmup: false });
+  }, [open, form, localMode]);
 
   const mutation = useMutation({
     mutationFn: (values: AccountFormValues) => {
       if (localMode) {
-        if (editing) {
-          return api<{ account: { id: string; name: string } }>(`/api/accounts/${editing.id}`, {
-            method: 'PATCH',
-            body: { name: values.name.trim() },
-          });
-        }
         return api<{ account: { id: string; name: string } }>('/api/accounts', {
           method: 'POST',
           body: { name: values.name.trim() },
@@ -474,12 +389,6 @@ function AccountModal({
       const adapterConfig = targetAdapter === 'sidecar'
         ? { baseUrl: (values.baseUrl ?? '').trim(), ...(values.apiKey?.trim() ? { apiKey: values.apiKey.trim() } : {}) }
         : {};
-      if (editing) {
-        return api<{ account: { id: string; name: string } }>(`/api/accounts/${editing.id}`, {
-          method: 'PATCH',
-          body: { name: values.name.trim(), adapterConfig },
-        });
-      }
       return api<{ account: { id: string; name: string } }>('/api/accounts', {
         method: 'POST',
         body: {
@@ -492,8 +401,8 @@ function AccountModal({
       });
     },
     onSuccess: (data) => {
-      toast.success(editing ? '账号名称已保存' : localMode ? '账号已添加，请扫码登录' : '账号已添加，正在连接');
-      onSaved(data.account, localMode && !editing);
+      toast.success(localMode ? '账号已添加，请扫码登录' : '账号已添加，正在连接');
+      onSaved(data.account, localMode);
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
@@ -510,8 +419,8 @@ function AccountModal({
   return (
     <Modal
       open={open}
-      title={editing ? '编辑账号' : '添加账号'}
-      okText={editing ? '保存' : localMode ? '添加并登录' : '添加并连接'}
+      title="添加账号"
+      okText={localMode ? '添加并登录' : '添加并连接'}
       cancelText="取消"
       confirmLoading={mutation.isPending}
       onOk={() => void submit()}
@@ -526,21 +435,19 @@ function AccountModal({
         </Form.Item>
 
         {localMode ? (
-          !editing ? (
-            <div className="wb-account-tip">
-              <QrcodeOutlined />
-              <span>下一步用手机微信扫码登录</span>
-            </div>
-          ) : null
+          <div className="wb-account-tip">
+            <QrcodeOutlined />
+            <span>下一步用手机微信扫码登录</span>
+          </div>
         ) : (
           <>
             <Form.Item name="adapter" label="适配器类型">
-              <Radio.Group disabled={Boolean(editing)} optionType="button" buttonStyle="solid">
+              <Radio.Group optionType="button" buttonStyle="solid">
                 <Radio.Button value="sidecar">Sidecar HTTP</Radio.Button>
                 {mockAvailable || adapter === 'mock' ? <Radio.Button value="mock">本地模拟（开发测试）</Radio.Button> : null}
               </Radio.Group>
             </Form.Item>
-            {adapter === 'sidecar' || editing ? (
+            {adapter === 'sidecar' ? (
               <>
                 <Form.Item
                   name="baseUrl"
@@ -561,11 +468,9 @@ function AccountModal({
                 本地模拟适配器不连接真实微信，用于开发与演示。
               </div>
             )}
-            {!editing ? (
-              <Form.Item name="skipWarmup" valuePropName="checked" style={{ marginBottom: 0 }}>
-                <Checkbox>跳过养号期</Checkbox>
-              </Form.Item>
-            ) : null}
+            <Form.Item name="skipWarmup" valuePropName="checked" style={{ marginBottom: 0 }}>
+              <Checkbox>跳过养号期</Checkbox>
+            </Form.Item>
           </>
         )}
       </Form>

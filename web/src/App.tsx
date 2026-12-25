@@ -3,18 +3,17 @@ import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation } from 're
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { App as AntdApp, Button, Select } from 'antd';
 import {
-  ApiOutlined,
   DashboardOutlined,
   DeploymentUnitOutlined,
-  LogoutOutlined,
   MessageOutlined,
+  ReloadOutlined,
   RobotOutlined,
   SafetyCertificateOutlined,
   SendOutlined,
   SettingOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
-import { ApiError, api, errorMessage } from '@/lib/api';
+import { api } from '@/lib/api';
 import { STATUS_META } from '@/lib/format';
 import { useBridgeEvents } from '@/lib/useBridgeEvents';
 import { useNativeBehaviorGuard } from '@/lib/nativeBehavior';
@@ -26,7 +25,6 @@ import { RulesPage } from '@/pages/RulesPage';
 import { OutboxPage } from '@/pages/OutboxPage';
 import { RiskPage } from '@/pages/RiskPage';
 import { AccountsPage } from '@/pages/AccountsPage';
-import { IntegrationsPage } from '@/pages/IntegrationsPage';
 import { AgentPage } from '@/pages/AgentPage';
 
 const NAV_ITEMS = [
@@ -35,7 +33,6 @@ const NAV_ITEMS = [
   { to: '/rules', label: '自动回复', icon: <ThunderboltOutlined /> },
   { to: '/agent', label: 'Agent', icon: <DeploymentUnitOutlined /> },
   { to: '/outbox', label: '发送队列', icon: <SendOutlined />, badge: 'pending' as const },
-  { to: '/api-management', label: 'API 管理', icon: <ApiOutlined /> },
 ];
 
 const SETTINGS_ITEMS = [
@@ -49,7 +46,7 @@ function Shell() {
   const { message } = AntdApp.useApp();
   const { accounts, selectedId, setSelectedId, overview } = useAppState();
   const [live, setLive] = useState(false);
-  const [loggingOut, setLoggingOut] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(() => SETTINGS_ITEMS.some((item) => item.to === location.pathname));
   const timerRef = useRef<number | undefined>(undefined);
 
@@ -68,28 +65,20 @@ function Shell() {
 
   const pending = overview?.totals.pending ?? 0;
 
-  const logout = async () => {
-    setLoggingOut(true);
+  const refreshAll = async () => {
+    setRefreshing(true);
     try {
-      await api('/api/auth/logout', { method: 'POST', body: {} });
-      message.success('已退出登录');
-    } catch (error) {
-      if (!(error instanceof ApiError && error.status === 401)) {
-        message.error(errorMessage(error));
-        setLoggingOut(false);
-        return;
-      }
+      await queryClient.refetchQueries({ predicate: (query) => query.queryKey[0] !== 'session' });
+    } finally {
+      setRefreshing(false);
     }
-    queryClient.setQueryData(['session'], { authenticated: false });
-    queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'session' });
-    setLoggingOut(false);
   };
 
   return (
     <div className="wb-shell">
       <aside className="wb-sider">
         <div className="wb-brand">
-          <img src="/favicon.svg" alt="" width={36} height={36} style={{ borderRadius: 11, flex: '0 0 36px' }} />
+          <img src="/favicon.svg" alt="" width={36} height={36} draggable={false} style={{ flex: '0 0 36px' }} />
           <div className="wb-brand-text">
             <div className="wb-brand-name">微信桥</div>
           </div>
@@ -152,20 +141,20 @@ function Shell() {
             )}
           </div>
           <div className="wb-topbar-right">
-            <span className="wb-live-pill" title={live ? 'SSE 实时事件已连接' : '实时事件连接中断，正在自动重连'}>
+            <span className={`wb-status-tag ${live ? 'on' : ''}`} title={live ? '实时连接正常' : '实时连接中断，正在自动重连'}>
               <i className={`wb-live-dot ${live ? 'on' : ''}`} />
               {live ? '实时' : '离线'}
             </span>
             <Button
               type="text"
               size="small"
-              icon={<LogoutOutlined />}
-              loading={loggingOut}
-              onClick={() => void logout()}
-              className="wb-logout-btn"
-            >
-              退出
-            </Button>
+              icon={<ReloadOutlined />}
+              loading={refreshing}
+              onClick={() => void refreshAll()}
+              aria-label="刷新"
+              title="刷新"
+              className="wb-refresh-btn"
+            />
           </div>
         </header>
 
@@ -177,8 +166,8 @@ function Shell() {
             <Route path="/outbox" element={<OutboxPage />} />
             <Route path="/risk" element={<RiskPage />} />
             <Route path="/accounts" element={<AccountsPage />} />
-            <Route path="/api-management" element={<IntegrationsPage />} />
-            <Route path="/integrations" element={<Navigate to="/api-management" replace />} />
+            <Route path="/api-management" element={<Navigate to="/" replace />} />
+            <Route path="/integrations" element={<Navigate to="/" replace />} />
             <Route path="/agent" element={<AgentPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

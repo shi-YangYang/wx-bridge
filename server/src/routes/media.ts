@@ -8,6 +8,28 @@ import { resolveSendableMedia, storeUploadedMedia } from '../services/media.js';
 import { parseBody } from './helpers.js';
 import { mediaUploadSchema } from './schemas.js';
 
+function parseByteRange(header: string | undefined, size: number): { start: number; end: number } | null | 'invalid' {
+  if (!header) return null;
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!match) return 'invalid';
+  const [, startRaw, endRaw] = match;
+  if (startRaw === '' && endRaw === '') return 'invalid';
+  let start: number;
+  let end: number;
+  if (startRaw === '') {
+    const suffix = Number(endRaw);
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return 'invalid';
+    start = Math.max(0, size - suffix);
+    end = size - 1;
+  } else {
+    start = Number(startRaw);
+    if (!Number.isSafeInteger(start) || start < 0 || start >= size) return 'invalid';
+    end = endRaw === '' ? size - 1 : Math.min(Number(endRaw), size - 1);
+    if (!Number.isSafeInteger(end) || end < start) return 'invalid';
+  }
+  return { start, end };
+}
+
 /** 管理 API：Base64 上传外发媒体到私有媒体目录；返回的 mediaPath 可用于 /api/messages/send 或 /api/v1/messages。 */
 export function registerMediaRoutes(app: FastifyInstance, bridge: Bridge): void {
   const bodyLimit = Math.ceil((bridge.config.mediaMaxBytes * 4) / 3) + 64 * 1024;
@@ -58,12 +80,72 @@ export function registerMediaRoutes(app: FastifyInstance, bridge: Bridge): void 
     return reply.send(fs.createReadStream(media.path));
   });
 
-  /** 管理端入站图片预览：经 sidecar 按需下载并返回；不落地保存原始附件。 */
+  /** 管理端图片/视频预览：出站媒体读本地受控目录；入站媒体经 sidecar 按需下载；视频支持 HTTP Range。 */
   app.get('/api/messages/:id/media', async (request, reply) => {
     const { id } = request.params as { id: string };
     const message = bridge.messages.findById(id);
-    if (!message || message.kind !== 'image') {
-      throw notFound('message_media_not_found', '该消息没有可预览的图片附件');
+    if (!message || (message.kind !== 'image' && message.kind !== 'video')) {
+      throw notFound('message_media_not_found', '该消息没有可预览的媒体附件');
+    }
+    if (message.kind === 'video') {
+      reply.header('Accept-Ranges', 'bytes');
+      reply.header('Cache-Control', 'private, max-age=60');
+      if (message.mediaPath) {
+        const media = resolveSendableMedia(
+          message.mediaPath,
+          'video',
+          [bridge.config.agentWorkspace, bridge.config.mediaDir],
+          bridge.config.mediaMaxBytes,
+        );
+        reply.type('video/mp4');
+        const range = parseByteRange(request.headers.range, media.size);
+        if (range === 'invalid') {
+          reply.code(416).header('Content-Range', `bytes */${media.size}`);
+          return reply.send();
+        }
+        if (range) {
+          reply.code(206);
+          reply.header('Content-Range', `bytes ${range.start}-${range.end}/${media.size}`);
+          reply.header('Content-Length', String(range.end - range.start + 1));
+          return reply.send(fs.createReadStream(media.path, { start: range.start, end: range.end }));
+        }
+        reply.header('Content-Length', String(media.size));
+        return reply.send(fs.createReadStream(media.path));
+      }
+      if (!message.externalId) throw notFound('message_media_not_found', '该消息没有可预览的媒体附件');
+      const account = bridge.accounts.get(message.accountId);
+      const adapter = bridge.adapters.get(account.adapter);
+      if (typeof adapter.fetchMedia !== 'function') {
+        throw unprocessable('media_download_unsupported', '当前适配器不支持媒体下载');
+      }
+      try {
+        const downloaded = await adapter.fetchMedia(account, {
+          conversationId: message.conversationId,
+          messageId: message.externalId,
+          maxBytes: bridge.config.mediaMaxBytes,
+        });
+        const contentType = downloaded.contentType && downloaded.contentType !== 'application/octet-stream'
+          ? downloaded.contentType
+          : 'video/mp4';
+        reply.type(contentType);
+        const size = downloaded.bytes.length;
+        const range = parseByteRange(request.headers.range, size);
+        if (range === 'invalid') {
+          reply.code(416).header('Content-Range', `bytes */${size}`);
+          return reply.send();
+        }
+        if (range) {
+          reply.code(206);
+          reply.header('Content-Range', `bytes ${range.start}-${range.end}/${size}`);
+          reply.header('Content-Length', String(range.end - range.start + 1));
+          return reply.send(downloaded.bytes.subarray(range.start, range.end + 1));
+        }
+        reply.header('Content-Length', String(size));
+        return reply.send(downloaded.bytes);
+      } catch (error) {
+        if (error instanceof AdapterSendError) throw unprocessable('media_download_failed', error.message);
+        throw error;
+      }
     }
     if (message.mediaPath) {
       const media = resolveSendableMedia(
@@ -77,7 +159,7 @@ export function registerMediaRoutes(app: FastifyInstance, bridge: Bridge): void 
       return reply.send(fs.createReadStream(media.path));
     }
     if (!message.externalId) {
-      throw notFound('message_media_not_found', '该消息没有可预览的图片附件');
+      throw notFound('message_media_not_found', '该消息没有可预览的媒体附件');
     }
     const account = bridge.accounts.get(message.accountId);
     const adapter = bridge.adapters.get(account.adapter);

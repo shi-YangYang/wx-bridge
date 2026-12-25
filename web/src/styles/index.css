@@ -262,18 +262,30 @@ button, input, textarea, select {
   flex: 0 0 auto;
 }
 
-.wb-logout-btn {
-  color: var(--wb-ink-2) !important;
-  font-size: 13.5px;
-}
-
-.wb-live-pill {
+.wb-status-tag {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: 13.5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: #edf2ef;
   color: var(--wb-ink-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
   white-space: nowrap;
+}
+
+.wb-status-tag.on {
+  background: #e4f7ee;
+  color: #17634c;
+}
+
+.wb-refresh-btn {
+  color: var(--wb-ink-2) !important;
+  width: 30px !important;
+  height: 30px !important;
+  border-radius: 9px !important;
 }
 
 .wb-live-dot {
@@ -1753,6 +1765,29 @@ button, input, textarea, select {
   position: absolute;
   right: 8px;
   top: 8px;
+  opacity: 0;
+  pointer-events: none;
+  color: var(--wb-muted) !important;
+  background: transparent !important;
+  transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.wb-agent-session:hover .wb-agent-session-delete,
+.wb-agent-session-delete:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.wb-agent-session-delete:hover {
+  color: #c94141 !important;
+  background: rgba(201, 65, 65, 0.08) !important;
+}
+
+@media (hover: none) {
+  .wb-agent-session-delete {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .wb-agent-no-sessions {
@@ -2494,4 +2529,30 @@ kbd,
   flex-wrap: wrap;
   gap: 10px;
   margin-top: 6px;
+}
+
+/* 视频消息：直接展示播放器，不包气泡 */
+.wb-media-video {
+  display: block;
+  width: auto;
+  min-width: 220px;
+  max-width: 100%;
+  max-height: 360px;
+  border-radius: 12px;
+  background: #0f1b17;
+  outline: none;
+}
+
+.wb-media-fallback {
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: #f2f7f4;
+  color: var(--wb-accent-ink);
+  font-size: 13.5px;
+}
+
+.wb-media-fallback a {
+  color: inherit;
 }

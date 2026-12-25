@@ -1,8 +1,13 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import path from 'node:path';
 import { REPO_ROOT, type AppConfig } from '../config.js';
-import { unprocessable } from '../domain/errors.js';
+import { notFound, unprocessable } from '../domain/errors.js';
 import type { LoggerLike } from '../domain/logger.js';
+import type { Account } from '../domain/types.js';
+import type { AccountService } from './accounts.js';
 
 export type LocalLoginStatus = 'idle' | 'starting' | 'waiting' | 'success' | 'failed' | 'cancelled';
 
@@ -25,153 +30,596 @@ interface LoginState {
   finishedAt?: number;
 }
 
+interface ManagedEntry {
+  alias: string;
+  port: number;
+  keyFile: string;
+  cursorFile: string;
+  createdAt: number;
+}
+
+export interface PreparedLocalAccount {
+  alias: string;
+  port: number;
+  baseUrl: string;
+  apiKey: string;
+  keyFile: string;
+  cursorFile: string;
+}
+
+interface LoginJob {
+  accountId: string;
+  kind: 'primary' | 'managed';
+  child: ChildProcess | null;
+  state: LoginState;
+  cancelled: boolean;
+  qrDir?: string;
+}
+
+const idleState = (message = ''): LoginState => ({ status: 'idle', message, authenticated: false, qrReady: false });
+
+function normalizeUrl(value: unknown): string {
+  return String(value ?? '').trim().replace(/\/+$/, '');
+}
+
+function latestQrFile(dir: string): string | null {
+  let files: string[];
+  try {
+    files = readdirSync(dir).filter((name) => /^qr.*\.png$/i.test(name));
+  } catch {
+    return null;
+  }
+  if (files.length === 0) return null;
+  const sorted = files
+    .map((name) => {
+      const file = path.join(dir, name);
+      try {
+        return { file, mtime: statSync(file).mtimeMs };
+      } catch {
+        return { file, mtime: 0 };
+      }
+    })
+    .sort((a, b) => b.mtime - a.mtime);
+  return sorted[0]?.file ?? null;
+}
+
+async function findFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = address && typeof address === 'object' ? address.port : 0;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
 /**
- * 本机扫码登录编排：由核心启动 `wx-bridge login`（沿用已验证的 CLI 扫码流程），
- * 并通过本机一次性登录页读取二维码与登录状态。不向浏览器暴露 sidecar 地址或密钥。
+ * 本机微信账号管理：
+ * - 主账号：沿用 CLI 托管的主 sidecar 与 `wx-bridge login` 扫码流程。
+ * - 新增账号：为每个账号分配独立 wx alias、端口与 sidecar，直接编排 `wx auth login` + sidecar 子进程；
+ *   核心退出时终止自己启动的 sidecar，下次启动按本地注册表恢复。
  */
 export class LocalLoginService {
-  private child: ChildProcess | null = null;
-  private state: LoginState = { status: 'idle', message: '', authenticated: false, qrReady: false };
+  private jobs = new Map<string, LoginJob>();
+  private sidecars = new Map<string, ChildProcess>();
+  private registry = new Map<string, ManagedEntry>();
+  private readonly registryFile: string;
+  private readonly accountsDir: string;
+  private readonly loginsDir: string;
 
   constructor(
     private readonly config: AppConfig,
+    private readonly accounts: AccountService,
     private readonly logger: LoggerLike,
-  ) {}
+  ) {
+    this.registryFile = path.join(config.dataDir, 'local-accounts.json');
+    this.accountsDir = path.join(config.dataDir, 'local-accounts');
+    this.loginsDir = path.join(config.dataDir, 'local-logins');
+    this.loadRegistry();
+  }
 
-  get available(): boolean {
+  private get primaryAvailable(): boolean {
     return Boolean(this.config.localSidecarUrl && this.config.localSidecarApiKey && existsSync(this.config.localCliEntry));
   }
 
-  private get loginUrl(): string {
-    return this.config.localLoginUrl.replace(/\/+$/, '');
+  get managedAvailable(): boolean {
+    const { localWxBin, localAgentUrl, localAgentTokenFile, localSidecarScript, localPython, localSidecarApiKey } = this.config;
+    return Boolean(
+      localWxBin && localAgentUrl && localAgentTokenFile && localSidecarScript && localPython && localSidecarApiKey
+      && existsSync(localWxBin) && existsSync(localAgentTokenFile) && existsSync(localSidecarScript),
+    );
   }
 
-  private snapshotOfState(): LocalLoginSnapshot {
-    return { available: this.available, ...this.state, updatedAt: Date.now() };
+  get available(): boolean {
+    return this.primaryAvailable || this.managedAvailable;
   }
 
-  async start(options: { forceQr?: boolean } = {}): Promise<LocalLoginSnapshot> {
-    if (!this.available) {
-      throw unprocessable('local_login_unavailable', '当前服务未接管本机 sidecar，暂时无法使用扫码登录');
+  private loadRegistry(): void {
+    try {
+      if (!existsSync(this.registryFile)) return;
+      const parsed = JSON.parse(readFileSync(this.registryFile, 'utf8')) as Record<string, ManagedEntry>;
+      for (const [accountId, entry] of Object.entries(parsed)) {
+        if (entry && typeof entry.alias === 'string' && Number.isInteger(entry.port)) this.registry.set(accountId, entry);
+      }
+    } catch (error) {
+      this.logger.warn({ err: error instanceof Error ? error.message : String(error) }, 'failed to load local account registry');
     }
-    if (this.child) return this.snapshot();
-    this.state = {
-      status: 'starting',
-      message: '正在启动登录服务…',
-      authenticated: false,
-      qrReady: false,
-      startedAt: Date.now(),
+  }
+
+  private saveRegistry(): void {
+    try {
+      mkdirSync(this.config.dataDir, { recursive: true, mode: 0o700 });
+      const payload = Object.fromEntries(this.registry.entries());
+      writeFileSync(this.registryFile, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+    } catch (error) {
+      this.logger.warn({ err: error instanceof Error ? error.message : String(error) }, 'failed to save local account registry');
+    }
+  }
+
+  /** 当前本机模式下的账号 ID（CLI 主账号 + Web 新增的本机账号） */
+  localAccountIds(): string[] {
+    const primaryUrl = normalizeUrl(this.config.localSidecarUrl);
+    const ids: string[] = [];
+    for (const account of this.accounts.list()) {
+      if (account.adapter !== 'sidecar') continue;
+      if (this.registry.has(account.id) || (primaryUrl && normalizeUrl(account.adapterConfig.baseUrl) === primaryUrl)) ids.push(account.id);
+    }
+    return ids;
+  }
+
+  async init(): Promise<void> {
+    for (const [accountId, entry] of this.registry) {
+      if (!this.accounts.list().some((account) => account.id === accountId)) continue;
+      this.startManagedSidecar(entry);
+    }
+  }
+
+  async prepareManagedAccount(): Promise<PreparedLocalAccount> {
+    if (!this.managedAvailable) {
+      throw unprocessable('local_managed_unavailable', '当前服务未配置本机账号自动接入能力');
+    }
+    const used = new Set(Array.from(this.registry.values(), (entry) => entry.alias));
+    let alias = '';
+    do {
+      alias = `wxweb${randomBytes(5).toString('hex')}`;
+    } while (used.has(alias));
+    const port = await findFreePort();
+    return {
+      alias,
+      port,
+      baseUrl: `http://127.0.0.1:${port}`,
+      apiKey: this.config.localSidecarApiKey as string,
+      keyFile: path.join(this.accountsDir, `${alias}.key`),
+      cursorFile: path.join(this.accountsDir, `${alias}.cursor`),
     };
+  }
+
+  registerManagedAccount(accountId: string, prepared: PreparedLocalAccount): void {
+    mkdirSync(this.accountsDir, { recursive: true, mode: 0o700 });
+    writeFileSync(prepared.keyFile, `${prepared.apiKey}\n`, { mode: 0o600 });
+    this.registry.set(accountId, {
+      alias: prepared.alias,
+      port: prepared.port,
+      keyFile: prepared.keyFile,
+      cursorFile: prepared.cursorFile,
+      createdAt: Date.now(),
+    });
+    this.saveRegistry();
+  }
+
+  async removeAccount(accountId: string): Promise<void> {
+    const job = this.jobs.get(accountId);
+    if (job?.child) {
+      try {
+        job.child.kill('SIGINT');
+      } catch {
+        // 已退出
+      }
+    }
+    this.jobs.delete(accountId);
+    const entry = this.registry.get(accountId);
+    if (!entry) return;
+    const sidecar = this.sidecars.get(entry.alias);
+    if (sidecar && sidecar.exitCode === null) {
+      try {
+        sidecar.kill('SIGTERM');
+      } catch {
+        // 已退出
+      }
+    }
+    this.sidecars.delete(entry.alias);
+    this.registry.delete(accountId);
+    this.saveRegistry();
+    for (const file of [entry.keyFile, entry.cursorFile]) {
+      try {
+        rmSync(file, { force: true });
+      } catch {
+        // 忽略清理失败
+      }
+    }
+    try {
+      rmSync(path.join(this.loginsDir, accountId), { recursive: true, force: true });
+    } catch {
+      // 忽略清理失败
+    }
+  }
+
+  private resolveJob(accountId?: string): { account: Account; job: LoginJob | undefined } {
+    let account: Account | undefined;
+    if (accountId) {
+      account = this.accounts.list().find((item) => item.id === accountId);
+      if (!account) throw notFound('account_not_found', '账号不存在');
+    } else {
+      const primaryUrl = normalizeUrl(this.config.localSidecarUrl);
+      account = this.accounts.list().find((item) => this.registry.has(item.id) || (primaryUrl && item.adapter === 'sidecar' && normalizeUrl(item.adapterConfig.baseUrl) === primaryUrl));
+      if (!account) throw unprocessable('local_account_required', '请指定要登录的本机账号');
+    }
+    return { account, job: this.jobs.get(account.id) };
+  }
+
+  private snapshotOf(job: LoginJob | undefined): LocalLoginSnapshot {
+    return {
+      available: this.available,
+      ...(job ? job.state : idleState()),
+      updatedAt: Date.now(),
+    };
+  }
+
+  async start(accountId: string | undefined, options: { forceQr?: boolean } = {}): Promise<LocalLoginSnapshot> {
+    const { account, job } = this.resolveJob(accountId);
+    if (job?.child) return this.snapshot(account.id);
+    if (this.registry.has(account.id)) return this.startManaged(account.id, options);
+    if (this.primaryAvailable && normalizeUrl(account.adapterConfig.baseUrl) === normalizeUrl(this.config.localSidecarUrl)) {
+      return this.startPrimary(account.id, options);
+    }
+    throw unprocessable('local_login_unavailable', '该账号不是本机账号，无法使用本机扫码登录');
+  }
+
+  private startPrimary(accountId: string, options: { forceQr?: boolean }): LocalLoginSnapshot {
+    const job: LoginJob = {
+      accountId,
+      kind: 'primary',
+      child: null,
+      cancelled: false,
+      state: { status: 'starting', message: '正在启动登录服务…', authenticated: false, qrReady: false, startedAt: Date.now() },
+    };
+    this.jobs.set(accountId, job);
     const args = [this.config.localCliEntry, 'login', ...(options.forceQr === false ? [] : ['--force-qr'])];
     let child: ChildProcess;
     try {
-      child = spawn(process.execPath, args, {
+      child = spawn(process.execPath, args, { cwd: REPO_ROOT, env: process.env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    } catch (error) {
+      job.state = { ...job.state, status: 'failed', message: '无法启动扫码登录，请重试', finishedAt: Date.now() };
+      this.logger.warn({ err: error instanceof Error ? error.message : String(error) }, 'failed to spawn primary login helper');
+      return this.snapshotOf(job);
+    }
+    job.child = child;
+    // CLI 输出可能包含账号标识，丢弃不写日志/不返回前端
+    child.stdout?.resume();
+    child.stderr?.resume();
+    child.once('error', (error) => {
+      if (job.child === child) job.child = null;
+      if (job.cancelled || job.state.status === 'cancelled' || job.state.status === 'success') return;
+      job.state = { ...job.state, status: 'failed', message: '无法启动扫码登录，请重试', qrReady: false, finishedAt: Date.now() };
+      this.logger.warn({ err: error.message }, 'primary login process error');
+    });
+    child.once('exit', (code, signal) => {
+      if (job.child !== child) return;
+      job.child = null;
+      if (job.cancelled || job.state.status === 'cancelled' || job.state.status === 'success') return;
+      if (code === 0) {
+        job.state = { ...job.state, status: 'success', message: '登录成功', authenticated: true, qrReady: false, finishedAt: Date.now() };
+      } else {
+        job.state = { ...job.state, status: 'failed', message: signal === 'SIGINT' ? '登录已取消' : '登录未完成，请重试', authenticated: false, qrReady: false, finishedAt: Date.now() };
+        this.logger.warn({ code, signal }, 'primary login helper exited before completing');
+      }
+    });
+    return this.snapshotOf(job);
+  }
+
+  private async startManaged(accountId: string, options: { forceQr?: boolean }): Promise<LocalLoginSnapshot> {
+    if (!this.managedAvailable) throw unprocessable('local_managed_unavailable', '当前服务未配置本机账号自动接入能力');
+    const entry = this.registry.get(accountId);
+    if (!entry) throw unprocessable('local_login_unavailable', '本机账号配置缺失，请重新添加账号');
+    const qrDir = path.join(this.loginsDir, accountId);
+    try {
+      rmSync(qrDir, { recursive: true, force: true });
+      mkdirSync(qrDir, { recursive: true, mode: 0o700 });
+    } catch {
+      // 目录清理失败时后续步骤会给出错误状态
+    }
+    const job: LoginJob = {
+      accountId,
+      kind: 'managed',
+      child: null,
+      cancelled: false,
+      qrDir,
+      state: { status: 'starting', message: '正在准备微信登录…', authenticated: false, qrReady: false, startedAt: Date.now() },
+    };
+    this.jobs.set(accountId, job);
+    try {
+      await this.ensureWxSlot(entry.alias);
+    } catch (error) {
+      job.state = { ...job.state, status: 'failed', message: '无法准备微信登录，请稍后重试', finishedAt: Date.now() };
+      this.logger.warn({ err: error instanceof Error ? error.message : String(error) }, 'failed to prepare wx account slot');
+      return this.snapshotOf(job);
+    }
+    if (job.cancelled) return this.snapshotOf(job);
+    const args = [
+      '--json', 'auth', 'login', '--strategy', 'qr',
+      ...(options.forceQr === false ? [] : ['--force-qr']),
+      '--qr-refresh', 'auto', '--max-refreshes', '3', '--timeout', '300',
+      '--qr-output', path.join(qrDir, 'qr.png'),
+      '--account', entry.alias,
+      '--server', this.config.localAgentUrl as string,
+      '--token-file', this.config.localAgentTokenFile as string,
+    ];
+    let child: ChildProcess;
+    try {
+      child = spawn(this.config.localWxBin as string, args, { env: process.env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    } catch (error) {
+      job.state = { ...job.state, status: 'failed', message: '无法启动微信登录，请重试', finishedAt: Date.now() };
+      this.logger.warn({ err: error instanceof Error ? error.message : String(error) }, 'failed to spawn wx auth login');
+      return this.snapshotOf(job);
+    }
+    job.child = child;
+    // wx 输出可能包含账号标识，只丢弃
+    child.stdout?.resume();
+    child.stderr?.resume();
+    child.once('error', (error) => {
+      if (job.child === child) job.child = null;
+      if (job.cancelled || job.state.status === 'cancelled' || job.state.status === 'success') return;
+      job.state = { ...job.state, status: 'failed', message: '无法启动微信登录，请重试', qrReady: false, finishedAt: Date.now() };
+      this.logger.warn({ err: error.message }, 'wx auth login process error');
+    });
+    child.once('exit', (code, signal) => {
+      if (job.child !== child) return;
+      job.child = null;
+      if (job.cancelled || job.state.status === 'cancelled') return;
+      if (code === 0) {
+        job.state = { ...job.state, status: 'waiting', authenticated: true, qrReady: false, message: '已扫码，正在连接微信…' };
+        void this.activateManaged(job, entry);
+      } else {
+        job.state = { ...job.state, status: 'failed', message: signal === 'SIGINT' ? '登录已取消' : '登录未完成，请重试', authenticated: false, qrReady: false, finishedAt: Date.now() };
+        this.logger.warn({ code, signal }, 'wx auth login exited before completing');
+      }
+    });
+    return this.snapshot(accountId);
+  }
+
+  private runWx(args: string[], timeoutMs = 12_000): Promise<{ code: number | null; stdout: string; stderr: string }> {
+    return new Promise((resolve) => {
+      let settled = false;
+      let stdout = '';
+      let stderr = '';
+      const finish = (result: { code: number | null; stdout: string; stderr: string }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(result);
+      };
+      let child: ChildProcess;
+      try {
+        child = spawn(this.config.localWxBin as string, ['--json', ...args, '--server', this.config.localAgentUrl as string, '--token-file', this.config.localAgentTokenFile as string], {
+          env: process.env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        });
+      } catch {
+        resolve({ code: null, stdout: '', stderr: '' });
+        return;
+      }
+      const timer = setTimeout(() => {
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          // 已退出
+        }
+        finish({ code: null, stdout: '', stderr: '' });
+      }, timeoutMs);
+      child.stdout?.on('data', (chunk) => {
+        stdout = (stdout + chunk.toString()).slice(-32_000);
+      });
+      child.stderr?.on('data', (chunk) => {
+        stderr = (stderr + chunk.toString()).slice(-8_000);
+      });
+      child.once('error', () => finish({ code: null, stdout: '', stderr: '' }));
+      child.once('exit', (code) => finish({ code, stdout, stderr }));
+    });
+  }
+
+  private async ensureWxSlot(alias: string): Promise<void> {
+    const listed = await this.runWx(['accounts', 'list']);
+    if (listed.code !== 0) throw new Error('accounts list failed');
+    let items: Array<{ alias?: string; id?: string }> = [];
+    try {
+      const parsed = JSON.parse(listed.stdout.trim()) as { items?: Array<{ alias?: string; id?: string }> };
+      items = Array.isArray(parsed.items) ? parsed.items : [];
+    } catch {
+      items = [];
+    }
+    if (items.some((item) => item.alias === alias || item.id === alias)) return;
+    const created = await this.runWx(['accounts', 'create', '--alias', alias]);
+    if (created.code !== 0) {
+      const detail = `${created.stdout} ${created.stderr}`;
+      if (/already exists|duplicate|已存在/i.test(detail)) return;
+      throw new Error('accounts create failed');
+    }
+  }
+
+  private startManagedSidecar(entry: ManagedEntry): ChildProcess | null {
+    const existing = this.sidecars.get(entry.alias);
+    if (existing && existing.exitCode === null) return existing;
+    if (!this.managedAvailable) return null;
+    let child: ChildProcess;
+    try {
+      child = spawn(this.config.localPython, [
+        this.config.localSidecarScript as string,
+        '--wx-bin', this.config.localWxBin as string,
+        '--server-url', this.config.localAgentUrl as string,
+        '--token-file', this.config.localAgentTokenFile as string,
+        '--account', entry.alias,
+        '--cursor-file', entry.cursorFile,
+        '--host', '127.0.0.1',
+        '--port', String(entry.port),
+        '--api-key-file', entry.keyFile,
+      ], {
         cwd: REPO_ROOT,
-        env: process.env,
+        env: { ...process.env, PYTHONUNBUFFERED: '1' },
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       });
     } catch (error) {
-      this.state = { ...this.state, status: 'failed', message: '无法启动扫码登录，请重试', finishedAt: Date.now() };
-      this.logger.warn({ err: error instanceof Error ? error.message : String(error) }, 'failed to spawn local login helper');
-      return this.snapshotOfState();
+      this.logger.warn({ err: error instanceof Error ? error.message : String(error) }, 'failed to spawn managed sidecar');
+      return null;
     }
-    this.child = child;
-    // CLI 输出可能包含账号标识，只丢弃不写日志/不返回前端
+    this.sidecars.set(entry.alias, child);
+    // 子进程日志可能包含账号标识，丢弃
     child.stdout?.resume();
     child.stderr?.resume();
     child.once('error', (error) => {
-      if (this.child === child) this.child = null;
-      if (this.state.status === 'cancelled' || this.state.status === 'success') return;
-      this.state = { ...this.state, status: 'failed', message: '无法启动扫码登录，请重试', qrReady: false, finishedAt: Date.now() };
-      this.logger.warn({ err: error.message }, 'local login process error');
+      this.logger.warn({ err: error.message }, 'managed sidecar process error');
     });
-    child.once('exit', (code, signal) => {
-      if (this.child !== child) return;
-      this.child = null;
-      if (this.state.status === 'cancelled' || this.state.status === 'success') return;
-      if (code === 0) {
-        this.state = {
-          ...this.state,
-          status: 'success',
-          message: '登录成功',
-          authenticated: true,
-          qrReady: false,
-          finishedAt: Date.now(),
-        };
-      } else {
-        this.state = {
-          ...this.state,
-          status: 'failed',
-          message: signal === 'SIGINT' ? '登录已取消' : '登录未完成，请重试',
-          authenticated: false,
-          qrReady: false,
-          finishedAt: Date.now(),
-        };
-        this.logger.warn({ code, signal }, 'local login helper exited before completing');
-      }
+    child.once('exit', () => {
+      if (this.sidecars.get(entry.alias) === child) this.sidecars.delete(entry.alias);
     });
-    return this.snapshot();
+    return child;
   }
 
-  async snapshot(): Promise<LocalLoginSnapshot> {
-    const child = this.child;
-    if (!child) return this.snapshotOfState();
-    let remote: { authenticated?: boolean; message?: string } | null = null;
+  private async waitSidecarHealthy(job: LoginJob, entry: ManagedEntry, timeoutMs = 25_000): Promise<boolean> {
+    let apiKey = '';
     try {
-      const response = await fetch(`${this.loginUrl}/state`, { cache: 'no-store', signal: AbortSignal.timeout(1500) });
-      if (response.ok) remote = (await response.json()) as { authenticated?: boolean; message?: string };
+      apiKey = readFileSync(entry.keyFile, 'utf8').trim();
     } catch {
-      // 登录页尚未启动或已关闭
+      apiKey = this.config.localSidecarApiKey ?? '';
     }
-    if (this.child !== child) return this.snapshotOfState();
-    if (!remote) {
-      this.state = { ...this.state, status: 'starting', message: '正在启动登录服务…', qrReady: false };
-      return this.snapshotOfState();
-    }
-    const authenticated = remote.authenticated === true;
-    let qrReady = false;
-    if (!authenticated) {
+    const end = Date.now() + timeoutMs;
+    while (Date.now() < end) {
+      if (job.cancelled || job.state.status === 'cancelled') return false;
       try {
-        const qr = await fetch(`${this.loginUrl}/qr.png`, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(800) });
-        qrReady = qr.ok;
+        const response = await fetch(`http://127.0.0.1:${entry.port}/health`, {
+          headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined,
+          signal: AbortSignal.timeout(1500),
+        });
+        if (response.ok) return true;
       } catch {
-        qrReady = false;
+        // sidecar 尚未启动
       }
+      await new Promise((resolve) => setTimeout(resolve, 350));
     }
-    if (this.child !== child) return this.snapshotOfState();
-    this.state = {
-      ...this.state,
-      status: 'waiting',
-      authenticated,
-      qrReady,
-      message: authenticated ? '已扫码，正在完成登录…' : remote.message || '请使用微信扫码登录',
-    };
-    return this.snapshotOfState();
+    return false;
   }
 
-  async qr(): Promise<{ bytes: Buffer; contentType: string } | null> {
+  private async activateManaged(job: LoginJob, entry: ManagedEntry): Promise<void> {
+    if (job.cancelled || job.state.status === 'cancelled') return;
+    const child = this.startManagedSidecar(entry);
+    if (!child) {
+      job.state = { ...job.state, status: 'failed', message: '微信登录成功，但本地服务启动失败，请重试', authenticated: false, qrReady: false, finishedAt: Date.now() };
+      return;
+    }
+    const healthy = await this.waitSidecarHealthy(job, entry);
+    if (job.cancelled) return;
+    if (healthy) {
+      job.state = { ...job.state, status: 'success', message: '登录成功', authenticated: true, qrReady: false, finishedAt: Date.now() };
+    } else {
+      job.state = { ...job.state, status: 'failed', message: '微信登录成功，但本地服务启动失败，请重试', authenticated: false, qrReady: false, finishedAt: Date.now() };
+      this.logger.warn({ port: entry.port }, 'managed sidecar did not become healthy after login');
+    }
+  }
+
+  async snapshot(accountId?: string): Promise<LocalLoginSnapshot> {
+    let job: LoginJob | undefined;
     try {
-      const response = await fetch(`${this.loginUrl}/qr.png`, { cache: 'no-store', signal: AbortSignal.timeout(2000) });
-      if (!response.ok) return null;
-      return {
-        bytes: Buffer.from(await response.arrayBuffer()),
-        contentType: response.headers.get('content-type') || 'image/png',
-      };
+      job = this.resolveJob(accountId).job;
+    } catch {
+      return this.snapshotOf(undefined);
+    }
+    if (!job) return this.snapshotOf(undefined);
+    if (job.kind === 'primary' && job.child) {
+      let remote: { authenticated?: boolean; message?: string } | null = null;
+      try {
+        const response = await fetch(`${normalizeUrl(this.config.localLoginUrl)}/state`, { cache: 'no-store', signal: AbortSignal.timeout(1500) });
+        if (response.ok) remote = (await response.json()) as { authenticated?: boolean; message?: string };
+      } catch {
+        // 登录页尚未启动
+      }
+      if (job.child && remote) {
+        const authenticated = remote.authenticated === true;
+        let qrReady = false;
+        if (!authenticated) {
+          try {
+            const qr = await fetch(`${normalizeUrl(this.config.localLoginUrl)}/qr.png`, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(800) });
+            qrReady = qr.ok;
+          } catch {
+            qrReady = false;
+          }
+        }
+        job.state = {
+          ...job.state,
+          status: 'waiting',
+          authenticated,
+          qrReady,
+          message: authenticated ? '已扫码，正在完成登录…' : remote.message || '请使用微信扫码登录',
+        };
+      } else if (job.child && job.state.status === 'starting') {
+        job.state = { ...job.state, qrReady: false };
+      }
+    } else if (job.kind === 'managed' && job.child && job.qrDir) {
+      const qrReady = Boolean(latestQrFile(job.qrDir));
+      if (job.state.status === 'starting') {
+        job.state = { ...job.state, status: 'waiting', qrReady, message: qrReady ? '请使用手机微信扫码登录' : '正在生成二维码…' };
+      } else if (job.state.status === 'waiting') {
+        job.state = { ...job.state, qrReady };
+      }
+    }
+    return this.snapshotOf(job);
+  }
+
+  async qr(accountId?: string): Promise<{ bytes: Buffer; contentType: string } | null> {
+    let job: LoginJob | undefined;
+    try {
+      job = this.resolveJob(accountId).job;
+    } catch {
+      return null;
+    }
+    if (!job) return null;
+    if (job.kind === 'primary') {
+      try {
+        const response = await fetch(`${normalizeUrl(this.config.localLoginUrl)}/qr.png`, { cache: 'no-store', signal: AbortSignal.timeout(2000) });
+        if (!response.ok) return null;
+        return { bytes: Buffer.from(await response.arrayBuffer()), contentType: response.headers.get('content-type') || 'image/png' };
+      } catch {
+        return null;
+      }
+    }
+    if (!job.qrDir) return null;
+    const file = latestQrFile(job.qrDir);
+    if (!file) return null;
+    try {
+      return { bytes: readFileSync(file), contentType: 'image/png' };
     } catch {
       return null;
     }
   }
 
-  async cancel(): Promise<LocalLoginSnapshot> {
-    const child = this.child;
+  async cancel(accountId?: string): Promise<LocalLoginSnapshot> {
+    let job: LoginJob | undefined;
+    try {
+      job = this.resolveJob(accountId).job;
+    } catch {
+      return this.snapshotOf(undefined);
+    }
+    if (!job) return this.snapshotOf(undefined);
+    job.cancelled = true;
+    const child = job.child;
+    job.state = { ...job.state, status: 'cancelled', message: '已取消登录', authenticated: false, qrReady: false, finishedAt: Date.now() };
     if (child) {
-      this.state = { ...this.state, status: 'cancelled', message: '已取消登录', qrReady: false };
-      // CLI 的 SIGINT 处理会终止二维码子进程并关闭一次性登录页
       try {
         child.kill('SIGINT');
       } catch {
-        // 进程可能已退出
+        // 已退出
       }
       await new Promise<void>((resolve) => {
         let done = false;
@@ -192,22 +640,29 @@ export class LocalLoginService {
         child.once('exit', finish);
         if (child.exitCode !== null) finish();
       });
-      if (this.child === child) this.child = null;
+      if (job.child === child) job.child = null;
     }
-    if (this.state.status !== 'idle') {
-      this.state = {
-        ...this.state,
-        status: 'cancelled',
-        message: '已取消登录',
-        authenticated: false,
-        qrReady: false,
-        finishedAt: Date.now(),
-      };
-    }
-    return this.snapshotOfState();
+    return this.snapshotOf(job);
   }
 
   async close(): Promise<void> {
-    if (this.child) await this.cancel();
+    for (const job of this.jobs.values()) {
+      if (!job.child) continue;
+      job.cancelled = true;
+      try {
+        job.child.kill('SIGINT');
+      } catch {
+        // 已退出
+      }
+    }
+    for (const child of this.sidecars.values()) {
+      if (child.exitCode !== null) continue;
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // 已退出
+      }
+    }
+    this.sidecars.clear();
   }
 }

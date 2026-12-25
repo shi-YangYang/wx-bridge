@@ -1,48 +1,52 @@
 import type { FastifyInstance } from 'fastify';
 import type { Bridge } from '../bridge.js';
-import { conflict, notFound } from '../domain/errors.js';
+import { notFound } from '../domain/errors.js';
 import type { LocalLoginService } from '../services/local-login.js';
 
-export function normalizeLocalSidecarUrl(value: string | undefined): string {
-  return (value ?? '').trim().replace(/\/+$/, '');
+function bodyAccountId(body: unknown): string | undefined {
+  if (!body || typeof body !== 'object') return undefined;
+  const value = (body as { accountId?: unknown }).accountId;
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
-export function localSidecarAccount(bridge: Bridge) {
-  const url = normalizeLocalSidecarUrl(bridge.config.localSidecarUrl);
-  if (!url) return null;
-  return bridge.accounts.list().find(
-    (account) => account.adapter === 'sidecar' && normalizeLocalSidecarUrl(String(account.adapterConfig.baseUrl ?? '')) === url,
-  ) ?? null;
+function queryAccountId(query: unknown): string | undefined {
+  if (!query || typeof query !== 'object') return undefined;
+  const value = (query as { accountId?: unknown }).accountId;
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
 export function registerOnboardingRoutes(app: FastifyInstance, bridge: Bridge, localLogin: LocalLoginService): void {
   app.get('/api/onboarding', async () => {
-    const localAccount = localSidecarAccount(bridge);
     return {
       local: {
         available: localLogin.available,
-        accountId: localAccount?.id ?? null,
+        canAdd: localLogin.managedAvailable,
+        accountIds: localLogin.localAccountIds(),
       },
     };
   });
 
   app.post('/api/onboarding/login', async (request) => {
-    if (!localLogin.available) {
-      throw conflict('local_login_unavailable', '当前服务未接管本机 sidecar，暂时无法使用扫码登录');
-    }
+    const accountId = bodyAccountId(request.body);
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as { forceQr?: unknown };
-    return { login: await localLogin.start({ forceQr: body.forceQr !== false }) };
+    return { login: await localLogin.start(accountId, { forceQr: body.forceQr !== false }) };
   });
 
-  app.get('/api/onboarding/login', async () => ({ login: await localLogin.snapshot() }));
+  app.get('/api/onboarding/login', async (request) => ({
+    login: await localLogin.snapshot(queryAccountId(request.query)),
+  }));
 
-  app.get('/api/onboarding/login/qr.png', async (_request, reply) => {
-    const qr = await localLogin.qr();
+  app.get('/api/onboarding/login/qr.png', async (request, reply) => {
+    const query = (request.query && typeof request.query === 'object' ? request.query : {}) as { accountId?: unknown; t?: unknown };
+    const accountId = typeof query.accountId === 'string' && query.accountId.trim() ? query.accountId.trim() : undefined;
+    const qr = await localLogin.qr(accountId);
     if (!qr) throw notFound('login_qr_unavailable', '二维码尚未生成');
     reply.header('Cache-Control', 'no-store');
     reply.type(qr.contentType);
     return reply.send(qr.bytes);
   });
 
-  app.delete('/api/onboarding/login', async () => ({ login: await localLogin.cancel() }));
+  app.delete('/api/onboarding/login', async (request) => ({
+    login: await localLogin.cancel(bodyAccountId(request.body) ?? queryAccountId(request.query)),
+  }));
 }

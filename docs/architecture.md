@@ -166,9 +166,9 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 | `GET /api/auth/session` | `{authenticated: true}`（需已认证；未认证 401） |
 | `GET /healthz`、`GET /api/healthz` | 健康检查（无需认证，互为别名） |
 | `GET /api/overview` | 全局概览、版本、时区、功能开关 |
-| `GET/POST /api/accounts`、`GET/PATCH/DELETE /api/accounts/:id` | 账号列表/创建/详情/更新（名称、适配器配置、养号起始时间）/删除（停止适配器并级联清理）。本机 CLI 模式（核心由 `ensureCore` 注入 `WX_BRIDGE_LOCAL_SIDECAR_URL/API_KEY`）下，`POST /api/accounts` 可只提交 `{name}`，自动绑定本机 sidecar；已有本机账号返回 `409 local_account_exists` |
-| `GET /api/onboarding` | 本机 onboarding 状态：`local.available`、`local.accountId`（不返回地址/密钥） |
-| `POST /api/onboarding/login`、`GET /api/onboarding/login`、`GET /api/onboarding/login/qr.png`、`DELETE /api/onboarding/login` | 启动/轮询/取消本机 `wx-bridge login` 扫码登录助手；代理一次性登录页的二维码 PNG（`no-store`） |
+| `GET/POST /api/accounts`、`GET/PATCH/DELETE /api/accounts/:id` | 账号列表/创建/详情/更新（名称、适配器配置、养号起始时间）/删除（停止适配器并级联清理）。本机 CLI 模式（核心由 `ensureCore` 注入本机 sidecar 与 `wx`/sidecar 启动配置）下，`POST /api/accounts` 可只提交 `{name}`：核心为账号分配独立 `wx` alias、空闲端口与 sidecar 进程，并在 `<dataDir>/local-accounts.json` 记录注册表，支持多个本机账号；删除账号时停止对应 sidecar 并清理注册表/二维码目录 |
+| `GET /api/onboarding` | 本机 onboarding 状态：`local.available`、`local.canAdd`、`local.accountIds`（不返回地址/密钥） |
+| `POST /api/onboarding/login`、`GET /api/onboarding/login`、`GET /api/onboarding/login/qr.png`、`DELETE /api/onboarding/login` | 按 `accountId` 启动/轮询/取消扫码登录（主账号复用 `wx-bridge login`，新增账号直接编排 `wx auth login` 并启动独立 sidecar）；二维码 PNG 以 `no-store` 代理 |
 | `POST /api/accounts/:id/{enable,disable,pause,resume}` | 启停/暂停/恢复 |
 | `GET /api/accounts/:id/overview` | 账号概览（额度、趋势、最近消息、风控事件） |
 | `GET /api/accounts/:id/governor`、`PUT /api/accounts/:id/governor` | 策略与限额读取/更新（`{profile}` 或 `{profile:'custom', limits}`） |
@@ -182,7 +182,7 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 | `GET /api/outbox/:id`、`POST /api/outbox/:id/{cancel,retry}` | 队列详情/取消 pending/重试 failed |
 | `GET /api/outbox/:id/media` | 管理端图片预览（仅 image 且 mediaPath 仍在允许目录/大小/格式内；返回二进制流；供 Outbox 页缩略图与点击查看） |
 | `GET /api/outbox/:id/file` | 管理端文件附件下载：仅 file，按 outbox `media_path` 重新校验目录/大小/可执行签名后返回 `Content-Disposition: attachment` 二进制流 |
-| `GET /api/messages/:id/media` | 管理端图片消息预览：出站图片按 `messages.media_path` 校验目录/魔数后流式返回；入站图片按 `externalId` 经 sidecar `POST /media` 按需下载返回二进制（不落盘） |
+| `GET /api/messages/:id/media` | 管理端图片/视频消息预览：出站媒体按 `messages.media_path` 校验目录/魔数后流式返回；入站图片/视频按 `externalId` 经 sidecar `POST /media` 按需下载返回二进制（不落盘）；视频支持单段 HTTP Range（`Accept-Ranges: bytes`、`206`/`416`） |
 | `GET /api/avatars?accountId=&kind=self\|contact\|group&target=` | 管理端真实头像：通过 SidecarAdapter `fetchAvatar` 调用侧车 `POST /avatar`，返回图片二进制并带私有缓存；不可用时前端回退首字母头像 |
 | `GET/POST /api/rules`、`PUT/DELETE /api/rules/:id` | 规则 CRUD |
 | `POST /api/rules/test` `{text, conversationType, nickname?, conversationId?, accountId?}` | 规则试跑：与线上相同的 @ 提及处理、账号昵称/时区渲染与会话范围匹配；有多个账号时必须传 `accountId`；未 @ 时返回 `note` |

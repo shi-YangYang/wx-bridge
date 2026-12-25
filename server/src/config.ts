@@ -50,6 +50,12 @@ export interface AppConfig {
   /** 本机 CLI 扫码登录页地址与 CLI 入口（仅由本地 CLI 注入）。 */
   localLoginUrl: string;
   localCliEntry: string;
+  /** 本机多账号接入所需的 wx 二进制、daemon 与 sidecar 启动信息（仅由本地 CLI 注入）。 */
+  localWxBin?: string;
+  localAgentUrl?: string;
+  localAgentTokenFile?: string;
+  localSidecarScript?: string;
+  localPython: string;
 }
 
 function bool(value: string | undefined, fallback: boolean): boolean {
@@ -191,6 +197,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     localSidecarApiKey: env.WX_BRIDGE_LOCAL_SIDECAR_API_KEY?.trim() || undefined,
     localLoginUrl: (env.WX_BRIDGE_LOCAL_LOGIN_URL?.trim() || 'http://127.0.0.1:18992').replace(/\/+$/, ''),
     localCliEntry: env.WX_BRIDGE_CLI_ENTRY?.trim() || path.join(REPO_ROOT, 'cli', 'bin', 'wx-bridge.mjs'),
+    localWxBin: env.WX_BRIDGE_LOCAL_WX_BIN?.trim() || undefined,
+    localAgentUrl: env.WX_BRIDGE_LOCAL_AGENT_URL?.trim().replace(/\/+$/, '') || undefined,
+    localAgentTokenFile: env.WX_BRIDGE_LOCAL_AGENT_TOKEN_FILE?.trim() || undefined,
+    localSidecarScript: env.WX_BRIDGE_LOCAL_SIDECAR_SCRIPT?.trim() || undefined,
+    localPython: env.WX_BRIDGE_LOCAL_PYTHON?.trim() || process.env.WX_BRIDGE_PYTHON?.trim() || 'python3',
     ...overrides,
   };
   if (overrides.adminToken !== undefined) config.adminToken = overrides.adminToken;

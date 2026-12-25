@@ -31,7 +31,7 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: () => void }) {
     <div className="wb-login">
       <form className="wb-login-card" onSubmit={(event) => void submit(event)}>
         <div className="wb-login-brand">
-          <img src="/favicon.svg" alt="" width={48} height={48} style={{ borderRadius: 14, flex: '0 0 48px' }} />
+          <img src="/favicon.svg" alt="" width={48} height={48} draggable={false} style={{ flex: '0 0 48px' }} />
           <div>
             <div className="wb-login-title">微信桥</div>
             <div className="wb-login-sub">微信机器人控制台</div>

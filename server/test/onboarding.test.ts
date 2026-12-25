@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -18,11 +18,81 @@ async function freePort(): Promise<number> {
   });
 }
 
-test('本地模式：仅提交名字自动绑定本机 sidecar，重复添加会提示已有账号', async () => {
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nXQAAAAASUVORK5CYII=', 'base64');
+
+function writeFakeWx(dir: string, flagFile: string, logFile: string): string {
+  const js = path.join(dir, 'fake-wx.mjs');
+  const script = path.join(dir, 'fake-wx');
+  writeFileSync(js, `import fs from 'node:fs';
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(logFile)}, args.join(' ') + '\\n');
+const cmd = args[1];
+if (cmd === 'accounts' && args[2] === 'list') { console.log(JSON.stringify({ items: [] })); process.exit(0); }
+if (cmd === 'accounts' && args[2] === 'create') { console.log(JSON.stringify({ id: 'fake-slot', alias: 'fake-alias' })); process.exit(0); }
+if (cmd === 'auth' && args[2] === 'login') {
+  const index = args.indexOf('--qr-output');
+  const target = index >= 0 ? args[index + 1] : '';
+  if (target) fs.writeFileSync(target, Buffer.from(${JSON.stringify(PNG.toString('base64'))}, 'base64'));
+  const timer = setInterval(() => { if (fs.existsSync(${JSON.stringify(flagFile)})) { clearInterval(timer); process.exit(0); } }, 100);
+  process.on('SIGINT', () => process.exit(130));
+  process.on('SIGTERM', () => process.exit(130));
+} else {
+  process.exit(0);
+}
+`);
+  const quotedNode = `'${process.execPath.replace(/'/g, "'\\''")}'`;
+  const quotedJs = `'${js.replace(/'/g, "'\\''")}'`;
+  writeFileSync(script, `#!/bin/sh\nexec ${quotedNode} ${quotedJs} "$@"\n`);
+  chmodSync(script, 0o755);
+  return script;
+}
+
+function writeFakeSidecar(dir: string): string {
+  const script = path.join(dir, 'fake-sidecar.mjs');
+  writeFileSync(script, `import http from 'node:http';
+import fs from 'node:fs';
+const args = process.argv.slice(2);
+const val = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : ''; };
+const port = Number(val('--port'));
+const key = fs.readFileSync(val('--api-key-file'), 'utf8').trim();
+const server = http.createServer((req, res) => {
+  if (req.headers.authorization !== 'Bearer ' + key) { res.writeHead(401); res.end(); return; }
+  if (req.url === '/health') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true, version: 1, driver: 'fake', account: { wxid: 'wxid_fake_multi', nickname: '多账号' } })); return; }
+  if (req.url === '/events') { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(': connected\\n\\n'); return; }
+  res.writeHead(404); res.end();
+});
+server.listen(port, '127.0.0.1');
+const stop = () => { server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 150).unref(); };
+process.on('SIGINT', stop); process.on('SIGTERM', stop);
+`);
+  return script;
+}
+
+async function prepareLocalEnv() {
+  const dir = mkdtempSync(path.join(tmpdir(), 'wxbridge-local-multi-'));
+  const tokenFile = path.join(dir, 'agent.token');
+  writeFileSync(tokenFile, 'fake-agent-token\n');
+  const flagFile = path.join(dir, 'login-authenticated');
+  const logFile = path.join(dir, 'wx-invocations.log');
+  const scriptDir = path.join(dir, 'scripts');
+  const fs = await import('node:fs');
+  fs.mkdirSync(scriptDir, { recursive: true });
+  const localWxBin = writeFakeWx(scriptDir, flagFile, logFile);
+  const localSidecarScript = writeFakeSidecar(scriptDir);
+  return { dir, tokenFile, flagFile, logFile, localWxBin, localSidecarScript };
+}
+
+test('本地多账号：仅提交名字可连续添加多个账号，各自分配独立 sidecar 并可删除', async () => {
+  const env = await prepareLocalEnv();
   const ctx = await createTestApp({
     overrides: {
-      localSidecarUrl: 'http://127.0.0.1:19991',
+      localSidecarUrl: undefined,
       localSidecarApiKey: 'local-sidecar-test-key',
+      localWxBin: env.localWxBin,
+      localAgentUrl: 'http://127.0.0.1:19990',
+      localAgentTokenFile: env.tokenFile,
+      localSidecarScript: env.localSidecarScript,
+      localPython: process.execPath,
       localCliEntry: process.execPath,
     },
   });
@@ -30,37 +100,52 @@ test('本地模式：仅提交名字自动绑定本机 sidecar，重复添加会
     const before = await ctx.api('GET', '/api/onboarding');
     assert.equal(before.statusCode, 200);
     assert.equal(before.json().local.available, true);
-    assert.equal(before.json().local.accountId, null);
+    assert.equal(before.json().local.canAdd, true);
+    assert.deepEqual(before.json().local.accountIds, []);
 
-    const created = await ctx.api('POST', '/api/accounts', { name: '我的微信' });
-    assert.equal(created.statusCode, 201);
-    const account = created.json().account;
-    assert.equal(account.name, '我的微信');
-    assert.equal(account.adapter, 'sidecar');
-    assert.equal(account.adapterConfig.baseUrl, 'http://127.0.0.1:19991');
-    assert.equal(account.adapterConfig.apiKey, 'local-sidecar-test-key');
-    assert.equal(account.profile, 'balanced');
-    assert.equal(typeof account.warmupStartedAt, 'number');
+    const first = await ctx.api('POST', '/api/accounts', { name: '微信一' });
+    const second = await ctx.api('POST', '/api/accounts', { name: '微信二' });
+    assert.equal(first.statusCode, 201, first.body);
+    assert.equal(second.statusCode, 201, second.body);
+    const a1 = first.json().account;
+    const a2 = second.json().account;
+    assert.notEqual(a1.id, a2.id);
+    assert.equal(a1.adapter, 'sidecar');
+    assert.equal(a1.adapterConfig.apiKey, 'local-sidecar-test-key');
+    assert.equal(a1.profile, 'balanced');
+    assert.match(a1.adapterConfig.baseUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
+    assert.notEqual(a1.adapterConfig.baseUrl, a2.adapterConfig.baseUrl);
+    assert.equal(typeof a1.warmupStartedAt, 'number');
 
+    const info = await ctx.api('GET', '/api/onboarding');
+    assert.deepEqual(new Set(info.json().local.accountIds), new Set([a1.id, a2.id]));
+    const registry = JSON.parse(readFileSync(path.join(ctx.dataDir, 'local-accounts.json'), 'utf8')) as Record<string, { alias: string; port: number }>;
+    assert.equal(Object.keys(registry).length, 2);
+    assert.notEqual(registry[a1.id].alias, registry[a2.id].alias);
+
+    const removed = await ctx.api('DELETE', `/api/accounts/${a2.id}`);
+    assert.equal(removed.statusCode, 200);
     const after = await ctx.api('GET', '/api/onboarding');
-    assert.equal(after.json().local.accountId, account.id);
-
-    const duplicate = await ctx.api('POST', '/api/accounts', { name: '第二个微信' });
-    assert.equal(duplicate.statusCode, 409);
-    assert.equal(duplicate.json().error.code, 'local_account_exists');
-    assert.equal(duplicate.json().error.details.accountId, account.id);
-    assert.equal(ctx.bridge.accounts.list().length, 1);
+    assert.deepEqual(after.json().local.accountIds, [a1.id]);
+    const registryAfter = JSON.parse(readFileSync(path.join(ctx.dataDir, 'local-accounts.json'), 'utf8')) as Record<string, unknown>;
+    assert.equal(Object.keys(registryAfter).length, 1);
   } finally {
     await ctx.close();
+    rmSync(env.dir, { recursive: true, force: true });
   }
 });
 
 test('非本地模式：未提供适配器时拒绝创建账号', async () => {
-  const ctx = await createTestApp({ overrides: { localSidecarUrl: undefined, localSidecarApiKey: undefined } });
+  const ctx = await createTestApp({
+    overrides: {
+      localSidecarUrl: undefined, localSidecarApiKey: undefined, localWxBin: undefined,
+      localAgentUrl: undefined, localAgentTokenFile: undefined, localSidecarScript: undefined,
+    },
+  });
   try {
     const info = await ctx.api('GET', '/api/onboarding');
-    assert.equal(info.statusCode, 200);
     assert.equal(info.json().local.available, false);
+    assert.equal(info.json().local.canAdd, false);
     const created = await ctx.api('POST', '/api/accounts', { name: '无适配器' });
     assert.equal(created.statusCode, 422);
     assert.equal(created.json().error.code, 'adapter_required');
@@ -69,31 +154,21 @@ test('非本地模式：未提供适配器时拒绝创建账号', async () => {
   }
 });
 
-test('扫码登录：启动本机登录助手、轮询状态、代理二维码并在取消时结束子进程', async () => {
+test('主账号扫码登录：启动本机登录助手、轮询状态、代理二维码并在取消时结束子进程', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'wxbridge-login-fake-'));
   const port = await freePort();
-  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nXQAAAAASUVORK5CYII=', 'base64');
   const script = path.join(dir, 'fake-login.mjs');
   writeFileSync(script, `
 import http from 'node:http';
-const qr = Buffer.from(${JSON.stringify(png.toString('base64'))}, 'base64');
+const qr = Buffer.from(${JSON.stringify(PNG.toString('base64'))}, 'base64');
 const server = http.createServer((req, res) => {
-  if (req.url === '/state') {
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ authenticated: false, message: '请用手机微信扫一扫并确认登录' }));
-    return;
-  }
-  if (req.url === '/qr.png') {
-    res.writeHead(200, { 'content-type': 'image/png', 'content-length': qr.length });
-    res.end(req.method === 'HEAD' ? undefined : qr);
-    return;
-  }
+  if (req.url === '/state') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ authenticated: false, message: '请用手机微信扫一扫并确认登录' })); return; }
+  if (req.url === '/qr.png') { res.writeHead(200, { 'content-type': 'image/png', 'content-length': qr.length }); res.end(req.method === 'HEAD' ? undefined : qr); return; }
   res.writeHead(404); res.end();
 });
 server.listen(${port}, '127.0.0.1');
 const stop = () => { server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 150).unref(); };
-process.on('SIGINT', stop);
-process.on('SIGTERM', stop);
+process.on('SIGINT', stop); process.on('SIGTERM', stop);
 `);
   const ctx = await createTestApp({
     overrides: {
@@ -101,31 +176,78 @@ process.on('SIGTERM', stop);
       localSidecarApiKey: 'local-sidecar-test-key',
       localCliEntry: script,
       localLoginUrl: `http://127.0.0.1:${port}`,
+      localWxBin: undefined, localAgentUrl: undefined, localAgentTokenFile: undefined, localSidecarScript: undefined,
     },
   });
   try {
-    const started = await ctx.api('POST', '/api/onboarding/login', { forceQr: true });
-    assert.equal(started.statusCode, 200);
+    const primary = await ctx.api('POST', '/api/accounts', {
+      name: '原生微信', adapter: 'sidecar', adapterConfig: { baseUrl: 'http://127.0.0.1:19991', apiKey: 'local-sidecar-test-key' },
+    });
+    assert.equal(primary.statusCode, 201, primary.body);
+    const accountId = primary.json().account.id as string;
+    const started = await ctx.api('POST', '/api/onboarding/login', { accountId, forceQr: true });
+    assert.equal(started.statusCode, 200, started.body);
     const waiting = await waitFor(async () => {
-      const response = await ctx.api('GET', '/api/onboarding/login');
-      const login = response.json().login;
+      const login = (await ctx.api('GET', `/api/onboarding/login?accountId=${accountId}`)).json().login;
       return login.status === 'waiting' && login.qrReady ? login : null;
     }, 5000);
     assert.equal(waiting.authenticated, false);
-    assert.equal(waiting.available, true);
-
-    const qrResponse = await ctx.api('GET', '/api/onboarding/login/qr.png');
+    const qrResponse = await ctx.api('GET', `/api/onboarding/login/qr.png?accountId=${accountId}`);
     assert.equal(qrResponse.statusCode, 200);
     assert.match(String(qrResponse.headers['content-type']), /^image\/png/);
-    assert.deepEqual(qrResponse.rawPayload.subarray(0, 8), png.subarray(0, 8));
-
-    const cancelled = await ctx.api('DELETE', '/api/onboarding/login');
-    assert.equal(cancelled.statusCode, 200);
+    assert.deepEqual(qrResponse.rawPayload.subarray(0, 8), PNG.subarray(0, 8));
+    const cancelled = await ctx.api('DELETE', `/api/onboarding/login?accountId=${accountId}`);
     assert.equal(cancelled.json().login.status, 'cancelled');
-    const final = await ctx.api('GET', '/api/onboarding/login');
-    assert.equal(final.json().login.status, 'cancelled');
   } finally {
     await ctx.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('新增本机账号扫码登录：独立 wx alias 登录成功后启动对应 sidecar 并进入成功状态', async () => {
+  const env = await prepareLocalEnv();
+  const ctx = await createTestApp({
+    overrides: {
+      localSidecarUrl: undefined,
+      localSidecarApiKey: 'local-sidecar-test-key',
+      localWxBin: env.localWxBin,
+      localAgentUrl: 'http://127.0.0.1:19990',
+      localAgentTokenFile: env.tokenFile,
+      localSidecarScript: env.localSidecarScript,
+      localPython: process.execPath,
+      localCliEntry: process.execPath,
+    },
+  });
+  try {
+    const created = await ctx.api('POST', '/api/accounts', { name: '微信三' });
+    assert.equal(created.statusCode, 201, created.body);
+    const account = created.json().account;
+    const started = await ctx.api('POST', '/api/onboarding/login', { accountId: account.id, forceQr: true });
+    assert.equal(started.statusCode, 200, started.body);
+    const waiting = await waitFor(async () => {
+      const login = (await ctx.api('GET', `/api/onboarding/login?accountId=${account.id}`)).json().login;
+      return login.status === 'waiting' && login.qrReady ? login : null;
+    }, 6000);
+    assert.equal(waiting.authenticated, false);
+    const qrResponse = await ctx.api('GET', `/api/onboarding/login/qr.png?accountId=${account.id}`);
+    assert.equal(qrResponse.statusCode, 200);
+    assert.deepEqual(qrResponse.rawPayload.subarray(0, 8), PNG.subarray(0, 8));
+
+    const registry = JSON.parse(readFileSync(path.join(ctx.dataDir, 'local-accounts.json'), 'utf8')) as Record<string, { alias: string }>;
+    const alias = registry[account.id].alias;
+    const invocations = readFileSync(env.logFile, 'utf8');
+    assert.match(invocations, /accounts list/);
+    assert.match(invocations, /accounts create --alias/);
+    assert.match(invocations, new RegExp(`auth login.*--account ${alias}`));
+    writeFileSync(env.flagFile, 'ok');
+    const done = await waitFor(async () => {
+      const login = (await ctx.api('GET', `/api/onboarding/login?accountId=${account.id}`)).json().login;
+      return login.status === 'success' ? login : null;
+    }, 12000);
+    assert.equal(done.authenticated, true);
+    assert.equal(done.message, '登录成功');
+  } finally {
+    await ctx.close();
+    rmSync(env.dir, { recursive: true, force: true });
   }
 });
