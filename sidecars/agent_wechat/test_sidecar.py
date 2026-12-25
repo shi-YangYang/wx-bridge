@@ -39,6 +39,9 @@ elif "chats" in args and "list" in args:
 elif "contacts" in args and "get" in args:
     target = args[args.index("get") + 1]
     print(json.dumps({"id": target, "displayName": "联系人-" + target}))
+elif "groups" in args and "get" in args:
+    target = args[args.index("get") + 1]
+    print(json.dumps({"id": target, "displayName": "测试群"}))
 elif "messages" in args and "get" in args:
     print(os.environ.get("FAKE_WX_MESSAGE", "{}"))
 elif "messages" in args and "watch" in args:
@@ -235,6 +238,10 @@ class DriverCliTest(unittest.TestCase):
         ok, info = self.driver.health()
         self.assertFalse(ok)
         self.assertEqual(info, {})
+
+    def test_group_display_name_falls_back_to_groups_get(self):
+        self.assertEqual(self.driver._display_name("123@chatroom"), "测试群")
+        self.assertEqual(self.driver._display_name("123@chatroom"), "测试群")
 
     def test_watch_loop_fetches_message_and_publishes_sidecar_event(self):
         os.environ["FAKE_WX_MESSAGE"] = json.dumps({

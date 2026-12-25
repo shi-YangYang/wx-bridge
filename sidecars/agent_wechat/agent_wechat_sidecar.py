@@ -400,6 +400,17 @@ class AgentWechatDriver:
         with self._names_lock:
             if ident in self._chats:
                 return self._chats[ident]
+        # 群聊在 chats list 偶尔尚未刷新时，直接查 groups get（群比普通联系人更可靠）。
+        if ident.endswith("@chatroom"):
+            try:
+                payload, _ = self._run_json(["groups", "get", ident], timeout=min(8.0, self.command_timeout))
+                name = str(payload.get("displayName") or payload.get("name") or payload.get("remark") or "")
+                if name:
+                    with self._names_lock:
+                        self._contact_names[ident] = name
+                    return name
+            except CliFailure:
+                pass
         try:
             payload, _ = self._run_json(["contacts", "get", ident], timeout=min(8.0, self.command_timeout))
             name = str(payload.get("displayName") or payload.get("remark") or payload.get("nickname") or "")
