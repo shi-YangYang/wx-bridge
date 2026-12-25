@@ -13,6 +13,7 @@ import { randomToken } from './domain/ids.js';
 import { silentLogger, type LoggerLike } from './domain/logger.js';
 import { openDatabase, type Db } from './db/index.js';
 import { registerAccountRoutes } from './routes/accounts.js';
+import { registerAgentRoutes } from './routes/agent.js';
 import { createAuth, registerAuthRoutes, type AuthHelper } from './routes/auth.js';
 import { registerBotApiRoutes } from './routes/bot-api.js';
 import { registerDevRoutes } from './routes/dev.js';
@@ -178,6 +179,7 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
   registerAccountRoutes(app, bridge);
   registerMessageRoutes(app, bridge);
   registerUserRoutes(app, bridge);
+  registerAgentRoutes(app, bridge);
   registerRuleRoutes(app, bridge);
   registerOutboxRoutes(app, bridge);
   registerIntegrationRoutes(app, bridge);

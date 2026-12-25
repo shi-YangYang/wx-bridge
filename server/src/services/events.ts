@@ -6,7 +6,8 @@ export type BridgeEventType =
   | 'risk'
   | 'webhook'
   | 'user'
-  | 'command';
+  | 'command'
+  | 'agent';
 
 export interface BridgeEvent {
   type: BridgeEventType;

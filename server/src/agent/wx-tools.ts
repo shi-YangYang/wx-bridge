@@ -1,0 +1,224 @@
+import type { MessageService } from '../services/messages.js';
+import type { OutboxService } from '../services/outbox.js';
+import type { UserService } from '../services/users.js';
+import type { AgentToolDefinition, AgentToolContext, JsonObject } from './types.js';
+import { toolArgNumber, toolArgString, truncateText } from './types.js';
+
+export interface WxToolDeps {
+  messages: MessageService;
+  users: UserService;
+  outbox: OutboxService;
+}
+
+function json(value: unknown): string {
+  return truncateText(JSON.stringify(value), 12_000);
+}
+
+function profileSummary(users: UserService, context: AgentToolContext): JsonObject {
+  try {
+    const profile = users.getProfile(context.accountId, context.senderId);
+    return {
+      wxid: profile.wxid,
+      nickname: profile.nickname,
+      note: profile.note,
+      tags: profile.tags,
+      profile: profile.profile,
+      message_count: profile.messageCount,
+      memory_count: profile.memories.length,
+      memories: profile.memories.slice(0, 10).map((memory) => ({
+        id: memory.id,
+        key: memory.key,
+        content: truncateText(memory.content, 300),
+        updated_at: memory.updatedAt,
+      })),
+    };
+  } catch {
+    return {
+      wxid: context.senderId,
+      nickname: context.senderName || context.senderId,
+      note: null,
+      tags: [],
+      profile: {},
+      message_count: 0,
+      memory_count: 0,
+      memories: [],
+    };
+  }
+}
+
+/** 基于 wx-bridge 领域能力封装的 Agent 工具；所有发送仍走 OutboxService/Governor。 */
+export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
+  const sendMessage: AgentToolDefinition = {
+    name: 'wx_send_message',
+    description:
+      'Send a text message through wx-bridge to a conversation (wxid for private chat or group ID). The final assistant answer is already delivered to the current conversation; use this only for proactive or cross-conversation sending.',
+    parameters: {
+      type: 'object',
+      properties: {
+        conversation_id: { type: 'string', description: 'Target conversation ID: peer wxid or group conversation ID.' },
+        text: { type: 'string', description: 'Text content to enqueue through outbox and SendGovernor.' },
+      },
+      required: ['conversation_id', 'text'],
+    },
+    source: 'wx-bridge',
+    async execute(args: JsonObject, context: AgentToolContext): Promise<string> {
+      const conversationId = toolArgString(args, 'conversation_id')!.trim();
+      const text = toolArgString(args, 'text')!.trim();
+      if (!conversationId) throw new Error('conversation_id 不能为空');
+      if (!text) throw new Error('text 不能为空');
+      const item = deps.outbox.enqueue({
+        accountId: context.accountId,
+        conversationId,
+        content: text,
+        source: 'api',
+        priority: 5,
+        meta: { agent: { runId: context.runId, sessionId: context.sessionId, tool: 'wx_send_message' } },
+      });
+      return json({ queued: true, outbox_id: item.id, conversation_id: conversationId, status: item.status });
+    },
+  };
+
+  const listConversations: AgentToolDefinition = {
+    name: 'wx_list_conversations',
+    description: 'List recent wx-bridge conversations (private chats and groups) with their last message.',
+    parameters: {
+      type: 'object',
+      properties: {
+        limit: { type: 'number', description: 'Maximum number of conversations to return (1-50, default 20).' },
+      },
+    },
+    source: 'wx-bridge',
+    async execute(args: JsonObject, context: AgentToolContext): Promise<string> {
+      const limit = Math.min(50, Math.max(1, Math.floor(toolArgNumber(args, 'limit', 20) ?? 20)));
+      const conversations = deps.messages.listConversations(context.accountId, limit).map((item) => ({
+        conversation_id: item.conversationId,
+        name: item.name,
+        conversation_type: item.conversationType,
+        last_at: item.lastAt,
+        last_message: {
+          sender_id: item.lastMessage.senderId,
+          sender_name: item.lastMessage.senderName,
+          direction: item.lastMessage.direction,
+          content: truncateText(item.lastMessage.content, 300),
+        },
+      }));
+      return json(conversations);
+    },
+  };
+
+  const getMessages: AgentToolDefinition = {
+    name: 'wx_get_messages',
+    description: 'Read recent wx-bridge messages. Defaults to the current conversation; supports filtering by keyword.',
+    parameters: {
+      type: 'object',
+      properties: {
+        conversation_id: { type: 'string', description: 'Conversation ID to read. Defaults to the current conversation.' },
+        search: { type: 'string', description: 'Optional keyword to filter message content or sender name.' },
+        limit: { type: 'number', description: 'Maximum number of messages (1-100, default 20).' },
+      },
+    },
+    source: 'wx-bridge',
+    async execute(args: JsonObject, context: AgentToolContext): Promise<string> {
+      const conversationId = toolArgString(args, 'conversation_id', false) || context.conversationId;
+      const search = toolArgString(args, 'search', false);
+      const limit = Math.min(100, Math.max(1, Math.floor(toolArgNumber(args, 'limit', 20) ?? 20)));
+      const messages = deps.messages.list({
+        accountId: context.accountId,
+        conversationId,
+        search,
+        limit,
+      }).map((message) => ({
+        conversation_id: message.conversationId,
+        conversation_type: message.conversationType,
+        sender_id: message.senderId,
+        sender_name: message.senderName,
+        direction: message.direction,
+        kind: message.kind,
+        content: truncateText(message.content, 500),
+        created_at: message.createdAt,
+        is_self: message.isSelf,
+      }));
+      return json(messages);
+    },
+  };
+
+  const getUserProfile: AgentToolDefinition = {
+    name: 'wx_get_user_profile',
+    description: 'Get the current sender\'s wx-bridge profile, tags, note and saved memories.',
+    parameters: {
+      type: 'object',
+      properties: {
+        wxid: { type: 'string', description: 'Optional; only the current sender is allowed (defaults to the sender).' },
+      },
+    },
+    source: 'wx-bridge',
+    async execute(args: JsonObject, context: AgentToolContext): Promise<string> {
+      const requested = toolArgString(args, 'wxid', false);
+      if (requested && requested !== context.senderId) {
+        throw new Error('只能查看当前发送者的用户画像');
+      }
+      return json(profileSummary(deps.users, context));
+    },
+  };
+
+  const remember: AgentToolDefinition = {
+    name: 'wx_remember',
+    description: 'Save a memory for the current sender (optional key updates an existing keyed memory).',
+    parameters: {
+      type: 'object',
+      properties: {
+        content: { type: 'string', description: 'Memory content to save.' },
+        key: { type: 'string', description: 'Optional key (letters, digits, _ . -; max 64 chars); same key updates the memory.' },
+      },
+      required: ['content'],
+    },
+    source: 'wx-bridge',
+    async execute(args: JsonObject, context: AgentToolContext): Promise<string> {
+      const content = toolArgString(args, 'content')!;
+      const key = toolArgString(args, 'key', false);
+      const memory = deps.users.addMemory(context.accountId, context.senderId, { content, key, source: 'api' });
+      return json(memory);
+    },
+  };
+
+  const updateProfile: AgentToolDefinition = {
+    name: 'wx_update_profile',
+    description: 'Update the current sender\'s profile (note, tags and/or JSON profile attributes).',
+    parameters: {
+      type: 'object',
+      properties: {
+        note: { type: 'string', description: 'Profile note/remark (empty string clears it).' },
+        tags: { type: 'array', items: { type: 'string' }, description: 'Full replacement list of tags.' },
+        profile: { type: 'object', description: 'Full replacement JSON object for extended profile attributes (max 8KB).' },
+      },
+    },
+    source: 'wx-bridge',
+    async execute(args: JsonObject, context: AgentToolContext): Promise<string> {
+      const input: { note?: string; tags?: string[]; profile?: Record<string, unknown> } = {};
+      if (args.note !== undefined) {
+        if (typeof args.note !== 'string') throw new Error('note 必须是字符串');
+        input.note = args.note;
+      }
+      if (args.tags !== undefined) {
+        if (!Array.isArray(args.tags) || args.tags.some((tag) => typeof tag !== 'string')) throw new Error('tags 必须是字符串数组');
+        input.tags = args.tags as string[];
+      }
+      if (args.profile !== undefined) {
+        if (!args.profile || typeof args.profile !== 'object' || Array.isArray(args.profile)) throw new Error('profile 必须是 JSON 对象');
+        input.profile = args.profile as Record<string, unknown>;
+      }
+      if (Object.keys(input).length === 0) throw new Error('至少提供 note、tags 或 profile 之一');
+      const updated = deps.users.updateProfile(context.accountId, context.senderId, input);
+      return json({
+        wxid: updated.wxid,
+        nickname: updated.nickname,
+        note: updated.note,
+        tags: updated.tags,
+        profile: updated.profile,
+        updated_at: updated.updatedAt,
+      });
+    },
+  };
+
+  return [sendMessage, listConversations, getMessages, getUserProfile, remember, updateProfile];
+}

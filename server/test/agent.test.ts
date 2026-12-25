@@ -1,0 +1,323 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { test } from 'node:test';
+import { createMockAccount, createTestApp } from './helpers.js';
+
+test('Agent 服务端运行时：入站触发 mock LLM，工具调用、会话持久化、规则/命令优先级与群聊 @', async () => {
+  const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
+  try {
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    const fallback = await ctx.api('POST', '/api/rules', {
+      name: '规则兜底',
+      priority: 100,
+      matchType: 'any',
+      replyText: 'RULE_FALLBACK',
+      scope: 'all',
+      cooldownSec: 0,
+      maxPerDay: 0,
+      oncePerConversation: false,
+    });
+    assert.equal(fallback.statusCode, 201);
+    let seq = 0;
+    const send = (content: string, opts: Record<string, unknown> = {}) =>
+      ctx.api('POST', `/api/dev/accounts/${account.id}/inbound`, {
+        conversationId: 'wxid_friend',
+        conversationType: 'private',
+        senderId: 'wxid_friend',
+        senderName: '阿明',
+        kind: 'text',
+        content,
+        externalId: `agent-${++seq}`,
+        ...opts,
+      });
+    const latestOutbox = () =>
+      ctx.bridge.db.prepare('SELECT * FROM outbox WHERE account_id = ? ORDER BY rowid DESC LIMIT 1').get(account.id) as Record<string, unknown> | undefined;
+    const countOutbox = () =>
+      (ctx.bridge.db.prepare('SELECT COUNT(*) AS c FROM outbox WHERE account_id = ?').get(account.id) as { c: number }).c;
+
+    const tools = await ctx.api('GET', '/api/agent/tools');
+    assert.equal(tools.statusCode, 200);
+    assert.equal(tools.json().enabled, true);
+    assert.equal(tools.json().provider.name, 'mock');
+    const toolNames = tools.json().tools.map((tool: any) => tool.name);
+    for (const name of ['read', 'write', 'edit', 'glob', 'grep', 'web_fetch', 'wx_send_message', 'wx_remember']) {
+      assert.ok(toolNames.includes(name), `missing tool ${name}`);
+    }
+    assert.equal(toolNames.includes('bash'), false);
+
+    // 入站消息 → Agent → wx_remember 工具 → 工具结果 → 最终回复经 outbox 入队；规则不参与
+    assert.equal((await send('CALL wx_remember {"key":"city","content":"杭州"}')).statusCode, 200);
+    await ctx.bridge.agent.waitForIdle();
+    const firstOutbox = latestOutbox();
+    assert.ok(firstOutbox);
+    assert.equal(firstOutbox.conversation_id, 'wxid_friend');
+    assert.match(String(firstOutbox.content), /^工具结果：/);
+    assert.match(String(firstOutbox.content), /杭州/);
+    const firstMeta = JSON.parse(String(firstOutbox.meta_json));
+    assert.ok(firstMeta.agent?.runId);
+    assert.equal(String(firstMeta.agent.replyToMessageId).startsWith('msg_'), true);
+    const memory = ctx.bridge.db.prepare(
+      'SELECT * FROM user_memories WHERE account_id = ? AND wxid = ? AND key = ?',
+    ).get(account.id, 'wxid_friend', 'city') as Record<string, unknown>;
+    assert.equal(memory.content, '杭州');
+
+    const runId = firstMeta.agent.runId as string;
+    const run = await ctx.api('GET', `/api/agent/runs/${runId}`);
+    assert.equal(run.statusCode, 200);
+    assert.equal(run.json().run.status, 'completed');
+    assert.equal(run.json().run.steps, 2);
+    assert.equal(run.json().run.conversationId, 'wxid_friend');
+    assert.equal(run.json().run.outboxId, firstOutbox.id);
+
+    const sessions = await ctx.api('GET', `/api/agent/sessions?accountId=${account.id}`);
+    assert.equal(sessions.statusCode, 200);
+    const session = sessions.json().sessions.find((item: any) => item.conversationId === 'wxid_friend');
+    assert.ok(session);
+    const transcript = await ctx.api('GET', `/api/agent/sessions/${session.id}/messages`);
+    assert.equal(transcript.statusCode, 200);
+    assert.deepEqual(transcript.json().messages.map((m: any) => m.role), ['user', 'assistant', 'tool', 'assistant']);
+    assert.equal(transcript.json().messages[1].toolCalls[0].function.name, 'wx_remember');
+    assert.equal(transcript.json().messages[2].name, 'wx_remember');
+    assert.match(transcript.json().messages[3].content, /杭州/);
+    const fallbackCount = ctx.bridge.db.prepare("SELECT COUNT(*) AS c FROM outbox WHERE content = 'RULE_FALLBACK'").get() as { c: number };
+    assert.equal(fallbackCount.c, 0);
+
+    // 普通文本（无工具）走最终回答
+    await send('你好');
+    await ctx.bridge.agent.waitForIdle();
+    assert.equal(latestOutbox()?.content, '收到：你好');
+    assert.equal(latestOutbox()?.conversation_id, 'wxid_friend');
+
+    // 群聊未 @ 不触发；@ 后由 Agent 接收，且不会落入规则
+    const beforeGroup = countOutbox();
+    await send('群里你好', {
+      conversationId: 'room@chatroom', conversationName: '测试群', conversationType: 'group',
+      senderId: 'wxid_member', senderName: '群友',
+    });
+    await ctx.bridge.agent.waitForIdle();
+    assert.equal(countOutbox(), beforeGroup);
+    await send('@小桥 你好', {
+      conversationId: 'room@chatroom', conversationName: '测试群', conversationType: 'group',
+      senderId: 'wxid_member', senderName: '群友',
+    });
+    await ctx.bridge.agent.waitForIdle();
+    assert.equal(latestOutbox()?.conversation_id, 'room@chatroom');
+    assert.equal(latestOutbox()?.content, '收到：你好');
+    assert.ok(JSON.parse(String(latestOutbox()?.meta_json)).agent?.runId);
+    const fallbackAfterGroup = ctx.bridge.db.prepare("SELECT COUNT(*) AS c FROM outbox WHERE content = 'RULE_FALLBACK'").get() as { c: number };
+    assert.equal(fallbackAfterGroup.c, 0);
+
+    // 内置命令优先于 Agent：/whoami 直接由命令系统回复，不创建新的 agent run
+    const runsBefore = (ctx.bridge.db.prepare('SELECT COUNT(*) AS c FROM agent_runs').get() as { c: number }).c;
+    await send('/whoami');
+    await ctx.bridge.agent.waitForIdle();
+    assert.match(String(latestOutbox()?.content), /wxid：wxid_friend/);
+    assert.equal(JSON.parse(String(latestOutbox()?.meta_json)).command, 'whoami');
+    const runsAfter = (ctx.bridge.db.prepare('SELECT COUNT(*) AS c FROM agent_runs').get() as { c: number }).c;
+    assert.equal(runsAfter, runsBefore);
+
+    // 管理 API：不同步发送时不入队；deliver=true 时经 outbox 入队
+    const beforeApi = countOutbox();
+    const apiChat = await ctx.api('POST', '/api/agent/chat', {
+      conversationId: 'wxid_api', senderId: 'wxid_api', senderName: 'API 用户', text: 'API 你好', deliver: false,
+    });
+    assert.equal(apiChat.statusCode, 200);
+    assert.equal(apiChat.json().result.reply, '收到：API 你好');
+    assert.equal(apiChat.json().result.steps, 1);
+    assert.equal(countOutbox(), beforeApi);
+    const apiDeliver = await ctx.api('POST', '/api/agent/chat', {
+      conversationId: 'wxid_api', senderId: 'wxid_api', senderName: 'API 用户', text: 'API 发货通知', deliver: true,
+    });
+    assert.equal(apiDeliver.statusCode, 200);
+    assert.equal(apiDeliver.json().result.reply, '收到：API 发货通知');
+    assert.ok(apiDeliver.json().result.outboxId);
+    const delivered = ctx.bridge.db.prepare('SELECT * FROM outbox WHERE id = ?').get(apiDeliver.json().result.outboxId) as Record<string, unknown>;
+    assert.equal(delivered.conversation_id, 'wxid_api');
+    assert.equal(JSON.parse(String(delivered.meta_json)).agent.runId, apiDeliver.json().result.runId);
+
+    // 会话 reset 删除会话及其消息/运行记录（级联）
+    const reset = await ctx.api('POST', `/api/agent/sessions/${session.id}/reset`);
+    assert.equal(reset.statusCode, 200);
+    assert.equal((await ctx.api('GET', `/api/agent/sessions/${session.id}/messages`)).statusCode, 404);
+  } finally {
+    await ctx.bridge.agent.waitForIdle();
+    await ctx.close();
+  }
+});
+
+test('Agent OpenAI-compatible provider：真实 HTTP 请求形状、Authorization、工具结果回传与最终回复', async () => {
+  const requests: Array<{ url: string; headers: Record<string, unknown>; body: any }> = [];
+  const server = createServer((request, response) => {
+    let raw = '';
+    request.on('data', (chunk) => { raw += chunk; });
+    request.on('end', () => {
+      const body = JSON.parse(raw);
+      requests.push({ url: request.url || '', headers: request.headers as Record<string, unknown>, body });
+      response.writeHead(200, { 'content-type': 'application/json' });
+      if (requests.length === 1) {
+        response.end(JSON.stringify({
+          choices: [{
+            message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [{
+                id: 'call_1',
+                type: 'function',
+                function: { name: 'wx_remember', arguments: JSON.stringify({ key: 'drink', content: '拿铁' }) },
+              }],
+            },
+          }],
+        }));
+      } else {
+        response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '已记住你爱喝拿铁' } }] }));
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as AddressInfo).port;
+  const ctx = await createTestApp({
+    overrides: {
+      agentEnabled: true,
+      agentProvider: 'openai',
+      agentBaseUrl: `http://127.0.0.1:${port}`,
+      agentApiKey: 'test-agent-key-123',
+      agentModel: 'test-model',
+    },
+  });
+  try {
+    await createMockAccount(ctx, { profile: 'balanced' });
+    const response = await ctx.api('POST', '/api/agent/chat', {
+      conversationId: 'wxid_friend',
+      senderId: 'wxid_friend',
+      senderName: '阿明',
+      text: '请记住我喜欢拿铁',
+      deliver: false,
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    const result = response.json().result;
+    assert.equal(result.reply, '已记住你爱喝拿铁');
+    assert.equal(result.steps, 2);
+    assert.equal(result.toolCalls.length, 1);
+    assert.equal(result.toolCalls[0].name, 'wx_remember');
+    assert.equal(result.toolCalls[0].ok, true);
+    const memory = ctx.bridge.db.prepare(
+      'SELECT content FROM user_memories WHERE wxid = ? AND key = ?',
+    ).get('wxid_friend', 'drink') as { content: string };
+    assert.equal(memory.content, '拿铁');
+
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].url, '/chat/completions');
+    assert.equal(requests[0].headers.authorization, 'Bearer test-agent-key-123');
+    assert.equal(requests[0].body.model, 'test-model');
+    assert.equal(requests[0].body.messages[0].role, 'system');
+    const names = requests[0].body.tools.map((tool: any) => tool.function.name);
+    assert.ok(names.includes('wx_remember'));
+    assert.ok(names.includes('read'));
+    assert.equal(requests[0].body.tool_choice, 'auto');
+    const secondMessages = requests[1].body.messages;
+    assert.equal(secondMessages[secondMessages.length - 1].role, 'tool');
+    assert.equal(secondMessages[secondMessages.length - 1].tool_call_id, 'call_1');
+    assert.match(secondMessages[secondMessages.length - 1].content, /拿铁/);
+  } finally {
+    await ctx.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('wx-bridge 能力工具：发送、会话/消息查询、画像读取与更新', async () => {
+  const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
+  try {
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    let seq = 0;
+    const send = async (content: string) => {
+      await ctx.api('POST', `/api/dev/accounts/${account.id}/inbound`, {
+        conversationId: 'wxid_friend',
+        conversationType: 'private',
+        senderId: 'wxid_friend',
+        senderName: '阿明',
+        kind: 'text',
+        content,
+        externalId: `wx-tool-${++seq}`,
+      });
+      await ctx.bridge.agent.waitForIdle();
+      return ctx.bridge.db.prepare('SELECT * FROM outbox WHERE account_id = ? ORDER BY rowid DESC LIMIT 1').get(account.id) as Record<string, unknown>;
+    };
+
+    let outbox = await send('CALL wx_update_profile {"note":"偏好简洁","tags":["VIP","朋友"]}');
+    assert.match(String(outbox.content), /偏好简洁/);
+    const profile = ctx.bridge.db.prepare('SELECT note, tags_json FROM users WHERE account_id = ? AND wxid = ?')
+      .get(account.id, 'wxid_friend') as { note: string; tags_json: string };
+    assert.equal(profile.note, '偏好简洁');
+    assert.deepEqual(JSON.parse(profile.tags_json), ['VIP', '朋友']);
+
+    outbox = await send('CALL wx_get_user_profile {}');
+    assert.match(String(outbox.content), /偏好简洁/);
+    assert.match(String(outbox.content), /VIP/);
+
+    outbox = await send('CALL wx_list_conversations {"limit":5}');
+    assert.match(String(outbox.content), /wxid_friend/);
+    assert.match(String(outbox.content), /阿明/);
+
+    outbox = await send('CALL wx_get_messages {"limit":3}');
+    assert.match(String(outbox.content), /阿明/);
+
+    outbox = await send('CALL wx_send_message {"conversation_id":"wxid_proactive","text":"主动通知测试"}');
+    assert.match(String(outbox.content), /"queued":true/);
+    const proactive = ctx.bridge.db.prepare(
+      "SELECT * FROM outbox WHERE account_id = ? AND conversation_id = 'wxid_proactive' AND content = '主动通知测试'",
+    ).get(account.id) as Record<string, unknown>;
+    assert.ok(proactive);
+    assert.equal(proactive.source, 'api');
+    assert.equal(JSON.parse(String(proactive.meta_json)).agent.tool, 'wx_send_message');
+  } finally {
+    await ctx.bridge.agent.waitForIdle();
+    await ctx.close();
+  }
+});
+
+test('Agent 默认关闭/缺少 Key 时：工具目录显示 disabled，chat 返回 503 agent_unavailable', async () => {
+  const ctx = await createTestApp();
+  try {
+    const tools = await ctx.api('GET', '/api/agent/tools');
+    assert.equal(tools.statusCode, 200);
+    assert.equal(tools.json().enabled, false);
+    const chat = await ctx.api('POST', '/api/agent/chat', { conversationId: 'wxid_x', text: '你好' });
+    assert.equal(chat.statusCode, 503);
+    assert.equal(chat.json().error.code, 'agent_unavailable');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('Agent 发送者白名单：未列入的 wxid 不入队，命中白名单后才触发', async () => {
+  const ctx = await createTestApp({
+    overrides: { agentEnabled: true, agentProvider: 'mock', agentAllowedWxids: ['wxid_allowed'] },
+  });
+  try {
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    let seq = 0;
+    const send = async (senderId: string) => {
+      await ctx.api('POST', `/api/dev/accounts/${account.id}/inbound`, {
+        conversationId: senderId,
+        conversationType: 'private',
+        senderId,
+        senderName: senderId,
+        kind: 'text',
+        content: '白名单测试',
+        externalId: `allow-${++seq}`,
+      });
+      await ctx.bridge.agent.waitForIdle();
+    };
+    await send('wxid_other');
+    assert.equal((ctx.bridge.db.prepare('SELECT COUNT(*) AS c FROM outbox').get() as { c: number }).c, 0);
+    assert.equal((ctx.bridge.db.prepare('SELECT COUNT(*) AS c FROM agent_runs').get() as { c: number }).c, 0);
+    await send('wxid_allowed');
+    const outbox = ctx.bridge.db.prepare('SELECT * FROM outbox WHERE conversation_id = ?').get('wxid_allowed') as Record<string, unknown>;
+    assert.equal(outbox.content, '收到：白名单测试');
+    assert.equal((ctx.bridge.db.prepare('SELECT COUNT(*) AS c FROM agent_runs').get() as { c: number }).c, 1);
+  } finally {
+    await ctx.bridge.agent.waitForIdle();
+    await ctx.close();
+  }
+});

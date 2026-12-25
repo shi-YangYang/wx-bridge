@@ -58,7 +58,7 @@ npm run cli -- down    # 停止由 CLI 启动的服务
 | --- | --- |
 | `wx-bridge login [--force-qr] [--timeout 900]` | 恢复或扫码登录，并确保 sidecar、核心、账号在线；`--force-qr` 强制重新扫码。 |
 | `wx-bridge up` / `start` | 启动 Agent WeChat daemon、sidecar、核心，并创建/更新 sidecar 账号（不重新扫码）。 |
-| `wx-bridge status` | 检查核心、原生协议、sidecar 与微信账号的在线状态，并打印 OneBot v11 HTTP/WS 地址；全部正常退出码 0。 |
+| `wx-bridge status` | 检查核心、原生协议、sidecar 与微信账号的在线状态，并打印 OneBot v11 HTTP/WS 地址与 Agent 启用状态；全部正常退出码 0。 |
 | `wx-bridge onebot [--show-token] [--json]` | 查看 OneBot v11 的 HTTP API、正向 WS 地址与 Access Token 文件；`--show-token` 或 `--json` 输出 token 明文。 |
 | `wx-bridge down` / `stop` | 停止由 CLI 启动的 sidecar、核心、daemon（清理 pid 文件）。 |
 | `wx-bridge send <会话ID> <文本...>` | 经 Bot API 入队，轮询 outbox 到终态并打印结果；支持 `--no-wait`、`--timeout <秒>`、`--idempotency-key <key>`。 |
@@ -164,6 +164,19 @@ curl -s http://127.0.0.1:8789/onebot/v11/get_login_info \
 
 详细事件字段、数字 ID 映射、支持的动作/消息段与限制见 [docs/onebot.md](../docs/onebot.md)。
 
+## 服务端 Agent（bot = agent）
+
+核心内置 `AgentService`，CLI 启动核心时会继承当前环境变量；配置 `WX_BRIDGE_AGENT_API_KEY`（或显式 `WX_BRIDGE_AGENT_ENABLED=1`）即可启用：
+
+```bash
+WX_BRIDGE_AGENT_API_KEY='<模型 API Key>' npm run cli -- up
+npm run cli -- status          # 显示 Agent 是否启用、provider/model 与工具数
+curl -s http://127.0.0.1:8789/api/agent/tools \
+  -H "Authorization: Bearer <admin-token>"
+```
+
+常用环境变量：`WX_BRIDGE_AGENT_PROVIDER`（默认 `openai`，可设 `mock`）、`WX_BRIDGE_AGENT_BASE_URL`、`WX_BRIDGE_AGENT_MODEL`、`WX_BRIDGE_AGENT_TOOLS`（默认 12 个安全工具，`all` 启用 `bash`）、`WX_BRIDGE_AGENT_ALLOWED_WXIDS`、`WX_BRIDGE_AGENT_WORKSPACE`。完整配置、API、工具与限制见 [docs/agent.md](../docs/agent.md)。
+
 ## 自有 SQLite 数据库
 
 wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
@@ -171,15 +184,16 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 启用了外键与 `busy_timeout=5000`）；Agent WeChat 自己的 profile/数据库只作为协议端数据，
 不用于我们的业务查询或用户识别。
 
-- schema 由 `PRAGMA user_version` 驱动迁移，当前版本为 **5**；
+- schema 由 `PRAGMA user_version` 驱动迁移，当前版本为 **6**；
 - 核心表：`accounts`、`users`、`contacts`、`messages`、`rules`、`rule_hits`、`rule_once`、
-  `user_memories`、`onebot_entities`、`outbox`、`api_tokens`、`webhooks`、`webhook_deliveries`、`risk_events`、`settings`；
+  `user_memories`、`onebot_entities`、`agent_sessions`、`agent_messages`、`agent_runs`、`outbox`、`api_tokens`、`webhooks`、`webhook_deliveries`、`risk_events`、`settings`；
 - `users` 是自有用户目录，主键 `(account_id, wxid)`：`nickname` 是可变的显示缓存，
   `is_self`、`first_seen_at`、`last_seen_at`、`last_message_at`、`message_count` 均由消息自动维护；
 - 迁移 v3 会从已有 `messages` 回填 `users`，并创建 `AFTER INSERT ON messages` 触发器；
   后续无论入站、回声还是出站写入，都会按 wxid 归并，不会按昵称拆分用户；
 - 迁移 v4 增加 `users` 的 `note/tags_json/profile_json/updated_at` 列与 `user_memories` 表；
 - 迁移 v5 增加 `onebot_entities` 表，持久化 `(account_id, entity_type, entity_id)` 与 OneBot 数字 ID 的映射；
+- 迁移 v6 增加 Agent 的 `agent_sessions`、`agent_messages`、`agent_runs` 表；
 - `wx-bridge users` 查看用户目录，`wx-bridge db info` 查看 schema 版本与表行数，
   `wx-bridge db path` 打印数据库文件路径；备份时请同时保留 `-wal`/`-shm` 文件。
 
@@ -226,7 +240,7 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 ```bash
 npm run test:cli     # 10 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置、fake 核心发送、db path、users、onebot、help/version）
 cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py   # 13 项 sidecar 测试
-npm test             # 53 项服务端测试（新增 users/画像/命令系统/OneBot HTTP+正向+反向 WebSocket 测试）
+npm test             # 61 项服务端测试（新增 DSH 风格工具、wx-bridge 工具、Agent mock/OpenAI-compatible provider 测试）
 npm run typecheck
 ```
 

@@ -25,6 +25,18 @@ export interface AppConfig {
   onebotAccountId?: string;
   onebotReverseWsUrls: string[];
   onebotHeartbeatMs: number;
+  agentEnabled: boolean;
+  agentProvider: 'openai' | 'mock';
+  agentBaseUrl: string;
+  agentApiKey?: string;
+  agentModel: string;
+  agentMaxSteps: number;
+  agentTimeoutMs: number;
+  agentWorkspace: string;
+  agentTools: string[];
+  agentAllowedWxids: string[];
+  agentHistoryLimit: number;
+  agentSystemPrompt?: string;
 }
 
 function bool(value: string | undefined, fallback: boolean): boolean {
@@ -55,6 +67,11 @@ function wsUrls(value: string | undefined): string[] {
   return urls;
 }
 
+function list(value: string | undefined): string[] {
+  if (value === undefined || value.trim() === '') return [];
+  return value.split(',').map((item) => item.trim()).filter(Boolean);
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Partial<AppConfig> = {}): AppConfig {
   const isProduction = env.NODE_ENV === 'production';
   const dataDirRaw = env.WX_BRIDGE_DATA_DIR;
@@ -76,6 +93,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
   if (onebotToken !== undefined && onebotToken.length < 8) {
     throw new Error('WX_BRIDGE_ONEBOT_TOKEN must be at least 8 characters');
   }
+  const agentProviderRaw = (env.WX_BRIDGE_AGENT_PROVIDER || 'openai').trim().toLowerCase();
+  if (agentProviderRaw !== 'openai' && agentProviderRaw !== 'mock') {
+    throw new Error(`WX_BRIDGE_AGENT_PROVIDER must be "openai" or "mock", got "${agentProviderRaw}"`);
+  }
+  const agentApiKey = env.WX_BRIDGE_AGENT_API_KEY?.trim() || undefined;
+  const agentBaseUrl = (env.WX_BRIDGE_AGENT_BASE_URL || 'https://api.deepseek.com/v1').trim().replace(/\/+$/, '');
+  try {
+    const parsed = new URL(agentBaseUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('protocol');
+  } catch {
+    throw new Error(`WX_BRIDGE_AGENT_BASE_URL must be an http(s) URL, got "${agentBaseUrl}"`);
+  }
+  const agentWorkspaceRaw = env.WX_BRIDGE_AGENT_WORKSPACE?.trim();
+  const agentWorkspace = agentWorkspaceRaw
+    ? (path.isAbsolute(agentWorkspaceRaw) ? agentWorkspaceRaw : path.resolve(REPO_ROOT, agentWorkspaceRaw))
+    : path.join(dataDir, 'agent-workspace');
   const config: AppConfig = {
     port: positiveInt(env.WX_BRIDGE_PORT, 8787, 'WX_BRIDGE_PORT'),
     host: env.WX_BRIDGE_HOST || '127.0.0.1',
@@ -95,6 +128,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     onebotAccountId: env.WX_BRIDGE_ONEBOT_ACCOUNT_ID?.trim() || undefined,
     onebotReverseWsUrls: wsUrls(env.WX_BRIDGE_ONEBOT_REVERSE_WS),
     onebotHeartbeatMs: positiveInt(env.WX_BRIDGE_ONEBOT_HEARTBEAT_MS, 30000, 'WX_BRIDGE_ONEBOT_HEARTBEAT_MS'),
+    agentEnabled: bool(env.WX_BRIDGE_AGENT_ENABLED, agentProviderRaw === 'mock' || Boolean(agentApiKey)),
+    agentProvider: agentProviderRaw,
+    agentBaseUrl,
+    agentApiKey,
+    agentModel: (env.WX_BRIDGE_AGENT_MODEL || 'deepseek-chat').trim(),
+    agentMaxSteps: positiveInt(env.WX_BRIDGE_AGENT_MAX_STEPS, 6, 'WX_BRIDGE_AGENT_MAX_STEPS'),
+    agentTimeoutMs: positiveInt(env.WX_BRIDGE_AGENT_TIMEOUT_MS, 60000, 'WX_BRIDGE_AGENT_TIMEOUT_MS'),
+    agentWorkspace,
+    agentTools: list(env.WX_BRIDGE_AGENT_TOOLS),
+    agentAllowedWxids: list(env.WX_BRIDGE_AGENT_ALLOWED_WXIDS),
+    agentHistoryLimit: positiveInt(env.WX_BRIDGE_AGENT_HISTORY_LIMIT, 30, 'WX_BRIDGE_AGENT_HISTORY_LIMIT'),
+    agentSystemPrompt: env.WX_BRIDGE_AGENT_SYSTEM_PROMPT?.trim() || undefined,
     ...overrides,
   };
   if (overrides.adminToken !== undefined) config.adminToken = overrides.adminToken;

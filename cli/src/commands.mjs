@@ -414,6 +414,18 @@ async function cmdStatus(config) {
     const wsBase = config.core.url.replace(/^http/i, 'ws');
     out(`OneBot     HTTP ${config.core.url}/onebot/v11  WS ${wsBase}/onebot/v11/ws`);
   }
+  if (coreOk) {
+    try {
+      const { json } = await adminApi(config, '/api/agent/tools');
+      out(
+        `Agent      ${json.enabled ? '已启用' : '未启用'}` +
+          `${json.provider?.name ? `  ${json.provider.name}${json.provider.model ? ` / ${json.provider.model}` : ''}` : ''}` +
+          `  ${Array.isArray(json.tools) ? json.tools.length : 0} 个工具`,
+      );
+    } catch {
+      // 旧版核心没有 agent 接口时忽略
+    }
+  }
   if (!coreOk || !agentOk || !online || !sidecarOk) {
     out('提示：`wx-bridge up` 启动本地服务；`wx-bridge login` 扫码登录（已有登录态时会自动复用）。');
     return 1;

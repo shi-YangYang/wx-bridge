@@ -1,0 +1,173 @@
+# 服务端 Agent（bot = agent）
+
+wx-bridge 的 bot 本身就是一个服务端 Agent：Fastify 核心内置 `AgentService`，收到微信消息后运行 LLM + 工具调用的 agent loop，按会话持久化上下文，最终回复仍经 `outbox → SendGovernor → sidecar` 发出。它不依赖 NoneBot/Koishi 或 OneBot 框架；OneBot 网关保留给外部机器人框架，两者可以并存。
+
+## 1. 启动与配置
+
+Agent 默认不启用；配置模型 API Key 后自动启用（或显式设置 `WX_BRIDGE_AGENT_ENABLED=1`）。默认 provider 是 OpenAI-compatible Chat Completions，默认地址指向 DeepSeek API。
+
+```bash
+export WX_BRIDGE_AGENT_API_KEY='<model-api-key>'
+export WX_BRIDGE_AGENT_MODEL='deepseek-chat'                # 默认值
+# 可选：export WX_BRIDGE_AGENT_BASE_URL='https://api.deepseek.com/v1'
+npm run build
+npm start                                                   # 或 npm run cli -- up（会继承当前环境变量）
+```
+
+| 环境变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `WX_BRIDGE_AGENT_ENABLED` | 有 API Key 或 provider=`mock` 时自动为 1，否则 0 | 是否接受微信入站并运行 Agent |
+| `WX_BRIDGE_AGENT_PROVIDER` | `openai` | `openai`（OpenAI-compatible/DeepSeek）或 `mock`（确定性本地测试 provider，不需要 Key） |
+| `WX_BRIDGE_AGENT_BASE_URL` | `https://api.deepseek.com/v1` | OpenAI-compatible API 根地址；实际请求 `<baseUrl>/chat/completions` |
+| `WX_BRIDGE_AGENT_API_KEY` | 无 | 模型 API Key，仅从环境变量读取，不写入 SQLite/日志/仓库 |
+| `WX_BRIDGE_AGENT_MODEL` | `deepseek-chat` | 模型名 |
+| `WX_BRIDGE_AGENT_MAX_STEPS` | `6` | 单次用户消息最大 LLM/工具循环步数 |
+| `WX_BRIDGE_AGENT_TIMEOUT_MS` | `60000` | 单次 LLM 请求超时 |
+| `WX_BRIDGE_AGENT_WORKSPACE` | `<dataDir>/agent-workspace` | 文件工具与 bash 的工作目录；所有路径必须位于此目录内 |
+| `WX_BRIDGE_AGENT_TOOLS` | 空（默认安全集合） | 逗号分隔的工具白名单；`all` 或 `*` 启用全部（含 `bash`） |
+| `WX_BRIDGE_AGENT_ALLOWED_WXIDS` | 空 | 可选：仅允许这些发送者 wxid 触发微信入站 Agent（管理 API 不受限） |
+| `WX_BRIDGE_AGENT_HISTORY_LIMIT` | `30` | 每次请求从会话历史中取最近多少条消息 |
+| `WX_BRIDGE_AGENT_SYSTEM_PROMPT` | 内置 | 覆盖默认系统提示；会追加账号/会话/发送者/工作目录/时间上下文 |
+
+关闭 Agent：`WX_BRIDGE_AGENT_ENABLED=0`。查看是否启用与工具列表：
+
+```bash
+curl -s http://127.0.0.1:8789/api/agent/tools \
+  -H "Authorization: Bearer <ADMIN_TOKEN>"
+```
+
+返回 `enabled`、`configured`、`provider`（name/model/baseUrl）与 `tools`（name/description/source/parameters）。
+
+## 2. 消息优先级
+
+每条入站文本消息（非 `isSelf`）按以下顺序处理：
+
+1. **内置命令**（`/help`、`/whoami`、`/profile` 等）：命中后直接经 outbox 回复，不进入 Agent/规则；
+2. **Agent**（`WX_BRIDGE_AGENT_ENABLED` 且 provider 可用）：满足私聊/群聊 @ 与 `WX_BRIDGE_AGENT_ALLOWED_WXIDS` 时入队运行，**跳过规则引擎**；
+3. **自动回复规则**：Agent 未启用、不可用、发送者不在白名单或群聊未 @ 时按原逻辑匹配规则。
+
+补充：
+
+- Agent 只处理文本消息；图片/文件/语音等仍只入库，不触发 Agent 或规则；
+- 群聊必须先 `@机器人`（与规则使用同一昵称边界判定）；提取后的正文交给 Agent；
+- 机器人自己的回声与出站消息不触发 Agent，避免自循环；
+- Agent 的最终回答自动入队回复当前会话；如果某次入站先被命令接管，Agent 不会重复回答；
+- OneBot 网关和 Agent 可以同时存在；外部 OneBot 机器人也不要再对同一条消息重复发送，避免双重回复。
+
+## 3. 服务端 API
+
+所有 `/api/agent/*` 使用管理端认证（`Authorization: Bearer <ADMIN_TOKEN>` 或登录 Cookie）。
+
+### `POST /api/agent/chat`
+
+同步运行一次 Agent（管理端测试、上游服务调用）：
+
+```bash
+curl -s -X POST http://127.0.0.1:8789/api/agent/chat \
+  -H "Authorization: Bearer <ADMIN_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "conversationId": "wxid_friend",
+    "senderId": "wxid_friend",
+    "senderName": "阿明",
+    "text": "请记住我喝拿铁，并告诉我你记住了什么",
+    "deliver": false
+  }'
+```
+
+请求字段：`accountId?`（多账号必填；单账号自动选择）、`conversationId`、`conversationType?`（`private` 默认 / `group`）、`senderId?`（默认 `conversationId`）、`senderName?`、`text`、`deliver?`（默认 `false`；为 `true` 时最终回答也进入 outbox）、`messageId?`。
+
+响应：`{ "result": { runId, sessionId, reply, steps, toolCalls: [{name,ok,output}], outboxId?, deliveryError? } }`。若 Agent 未启用/缺少 Key 返回 `503 { "error": { "code": "agent_unavailable" } }`；模型失败返回 `502 agent_failed`。
+
+### 其他端点
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /api/agent/tools` | 启用状态、provider 信息、当前工具定义 |
+| `GET /api/agent/sessions?accountId=&limit=` | 会话列表（含消息数、最近消息时间） |
+| `GET /api/agent/sessions/:id/messages?limit=` | 会话消息：user / assistant / tool（含 tool_calls 与工具结果） |
+| `POST /api/agent/sessions/:id/reset` | 删除会话及其消息/运行记录（级联） |
+| `GET /api/agent/runs/:id` | 单次运行状态（queued/running/completed/failed）、回复、步数、outboxId、deliveryError |
+
+微信入站触发的运行是异步的：`messages.ingest` 后调用 `AgentService.acceptInbound` 入队，同一 `(accountId, conversationId)` 串行执行；不同会话可并行。入站运行记录可用 `/api/agent/sessions`、`/api/agent/runs/:id` 查看。进程重启时，仍为 `queued/running` 的记录会被标记为失败（`进程重启，运行中断`）。
+
+## 4. 会话与数据表
+
+迁移 v6 新增：
+
+| 表 | 用途 |
+| --- | --- |
+| `agent_sessions` | 每个 `(account_id, conversation_id)` 一个会话，保存类型与时间 |
+| `agent_messages` | user / assistant / tool 消息、assistant 的 `tool_calls_json`、工具 `tool_call_id` 与 `name` |
+| `agent_runs` | 每次运行的输入、状态、回复、错误、步数、outbox 入队结果、`delivery_error` |
+
+会话历史仅作为上下文窗口（默认最近 30 条）发送给模型；完整记录保留在 SQLite。用户画像/记忆仍由 `users` 与 `user_memories` 表管理，Agent 通过 `wx_*` 工具访问。
+
+## 5. 工具
+
+工具注册表位于 `server/src/agent/`，分为参考 DSH SDK 工具定义复刻的通用工具，以及基于 wx-bridge 领域服务封装的工具。每次运行只向模型暴露白名单中的工具。
+
+### DSH 风格工具（`source=dsh-sdk`）
+
+| 工具 | 来源/行为 |
+| --- | --- |
+| `read` | 读取工作目录内 UTF-8 文件，返回带行号内容；支持 `offset`/`limit`，单次最多 2000 行、~50KB |
+| `write` | 在工作目录内创建或完整覆盖 UTF-8 文件 |
+| `edit` | 工作目录内按字面量替换；默认要求唯一匹配，`replace_all` 可全量替换 |
+| `glob` | 在工作目录内按 glob 查找文件（返回最多 100 个，按 mtime 倒序） |
+| `grep` | 在工作目录内按正则检索文本文件内容（最多 120 条匹配） |
+| `bash` | 在工作目录内执行 `bash -c`，返回 stdout/stderr 与 `[exit code: N]`；有超时与输出截断。**默认不启用**，需 `WX_BRIDGE_AGENT_TOOLS=all` 或显式加入 `bash` |
+| `web_fetch` | 抓取 http(s) URL 并把 HTML 粗略转为文本（12k 字符上限）；不提供 `web_search` |
+
+文件工具拒绝越出 `WX_BRIDGE_AGENT_WORKSPACE` 的路径（包括 `../`）；`bash` 以服务端操作系统用户权限运行，**没有 OS 级沙箱与审批弹窗**，只在可信环境并明确启用。工作目录不应指向仓库敏感目录或用户主目录。
+
+### wx-bridge 能力工具（`source=wx-bridge`）
+
+| 工具 | 行为 |
+| --- | --- |
+| `wx_send_message` | 经 `outbox.enqueue` 向指定会话发送文本（用于主动通知/跨会话发送；最终回答会自动回复当前会话，勿重复发送） |
+| `wx_list_conversations` | 查看最近会话与最后一条消息（limit 1–50） |
+| `wx_get_messages` | 读取当前或指定会话的最近消息，可按关键词过滤（limit 1–100） |
+| `wx_get_user_profile` | 读取当前发送者的画像、标签、备注与记忆（只能读取当前发送者） |
+| `wx_remember` | 为当前发送者保存记忆（可选 key，同 key 更新） |
+| `wx_update_profile` | 更新当前发送者的 `note` / `tags` / `profile` |
+
+所有发送（最终回答与 `wx_send_message`）都只调用 `OutboxService.enqueue(source="api")`，不会绕过 `SendScheduler` / `SendGovernor`。outbox 的 `meta_json.agent` 记录 `runId / sessionId / replyToMessageId`，便于审计。若账号暂停、重复/群发守卫拦截等导致入队失败，运行记录仍为 completed，但 `delivery_error` 保存原因，不会重试直发。
+
+默认工具集（`WX_BRIDGE_AGENT_TOOLS` 为空）：
+
+```text
+read, write, edit, glob, grep, web_fetch,
+wx_send_message, wx_list_conversations, wx_get_messages,
+wx_get_user_profile, wx_remember, wx_update_profile
+```
+
+`bash` 需要显式开启：
+
+```bash
+WX_BRIDGE_AGENT_TOOLS='read,write,edit,glob,grep,bash,web_fetch,wx_send_message,wx_list_conversations,wx_get_messages,wx_get_user_profile,wx_remember,wx_update_profile' \
+  npm start
+# 或 WX_BRIDGE_AGENT_TOOLS=all
+```
+
+## 6. Provider 与测试
+
+- `openai`：请求 `POST <baseUrl>/chat/completions`，`Authorization: Bearer <WX_BRIDGE_AGENT_API_KEY>`，传 `model`、`messages`、`tools`、`tool_choice: auto`、`stream: false`；解析 `choices[0].message.content/tool_calls`。
+- `mock`：本地确定性实现，普通文本返回 `收到：<text>`，`CALL <tool> <json>` 触发一次工具调用，工具结果回传后返回 `工具结果：<content>`；不需要 API Key，仅用于自动化/离线演示。
+
+```bash
+WX_BRIDGE_AGENT_ENABLED=1 WX_BRIDGE_AGENT_PROVIDER=mock WX_BRIDGE_ENABLE_DEV_ROUTES=1 npm run dev
+```
+
+自动化测试覆盖：工具 schema/路径安全/文件/bash/web_fetch、mock provider 端到端（入站→工具→outbox→持久化）、wx_* 工具、OpenAI-compatible HTTP 请求形状与两步工具回传、命令优先于 Agent、Agent 优先于规则、群聊 @、默认关闭。**未在本仓库执行真实 DeepSeek/OpenAI API 调用，也未在真实微信里运行 Agent 入站回复**；这两项需要配置真实 Key/模型后按 `docs/real-device-test.md` 验收。
+
+## 7. 当前限制
+
+- 仅文本输入输出；图片/文件/语音不进入 Agent；
+- 工具串行执行，无并行工具调用、无子 Agent、无流式输出；
+- 无审批/交互式确认机制，也没有按会话的权限分级；`bash` 属于高风险工具，默认关闭；
+- 只有 `WX_BRIDGE_AGENT_ALLOWED_WXIDS` 发送者白名单；未实现群白名单/按用户工具权限；
+- 无 `web_search`、浏览器、文档/Office 工具；
+- 模型上下文只保留最近 `HISTORY_LIMIT` 条消息；没有自动摘要压缩；
+- 会话 `reset` 会级联删除消息与运行记录，不能恢复；
+- 管理 API 的 `chat` 同步等待运行结束，长时间工具调用可能占用请求时间；微信入站路径为异步队列。

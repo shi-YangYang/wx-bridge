@@ -13,6 +13,7 @@ import type {
 } from '../domain/types.js';
 import type { AdapterRegistry } from '../adapters/registry.js';
 import type { AccountService, CreateAccountInput, UpdateAccountInput } from './accounts.js';
+import type { AgentService } from './agent.js';
 import type { CommandService } from './commands.js';
 import type { MessageService } from './messages.js';
 import type { OutboxService } from './outbox.js';
@@ -58,6 +59,7 @@ export class AccountRuntime {
     private readonly messages: MessageService,
     private readonly rules: RuleService,
     private readonly commands: CommandService,
+    private readonly agent: AgentService,
     private readonly webhooks: WebhookService,
     private readonly clock: Clock,
     private readonly config: AppConfig,
@@ -173,7 +175,15 @@ export class AccountRuntime {
     } catch (error) {
       this.logger.warn({ err: error, accountId }, 'command handling failed');
     }
-    if (!commandHandled) this.rules.onInbound(account, result.message);
+    if (!commandHandled) {
+      let agentAccepted = false;
+      try {
+        agentAccepted = this.agent.acceptInbound(account, result.message);
+      } catch (error) {
+        this.logger.warn({ err: error, accountId }, 'agent handling failed');
+      }
+      if (!agentAccepted) this.rules.onInbound(account, result.message);
+    }
     this.webhooks.publish('message.inbound', { accountId, message: result.message });
   }
 

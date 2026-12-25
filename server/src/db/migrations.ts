@@ -251,4 +251,52 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_onebot_entities_lookup ON onebot_entities(account_id, entity_type, onebot_id);
   `,
+  `
+  -- v6：服务端 Agent 会话、工具调用轨迹与运行记录。
+  CREATE TABLE agent_sessions (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    conversation_id TEXT NOT NULL,
+    conversation_type TEXT NOT NULL DEFAULT 'private' CHECK (conversation_type IN ('private', 'group')),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (account_id, conversation_id)
+  );
+
+  CREATE TABLE agent_messages (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'tool')),
+    content TEXT NOT NULL DEFAULT '',
+    tool_calls_json TEXT,
+    tool_call_id TEXT,
+    name TEXT,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX idx_agent_messages_session ON agent_messages(session_id, created_at);
+
+  CREATE TABLE agent_runs (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+    account_id TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    conversation_type TEXT NOT NULL DEFAULT 'private' CHECK (conversation_type IN ('private', 'group')),
+    sender_id TEXT NOT NULL,
+    sender_name TEXT,
+    input TEXT NOT NULL,
+    deliver INTEGER NOT NULL DEFAULT 0,
+    message_id TEXT,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'failed')),
+    reply TEXT,
+    error TEXT,
+    outbox_id TEXT,
+    delivery_error TEXT,
+    steps INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    started_at INTEGER,
+    finished_at INTEGER
+  );
+  CREATE INDEX idx_agent_runs_session ON agent_runs(session_id, created_at);
+  CREATE INDEX idx_agent_runs_status ON agent_runs(status, created_at);
+  `,
 ];

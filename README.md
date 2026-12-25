@@ -14,14 +14,14 @@ English | [简体中文](README.zh-CN.md)
 
 wx-bridge is a self-hosted personal WeChat bot bridge. It keeps WeChat transport separate from bot logic so automatic replies, governed outbound sending, a Bot API, webhooks, user profiles/memories and built-in commands can run on a personal account without tying the core to one transport.
 
-- **Core (`server/`)** — Fastify 5 + TypeScript on Node.js 24 with built-in `node:sqlite`; owns accounts, contacts, messages, rules, user profiles/memories, commands, outbox, send governance, risk events, Bot tokens and webhooks.
+- **Core (`server/`)** — Fastify 5 + TypeScript on Node.js 24 with built-in `node:sqlite`; owns accounts, contacts, messages, rules, user profiles/memories, commands, the server-side Agent runtime, outbox, send governance, risk events, Bot tokens and webhooks.
 - **Management console (`web/`)** — React 19 + Ant Design console for overview, messages, rules, outbox, risk center, accounts and integrations.
 - **CLI (`cli/`)** — `wx-bridge` terminal entry for saved login, local service start/stop, sending, messages, users, rules and logs; it calls the core admin API.
 - **OneBot v11 gateway** — standard OneBot v11 HTTP API plus forward and reverse WebSocket transports, numeric user/group ID mapping, message events and governed send actions; suitable for NoneBot, Koishi or custom bot frameworks.
 - **Sidecars (`sidecars/`)** — WeChat transport adapters. `sidecars/agent_wechat/` is a Python standard-library sidecar for the pinned MIT Agent WeChat `wx` v4.15.0 native protocol daemon; the core speaks Sidecar Protocol v1 (HTTP + SSE) to it and contains no WeChat protocol implementation.
 - **Scripts (`scripts/`)** — demo and Sidecar Protocol smoke scripts.
 
-> **Before you start**: this is v0.1.0. Automated tests cover the core (53 tests), CLI (10) and native sidecar (13). On 2026-12-25 the native Agent WeChat path was verified on macOS arm64 for QR login, account online, governed outbound through outbox → Governor → sidecar → WeChat, echo ingestion, a real private inbound message triggering an auto-reply, CLI send, CLI `down → up` without re-scanning, and read-only OneBot v11 HTTP/WebSocket calls against the live core (`get_version_info`, `get_login_info`, `get_status`, list queries, lifecycle/heartbeat). **Not yet verified on a real WeChat account**: group @ mention/command triggers, offline/reconnect/risk circuit-breaker/session-expiry drills, in-chat slash commands (automated tests only), and OneBot-triggered outbound sends to a real contact (outbox/governor integration covered by automated tests). The exact status, steps and recording template are in [docs/real-device-test.md](docs/real-device-test.md). Anti-ban rules are heuristics and **cannot guarantee** that an account will not be restricted; see [docs/anti-ban.md](docs/anti-ban.md).
+> **Before you start**: this is v0.1.0. Automated tests cover the core (61 tests), CLI (10) and native sidecar (13). On 2026-12-25 the native Agent WeChat path was verified on macOS arm64 for QR login, account online, governed outbound through outbox → Governor → sidecar → WeChat, echo ingestion, a real private inbound message triggering an auto-reply, CLI send, CLI `down → up` without re-scanning, read-only OneBot v11 HTTP/WebSocket calls against the live core (`get_version_info`, `get_login_info`, `get_status`, list queries, lifecycle/heartbeat), and the live core's `/api/agent/tools` state (disabled without a key, 12 registered tools). **Not yet verified on a real WeChat account**: group @ mention/command triggers, offline/reconnect/risk circuit-breaker/session-expiry drills, in-chat slash commands (automated tests only), OneBot-triggered outbound sends to a real contact, and Agent replies triggered by real WeChat messages. **Not yet executed**: a real DeepSeek/OpenAI API call — the Agent provider loop is covered with a local fake OpenAI-compatible HTTP server and a deterministic mock provider. The exact status, steps and recording template are in [docs/real-device-test.md](docs/real-device-test.md). Anti-ban rules are heuristics and **cannot guarantee** that an account will not be restricted; see [docs/anti-ban.md](docs/anti-ban.md).
 
 ## Features
 
@@ -29,6 +29,7 @@ wx-bridge is a self-hosted personal WeChat bot bridge. It keeps WeChat transport
 - **Owned SQLite user directory**: the core database keeps a `users` table keyed by `(account_id, wxid)` (nickname is only a mutable display cache), maintained by message triggers.
 - **User profiles and memories**: per-user `note`/`tags`/`profile` and `user_memories` stored by `(account_id, wxid)`, isolated per account and user; manageable from CLI/admin API.
 - **Built-in command system**: `/help`, `/whoami`, `/profile`, `/bio`, `/remember`, `/memories`, `/forget`; commands run before rules, replies still go through outbox/Governor, group commands require @mention, and private-data commands are private-chat-only.
+- **Server-side Agent (bot = agent)**: built-in `AgentService` runs an LLM tool loop per conversation with persisted sessions/runs; supports OpenAI-compatible/DeepSeek Chat Completions and a deterministic mock provider. Tools include DSH-style `read`/`write`/`edit`/`glob`/`grep`/`web_fetch` (plus opt-in `bash`) and wx-bridge tools `wx_send_message`/`wx_list_conversations`/`wx_get_messages`/`wx_get_user_profile`/`wx_remember`/`wx_update_profile`. Commands > Agent > rules; only text; group chats require @; agent replies and tool sends still go through outbox/Governor.
 - **Send governance**: every outbound message goes through outbox → Governor — rate limits, per-conversation intervals and reply windows, human-like typing delays, quiet hours, warm-up ramp, duplicate/broadcast blocking, a risk circuit breaker (1h → 4h → 16h → 24h) and manual pause.
 - **Bot integration**: `/api/v1` Bot API (bearer tokens, idempotency keys) plus `message.inbound` / `risk.triggered` webhooks (HMAC-SHA256, retry with backoff, persistent delivery records).
 - **OneBot v11 compatibility**: HTTP API, forward WebSocket and reverse WebSocket; standard `message.private` / `message.group` events, lifecycle/heartbeat, `send_private_msg` / `send_group_msg` / `send_msg` and standard query actions; persistent wxid/group ↔ numeric OneBot ID mapping; sends still pass through outbox/Governor.
@@ -38,13 +39,13 @@ wx-bridge is a self-hosted personal WeChat bot bridge. It keeps WeChat transport
 ## Architecture and constraints
 
 ```text
-CLI (cli/) / console (web/) / Bot API / OneBot v11
+CLI (cli/) / console (web/) / Bot API / OneBot v11 / Agent API
                      │
                      ▼
             Fastify core (server/)
                      │
-   MessageService ──▶ RuleService / CommandService
-                     │        OneBot v11 gateway (HTTP / WS)
+   MessageService ──▶ RuleService / CommandService / AgentService
+                     │        OneBot v11 gateway (HTTP / WS)   AgentService ─▶ LLM provider + tools
                      │
                      ▼
              OutboxService.enqueue
@@ -57,7 +58,7 @@ CLI (cli/) / console (web/) / Bot API / OneBot v11
    sidecars/agent_wechat ─▶ Agent WeChat wx daemon ─▶ WeChat
 ```
 
-- **Single outbound path**: rule replies, command replies, Bot API and console sends all enter `outbox → SendScheduler → SendGovernor → adapter`; neither adapters nor routes send directly.
+- **Single outbound path**: rule replies, command replies, Agent final replies, Agent `wx_send_message` tool calls, Bot API and console sends all enter `outbox → SendScheduler → SendGovernor → adapter`; neither adapters nor routes send directly.
 - **Boundaries**: adapters only transport. Business state changes, rate decisions and persistence belong to domain services, `SendGovernor` and SQLite repositories; routes validate input and call services.
 - **Formal console**: the web UI contains no demo/simulation panel. The mock adapter is a server-gated development option (`WX_BRIDGE_ENABLE_MOCK=1`, on by default in development); `npm run demo` runs a temporary data directory with a mock account and never connects to WeChat.
 - **Secrets and evidence**: never commit real `ADMIN_TOKEN`, Bot tokens, webhook secrets, sidecar API keys, database files or chat logs. Tests and docs must distinguish executed checks from unexecuted ones; real-device records are kept in [docs/real-device-test.md](docs/real-device-test.md).
@@ -119,6 +120,23 @@ npm run cli -- onebot --show-token   # print HTTP/WS endpoints and the dedicated
 
 Send actions (`send_private_msg`, `send_group_msg`, `send_msg`) only enqueue through the governed outbox; rich media and group-management actions are not supported. See [OneBot v11 guide](docs/onebot.md) for events, ID ranges, supported actions and limitations.
 
+### Agent server (bot = agent)
+
+The Fastify core can run the bot itself as a server-side agent with tools:
+
+```bash
+export WX_BRIDGE_AGENT_API_KEY='<model-api-key>'   # setting a key auto-enables the Agent; default provider: DeepSeek API
+npm run build
+npm start                                           # or: npm run cli -- up (inherits environment variables)
+```
+
+- Admin API: `GET /api/agent/tools`, `POST /api/agent/chat`, `GET /api/agent/sessions`, `GET /api/agent/sessions/:id/messages`, `POST /api/agent/sessions/:id/reset`, `GET /api/agent/runs/:id`
+- Tools: DSH-style `read`/`write`/`edit`/`glob`/`grep`/`web_fetch` plus opt-in `bash`, and wx-bridge tools `wx_send_message`/`wx_list_conversations`/`wx_get_messages`/`wx_get_user_profile`/`wx_remember`/`wx_update_profile`
+- Environment: `WX_BRIDGE_AGENT_PROVIDER` (`openai` default / `mock`), `WX_BRIDGE_AGENT_MODEL`, `WX_BRIDGE_AGENT_BASE_URL`, `WX_BRIDGE_AGENT_TOOLS` (`all` adds `bash`), `WX_BRIDGE_AGENT_ALLOWED_WXIDS`, `WX_BRIDGE_AGENT_WORKSPACE`
+- Precedence: built-in commands → Agent → auto-reply rules; final Agent answers and tool sends are enqueued through outbox/Governor
+
+See [Agent guide](docs/agent.md) for configuration, API shapes, sessions, tools and limitations.
+
 ### Docker
 
 ```bash
@@ -154,6 +172,7 @@ Webhook requests carry `X-WxBridge-Signature: sha256=HMAC_SHA256(secret, timesta
 - [wx-bridge CLI](cli/README.md) — terminal workflow: saved login, up/down, send, messages, users, rules, logs
 - [Architecture](docs/architecture.md) — components, data flow, state machines, schema, API reference
 - [OneBot v11 guide](docs/onebot.md) — HTTP/WebSocket endpoints, events, actions, ID mapping and framework integration
+- [Server-side Agent guide](docs/agent.md) — LLM providers, sessions/runs, DSH-style and wx-bridge tools, Agent API and limits
 - [Anti-ban & send governance](docs/anti-ban.md) — policy values, decision order, circuit breaker, best practices and limits
 - [Sidecar Protocol v1](docs/sidecar-protocol.md) — build or attach your own sidecar
 - [Deployment & operations](docs/deployment.md) — Docker, systemd, reverse proxy, backups, troubleshooting
@@ -183,11 +202,11 @@ npm run smoke:sidecar  # Sidecar Protocol smoke script
 cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py  # native sidecar tests (13 tests)
 ```
 
-Current automated baseline: 53 server tests + 10 CLI tests + 13 sidecar tests, with `npm run typecheck` and `npm run build` passing. Real WeChat checks are tracked separately in [docs/real-device-test.md](docs/real-device-test.md); automated coverage is not a claim of real-device verification.
+Current automated baseline: 61 server tests + 10 CLI tests + 13 sidecar tests, with `npm run typecheck` and `npm run build` passing. Real WeChat checks are tracked separately in [docs/real-device-test.md](docs/real-device-test.md); automated coverage is not a claim of real-device verification.
 
 The default development branch is `dev`; `main` is the main branch and `origin` is the remote. Local commits use `<type>: <中文说明>` and are not pushed without authorization.
 
-The project follows the SDD governance structure in [AGENTS.md](AGENTS.md) (`constitution/`, `specs/`, `.ai/`). The current spec lives at [`specs/spec-001-wx-bridge-core/`](specs/spec-001-wx-bridge-core/spec.md); later additions (CLI, Agent WeChat native sidecar, self-owned SQLite user directory, user profiles/memories and command system) are documented in this README, [cli/README.md](cli/README.md) and [docs/architecture.md](docs/architecture.md).
+The project follows the SDD governance structure in [AGENTS.md](AGENTS.md) (`constitution/`, `specs/`, `.ai/`). The current spec lives at [`specs/spec-001-wx-bridge-core/`](specs/spec-001-wx-bridge-core/spec.md); later additions (CLI, Agent WeChat native sidecar, self-owned SQLite user directory, user profiles/memories and command system, OneBot v11 gateway, server-side Agent) are documented in this README, [cli/README.md](cli/README.md) and [docs/architecture.md](docs/architecture.md).
 
 ## Contributing & security
 

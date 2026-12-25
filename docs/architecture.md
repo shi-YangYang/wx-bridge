@@ -37,7 +37,7 @@ wx-bridge 是一个单进程、自托管的 Node.js 服务，前端为同源托�
                        └──────────────────────────┘
 ```
 
-`server/src/db/` 使用 Node 24 内置 `node:sqlite`（`DatabaseSync`，WAL，外键开启）；迁移为 `PRAGMA user_version` 驱动的有序 SQL 列表（`migrations.ts`），每个迁移在事务中执行。数据库文件默认 `data/wx-bridge.sqlite`（CLI 管理时为 `~/.local/share/wx-bridge/core/wx-bridge.sqlite`）。当前 schema 版本 5（v2 新增 `rule_once` 表与 `webhook_deliveries.next_attempt_at` 持久化重试计划；v3 新增以 `(account_id, wxid)` 为主键的 `users` 用户目录、旧消息回填与消息插入触发器；v4 新增 `users` 的 `note/tags_json/profile_json` 与 `user_memories` 用户记忆表；v5 新增 `onebot_entities` OneBot v11 数字 ID 映射表）。
+`server/src/db/` 使用 Node 24 内置 `node:sqlite`（`DatabaseSync`，WAL，外键开启）；迁移为 `PRAGMA user_version` 驱动的有序 SQL 列表（`migrations.ts`），每个迁移在事务中执行。数据库文件默认 `data/wx-bridge.sqlite`（CLI 管理时为 `~/.local/share/wx-bridge/core/wx-bridge.sqlite`）。当前 schema 版本 6（v2 新增 `rule_once` 表与 `webhook_deliveries.next_attempt_at` 持久化重试计划；v3 新增以 `(account_id, wxid)` 为主键的 `users` 用户目录、旧消息回填与消息插入触发器；v4 新增 `users` 的 `note/tags_json/profile_json` 与 `user_memories` 用户记忆表；v5 新增 `onebot_entities` OneBot v11 数字 ID 映射表；v6 新增 `agent_sessions`、`agent_messages`、`agent_runs`）。
 
 ## 2. 关键数据流
 
@@ -129,6 +129,9 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 | `users` | 自有用户目录与画像（wxid 主键、昵称缓存、首末出现时间、消息数、备注、标签、扩展画像 JSON） | 主键 `(account_id, wxid)`，账号级联删除；消息插入触发器自动维护统计 |
 | `user_memories` | 用户级记忆（可选 key、内容、来源 command/api/cli/system） | 主键 `id`；`(account_id, wxid, key)` 部分唯一索引；按 `(account_id, wxid, updated_at)` 查询；用户删除级联 |
 | `onebot_entities` | OneBot v11 数字 ID ↔ wxid / 群会话 ID 映射 | 主键 `onebot_id`；唯一 `(account_id, entity_type, entity_id)`；账号级联删除 |
+| `agent_sessions` | 每个 `(account_id, conversation_id)` 一个服务端 Agent 会话 | 主键 `id`；唯一 `(account_id, conversation_id)`；账号级联删除 |
+| `agent_messages` | Agent 会话消息（user/assistant/tool 与 tool_calls） | 主键 `id`；`(session_id, created_at)`；会话级联删除 |
+| `agent_runs` | 每次 Agent 运行（输入、状态、回复、错误、步数、outbox、投递错误） | 主键 `id`；`(session_id, created_at)`、`(status, created_at)`；会话级联删除 |
 | `messages` | 已发生的入站/出站消息（出站仅成功发送时写入） | 唯一 `(account_id, external_id)` 部分索引；`(account_id, conversation_id, created_at)`；`created_at` |
 | `rules` | 自动回复规则 | 主键 `id` |
 | `rule_hits` | 规则命中历史（冷却/日上限/一次性判定依据） | `(rule_id, conversation_id, hit_at)`、`(rule_id, hit_at)`，规则级联删除 |
@@ -199,6 +202,20 @@ OneBot v11（OneBot Access Token；详见 [onebot.md](onebot.md)）：
 
 OneBot 事件由 `EventBus` 的入站 `message` 事件转换（`message.private` / `message.group`）；动作包括
 `send_private_msg` / `send_group_msg` / `send_msg`、查询类动作与已读 `get_msg`，详见专用文档。
+
+服务端 Agent（管理端认证；详见 [agent.md](agent.md)）：
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /api/agent/tools` | Agent 启用状态、provider/model 与工具定义 |
+| `POST /api/agent/chat` | 同步运行一次 Agent；可传 `deliver` 决定是否将最终回复入队 |
+| `GET /api/agent/sessions`、`GET /api/agent/sessions/:id/messages`、`POST /api/agent/sessions/:id/reset` | 会话列表、消息历史与删除重置 |
+| `GET /api/agent/runs/:id` | 单次运行状态与投递信息 |
+
+入站优先级为：内置命令 → AgentService → RuleService。Agent 在 provider 可用时只接受文本入站；群聊需 @，
+同一 `(accountId, conversationId)` 串行运行；最终回复与 `wx_send_message` 工具都调用
+`OutboxService.enqueue(source=api)`，不新增发送旁路。工具注册表位于 `server/src/agent/`，包含 DSH 风格
+`read/write/edit/glob/grep/web_fetch`、可选 `bash` 和 wx-bridge 的 `wx_*` 工具；默认不启用 `bash`。
 
 错误统一格式：`{ "error": { "code": "机器可读码", "message": "中文说明", "details"?: … } }`。常见状态码：400 缺少参数、401 未认证、404 不存在、409 账号暂停/停用或队列状态不允许、422 校验失败（zod）、429 守卫拦截（`details.outboxId` 指向被拦截的 outbox 记录）。
 

@@ -89,6 +89,17 @@ export const memoryCreateSchema = z.object({
   source: z.enum(['command', 'api', 'cli', 'system']).optional().default('api'),
 });
 
+export const agentChatSchema = z.object({
+  accountId: z.string().trim().min(1).optional(),
+  conversationId: z.string().trim().min(1).max(200),
+  conversationType: z.enum(['private', 'group']).optional(),
+  senderId: z.string().trim().min(1).max(200).optional(),
+  senderName: z.string().trim().max(200).nullable().optional(),
+  text: z.string().trim().min(1).max(20000),
+  deliver: z.boolean().optional(),
+  messageId: z.string().trim().max(200).nullable().optional(),
+});
+
 export const webhookCreateSchema = z.object({
   url: httpUrlSchema,
   events: z.array(z.enum(WEBHOOK_EVENTS)).min(1).optional().default(['message.inbound']),

@@ -8,6 +8,7 @@ import { MockAdapter } from './adapters/mock.js';
 import { SidecarAdapter } from './adapters/sidecar.js';
 import { SendScheduler } from './governor/scheduler.js';
 import { AccountService } from './services/accounts.js';
+import { AgentService } from './services/agent.js';
 import { CommandService } from './services/commands.js';
 import { EventBus } from './services/events.js';
 import { InsightsService } from './services/insights.js';
@@ -42,6 +43,7 @@ export class Bridge {
   readonly rules: RuleService;
   readonly users: UserService;
   readonly commands: CommandService;
+  readonly agent: AgentService;
   readonly tokens: TokenService;
   readonly webhooks: WebhookService;
   readonly mock: MockAdapter;
@@ -64,6 +66,17 @@ export class Bridge {
     this.rules = new RuleService(this.db, this.clock, this.events, this.accounts, this.outbox, this.config);
     this.users = new UserService(this.db, this.clock, this.events);
     this.commands = new CommandService(this.accounts, this.users, this.outbox, this.clock, this.config, this.events);
+    this.agent = new AgentService({
+      db: this.db,
+      clock: this.clock,
+      config: this.config,
+      accounts: this.accounts,
+      messages: this.messages,
+      users: this.users,
+      outbox: this.outbox,
+      events: this.events,
+      logger: this.logger,
+    });
     this.tokens = new TokenService(this.db, this.clock);
     this.webhooks = new WebhookService(this.db, this.clock, this.config, this.events, this.logger);
     this.mock = new MockAdapter(this.config);
@@ -78,6 +91,7 @@ export class Bridge {
       this.messages,
       this.rules,
       this.commands,
+      this.agent,
       this.webhooks,
       this.clock,
       this.config,
@@ -108,6 +122,7 @@ export class Bridge {
   /** 启动前复位上次进程遗留的 sending 状态并连接所有启用账号。 */
   async init(): Promise<void> {
     this.outbox.resetStuckSending(this.clock.now());
+    this.agent.recoverInterruptedRuns();
     // 恢复崩溃/重启前未终态的 Webhook 投递（按库中 next_attempt_at 调度重试）
     this.webhooks.recoverPending();
     await this.runtime.startAll();
