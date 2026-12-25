@@ -1,0 +1,815 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+wx-bridge Sidecar Protocol v1 适配器：Agent WeChat 原生协议（MIT，Rust）。
+
+Agent WeChat 的 `wx` CLI/daemon 负责真实微信协议；本进程只把它的 CLI JSON 流
+翻译成 wx-bridge Sidecar Protocol v1：
+
+    python3 agent_wechat_sidecar.py \\
+      --wx-bin /path/to/wx --account wxbridge \\
+      --server-url http://127.0.0.1:18990 --token-file /path/to/agent-wechat.token \\
+      --port 8791 --api-key "<SIDE CAR KEY>"
+
+端点（由 wx-bridge 核心主动连接）：
+    GET  /health    健康检查 + 账号信息
+    GET  /events    SSE：message / status
+    POST /messages  发送文本（经 wx messages send）
+
+只依赖 Python 标准库；不保存、不打印 wx API token 或消息内容到文件。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PROTOCOL_VERSION = "1.0"
+DRIVER_NAME = "agent-wechat"
+
+# Agent WeChat message.type -> Sidecar message.kind
+MESSAGE_TYPE_KIND = {
+    1: "text",
+    3: "image",
+    34: "voice",
+    43: "video",
+    49: "file",
+}
+
+
+def stderr_log(*parts) -> None:
+    print("[agent-wechat-sidecar]", *parts, file=sys.stderr, flush=True)
+
+
+def format_sse(event: str, data: dict) -> str:
+    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    return "event: {}\ndata: {}\n\n".format(event, payload)
+
+
+class EventHub:
+    """把 watcher 线程的事件广播给所有 SSE 客户端。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._subscribers = []
+
+    def subscribe(self):
+        q = queue.Queue(maxsize=1000)
+        with self._lock:
+            self._subscribers.append(q)
+        return q
+
+    def unsubscribe(self, q) -> None:
+        with self._lock:
+            if q in self._subscribers:
+                self._subscribers.remove(q)
+
+    def publish(self, event: str, data: dict) -> None:
+        frame = format_sse(event, data)
+        with self._lock:
+            subscribers = list(self._subscribers)
+        for q in subscribers:
+            try:
+                q.put_nowait(frame)
+            except queue.Full:
+                # 慢消费者：丢弃最旧一帧，避免 watcher 阻塞。
+                try:
+                    q.get_nowait()
+                    q.put_nowait(frame)
+                except Exception:
+                    pass
+
+
+class SidecarSendError(Exception):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class CliFailure(Exception):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def parse_json_output(text: str) -> dict:
+    """解析 wx --json 的输出；忽略 JSON 后面的回执提示行。"""
+    stripped = (text or "").lstrip("\ufeff \t\r\n")
+    if not stripped:
+        raise ValueError("empty CLI output")
+    value, _ = json.JSONDecoder().raw_decode(stripped)
+    if not isinstance(value, dict):
+        raise ValueError("CLI output is not a JSON object")
+    return value
+
+
+def classify_error(code: str, message: str) -> str:
+    """把 wx 错误码/文案映射到 Sidecar Protocol v1 的错误分类。"""
+    raw = "{} {}".format(code or "", message or "")
+    lower = raw.lower()
+    if any(
+        marker in lower
+        for marker in (
+            "rate_limit",
+            "rate limit",
+            "ratelimit",
+            "risk",
+            "verification",
+            "captcha",
+            "风控",
+            "频繁",
+            "验证",
+            "限制",
+            "异常",
+        )
+    ):
+        return "risk"
+    if any(
+        marker in lower
+        for marker in (
+            "not_authenticated",
+            "authentication_required",
+            "login_required",
+            "login_expired",
+            "session_expired",
+            "not_connected",
+            "disconnected",
+            "offline",
+            "account_not_online",
+            "connection_refused",
+            "daemon_unavailable",
+            "未登录",
+            "离线",
+            "登录",
+        )
+    ):
+        return "offline"
+    if any(
+        marker in lower
+        for marker in (
+            "unsupported",
+            "not_supported",
+            "not supported",
+            "不支持",
+        )
+    ):
+        return "unsupported"
+    if any(
+        marker in lower
+        for marker in (
+            "invalid",
+            "bad_request",
+            "not_found",
+            "unknown_thread",
+            "unknown_chat",
+            "recipient",
+            "参数",
+            "不存在",
+            "找不到",
+            "无效",
+        )
+    ):
+        return "invalid"
+    return "transient"
+
+
+def parse_timestamp(value) -> int:
+    """把 Agent WeChat 的 ISO-8601 时间转为 Unix 毫秒。"""
+    if isinstance(value, (int, float)):
+        # 兼容秒或毫秒时间戳
+        return int(value * 1000) if value < 10_000_000_000 else int(value)
+    if isinstance(value, str) and value:
+        text = value.replace("Z", "+00:00")
+        try:
+            return int(datetime.fromisoformat(text).timestamp() * 1000)
+        except Exception:
+            pass
+    return int(time.time() * 1000)
+
+
+def convert_message(
+    message: dict,
+    account_nickname: str = "",
+    conversation_name: str = "",
+    sender_name: str = "",
+) -> dict:
+    """把 Agent WeChat 的 stored message 转为 Sidecar message 事件。"""
+    thread_id = str(message.get("threadId") or message.get("peerId") or "").strip()
+    conversation_type = "group" if thread_id.endswith("@chatroom") else "private"
+    sender_id = str(message.get("senderId") or thread_id)
+    direction = str(message.get("direction") or "").lower()
+    content = message.get("body") or ""
+    if not isinstance(content, str):
+        content = str(content)
+    mentions = message.get("mentions")
+    mentions = mentions if isinstance(mentions, dict) else {}
+    # Agent WeChat 用 mentions.self 表示是否 @ 了账号本人。Sidecar Protocol v1
+    # 约定群聊正文保留 @昵称；若正文没有展开 @ 文本，则补上，保证核心的群聊
+    # @ 提及判定与规则引擎能工作。只对 mentions.self=true 的消息这样做。
+    if (
+        conversation_type == "group"
+        and mentions.get("self") is True
+        and account_nickname
+        and ("@" + account_nickname) not in content
+    ):
+        content = "@" + account_nickname + " " + content
+    external_id = str(message.get("id") or message.get("serverId") or "")
+    return {
+        "externalId": external_id or None,
+        "conversationId": thread_id,
+        "conversationName": conversation_name or thread_id,
+        "conversationType": conversation_type,
+        "senderId": sender_id,
+        "senderName": sender_name or (conversation_name or sender_id),
+        "kind": MESSAGE_TYPE_KIND.get(message.get("type"), "other"),
+        "content": content,
+        "isSelf": direction == "outgoing",
+        "timestamp": parse_timestamp(message.get("createdAt")),
+    }
+
+
+class AgentWechatDriver:
+    """通过 `wx --json` CLI 驱动 Agent WeChat daemon。"""
+
+    name = DRIVER_NAME
+
+    def __init__(
+        self,
+        hub: EventHub,
+        wx_bin: str = "wx",
+        server_url: str = "http://127.0.0.1:18990",
+        token_file: str = "",
+        account: str = "wxbridge",
+        cursor_file: str = "",
+        poll_interval: float = 4.0,
+        command_timeout: float = 15.0,
+    ) -> None:
+        self.hub = hub
+        self.wx_bin = wx_bin
+        self.server_url = server_url
+        self.token_file = token_file
+        self.account = account
+        self.cursor_file = cursor_file
+        self.poll_interval = poll_interval
+        self.command_timeout = command_timeout
+
+        self._stop_event = threading.Event()
+        self._threads = []
+        self._watch_proc = None
+        self._cli_lock = threading.Lock()
+
+        self._online = False
+        self._status_key = None
+        self._me_cache = None  # (wxid, nickname, fetched_at)
+        self._chats = {}
+        self._chats_at = 0.0
+        self._contact_names = {}
+        self._names_lock = threading.Lock()
+
+    # ---- CLI 调用 ---------------------------------------------------------
+    def _command(self, args, use_account=True):
+        cmd = [self.wx_bin, "--json"] + list(args)
+        if use_account and self.account:
+            cmd += ["--account", self.account]
+        if self.server_url:
+            cmd += ["--server", self.server_url]
+        if self.token_file:
+            cmd += ["--token-file", self.token_file]
+        return cmd
+
+    def _run_json(self, args, use_account=True, timeout=None):
+        """执行 wx CLI 并解析 JSON。返回 (payload, returncode)。"""
+        timeout = timeout or self.command_timeout
+        cmd = self._command(args, use_account)
+        try:
+            proc = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            raise CliFailure("transient", "wx 命令超时（{} 秒）".format(timeout))
+        except Exception as exc:
+            raise CliFailure("offline", "无法执行 wx：{}".format(exc))
+        payload = None
+        try:
+            payload = parse_json_output(proc.stdout)
+        except Exception:
+            payload = None
+        err = payload.get("error") if isinstance(payload, dict) else None
+        if proc.returncode != 0 or err:
+            if isinstance(err, dict):
+                code = str(err.get("code") or "unknown")
+                message = str(err.get("message") or err)
+            else:
+                code = "unknown"
+                message = (proc.stderr or proc.stdout or "wx 命令失败（exit {}）".format(proc.returncode)).strip()
+            raise CliFailure(code, message[:800])
+        if payload is None:
+            message = (proc.stderr or proc.stdout or "wx 返回了非 JSON 内容").strip()
+            raise CliFailure("transient", message[:800])
+        return payload, proc.returncode
+
+    # ---- 账号信息与名称缓存 ------------------------------------------------
+    def _auth_status(self):
+        try:
+            payload, _ = self._run_json(["auth", "status"], timeout=min(6.0, self.command_timeout))
+            return payload
+        except CliFailure:
+            return None
+
+    def _nickname(self, wxid: str = "") -> str:
+        now = time.time()
+        if self._me_cache and now - self._me_cache[2] < 600 and (not wxid or self._me_cache[0] == wxid):
+            return self._me_cache[1] or ""
+        try:
+            payload, _ = self._run_json(["me", "get"], timeout=min(8.0, self.command_timeout))
+            own = str(payload.get("username") or wxid or "")
+            nickname = str(payload.get("nickname") or "")
+            self._me_cache = (own, nickname, now)
+            return nickname
+        except CliFailure:
+            return self._me_cache[1] if self._me_cache else ""
+
+    def _live_info(self):
+        status = self._auth_status()
+        if not status or status.get("authenticated") is not True or status.get("connection") != "online":
+            return None
+        wxid = str(status.get("ownUsername") or "")
+        info = {"wxid": wxid} if wxid else {}
+        nickname = self._nickname(wxid)
+        if nickname:
+            info["nickname"] = nickname
+        return info
+
+    def health(self):
+        info = self._live_info()
+        if info is None:
+            return False, {}
+        return True, info
+
+    def info(self) -> dict:
+        info = self._live_info()
+        return info or {}
+
+    def _refresh_chats(self):
+        now = time.time()
+        if now - self._chats_at < 30:
+            return
+        try:
+            payload, _ = self._run_json(["chats", "list", "--limit", "300"], timeout=min(10.0, self.command_timeout))
+            chats = {}
+            for item in payload.get("items") or []:
+                cid = str(item.get("id") or "")
+                name = item.get("displayName") or item.get("name")
+                if cid and name:
+                    chats[cid] = str(name)
+            with self._names_lock:
+                # 保留先前已知的名称，增量更新本次结果
+                self._chats.update(chats)
+                self._chats_at = now
+        except CliFailure:
+            pass
+
+    def _display_name(self, ident: str) -> str:
+        if not ident:
+            return ""
+        if ident == "filehelper":
+            return "文件传输助手"
+        with self._names_lock:
+            if ident in self._chats:
+                return self._chats[ident]
+            if ident in self._contact_names:
+                return self._contact_names[ident]
+        self._refresh_chats()
+        with self._names_lock:
+            if ident in self._chats:
+                return self._chats[ident]
+        try:
+            payload, _ = self._run_json(["contacts", "get", ident], timeout=min(8.0, self.command_timeout))
+            name = str(payload.get("displayName") or payload.get("remark") or payload.get("nickname") or "")
+            if name:
+                with self._names_lock:
+                    self._contact_names[ident] = name
+                return name
+        except CliFailure:
+            pass
+        return ident
+
+    # ---- 入站消息 ----------------------------------------------------------
+    def _fetch_message(self, message_id: str):
+        for attempt in range(4):
+            try:
+                payload, _ = self._run_json(["messages", "get", message_id], timeout=min(10.0, self.command_timeout))
+                if payload.get("id"):
+                    return payload
+            except CliFailure:
+                pass
+            if self._stop_event.wait(0.3 * (attempt + 1)):
+                break
+        return None
+
+    def _publish_message(self, message: dict) -> None:
+        thread_id = str(message.get("threadId") or message.get("peerId") or "").strip()
+        sender_id = str(message.get("senderId") or thread_id)
+        conversation_type = "group" if thread_id.endswith("@chatroom") else "private"
+        own_nickname = self._nickname()
+        nickname = own_nickname if conversation_type == "group" else ""
+        conversation_name = self._display_name(thread_id)
+        if str(message.get("direction") or "").lower() == "outgoing":
+            # 自己发出的回声：senderName 应是账号昵称，不是聊天对象名称。
+            sender_name = own_nickname or sender_id
+        elif conversation_type == "group" and sender_id != thread_id:
+            sender_name = self._display_name(sender_id)
+            if sender_name == sender_id:
+                sender_name = sender_id
+        else:
+            sender_name = conversation_name
+        event = convert_message(message, nickname, conversation_name, sender_name)
+        if not event.get("conversationId"):
+            return
+        self.hub.publish("message", event)
+
+    def _watch_loop(self) -> None:
+        failures = 0
+        while not self._stop_event.is_set():
+            args = ["messages", "watch"]
+            if self.cursor_file:
+                args += ["--cursor-file", self.cursor_file]
+            cmd = self._command(args)
+            proc = None
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                )
+                self._watch_proc = proc
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    if self._stop_event.is_set():
+                        break
+                    line = line.strip()
+                    if not line.startswith("{"):
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except Exception:
+                        continue
+                    if event.get("kind") != "message.committed":
+                        continue
+                    data = event.get("data") or {}
+                    message_id = data.get("messageId")
+                    if not message_id:
+                        continue
+                    message = self._fetch_message(str(message_id))
+                    if message is None:
+                        stderr_log("warn: 无法读取事件对应消息", str(message_id)[:24])
+                        continue
+                    try:
+                        self._publish_message(message)
+                    except Exception as exc:
+                        stderr_log("warn: 转换消息失败：{}".format(exc))
+                    failures = 0
+            except Exception as exc:
+                if not self._stop_event.is_set():
+                    stderr_log("warn: 消息监听进程异常：{}".format(exc))
+            finally:
+                if proc is not None:
+                    if proc.poll() is None:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=3)
+                        except Exception:
+                            proc.kill()
+                    try:
+                        if proc.stderr is not None:
+                            tail = proc.stderr.read().strip()
+                            if tail and not self._stop_event.is_set():
+                                stderr_log("warn: 消息监听已退出：", tail.splitlines()[-1][:240])
+                    except Exception:
+                        pass
+                    for stream in (proc.stdout, proc.stderr):
+                        try:
+                            if stream is not None:
+                                stream.close()
+                        except Exception:
+                            pass
+                self._watch_proc = None
+            if self._stop_event.is_set():
+                break
+            failures += 1
+            delay = min(1.0 * (2 ** min(failures - 1, 4)), 10.0)
+            if self._stop_event.wait(delay):
+                break
+
+    def _status_loop(self) -> None:
+        failures = 0
+        while not self._stop_event.is_set():
+            info = self._live_info()
+            if info is not None:
+                failures = 0
+                online = True
+            else:
+                failures += 1
+                online = self._online and failures < 2
+                if not online:
+                    info = {}
+            key = (online, (info or {}).get("wxid"), (info or {}).get("nickname"))
+            if key != self._status_key:
+                self._status_key = key
+                payload = {"online": online}
+                payload.update(info or {})
+                self.hub.publish("status", payload)
+            self._online = online
+            if self._stop_event.wait(self.poll_interval):
+                break
+
+    # ---- 生命周期 ----------------------------------------------------------
+    def start(self) -> None:
+        self._stop_event.clear()
+        for target, name in ((self._watch_loop, "agent-wechat-watch"), (self._status_loop, "agent-wechat-status")):
+            thread = threading.Thread(target=target, name=name, daemon=True)
+            thread.start()
+            self._threads.append(thread)
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        proc = self._watch_proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+    # ---- 发送 --------------------------------------------------------------
+    def send(self, conversation_id: str, content: str, request_id: str = "") -> dict:
+        args = ["messages", "send", conversation_id, "--text", content]
+        if request_id:
+            args += ["--idempotency-key", str(request_id)[:200]]
+        try:
+            payload, _ = self._run_json(args, timeout=min(12.0, self.command_timeout))
+        except CliFailure as exc:
+            raise SidecarSendError(classify_error(exc.code, exc.message), exc.message)
+        state = str(payload.get("state") or "").lower()
+        if payload.get("errorCode") or state in ("failed", "rejected", "cancelled", "canceled"):
+            message = str(payload.get("errorCode") or payload.get("error") or "wx 发送失败（state={}）".format(state or "未知"))
+            raise SidecarSendError(classify_error(str(payload.get("errorCode") or ""), message), message)
+        message_id = payload.get("serverId") or payload.get("id") or payload.get("localMessageId")
+        if not message_id:
+            raise SidecarSendError("transient", "wx 已返回但缺少可用的消息 ID")
+        return {"messageId": str(message_id)}
+
+
+# --------------------------------------------------------------------------- #
+# HTTP 服务
+# --------------------------------------------------------------------------- #
+
+
+class SidecarApp:
+    def __init__(self, driver, api_key: str = "", host: str = "127.0.0.1", port: int = 8791) -> None:
+        self.driver = driver
+        self.hub = driver.hub
+        self.api_key = api_key
+        self.host = host
+        self.port = port
+        self.httpd = None
+        self._thread = None
+        self._stop_event = threading.Event()
+
+    def _authorized(self, header_value) -> bool:
+        if not self.api_key:
+            return True
+        if not header_value:
+            return False
+        # 常量时间比较，避免简单计时旁路
+        import hmac
+        return hmac.compare_digest(header_value.strip(), "Bearer {}".format(self.api_key))
+
+    def make_handler(self):
+        app = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, fmt, *args):
+                return
+
+            def _send_json(self, status: int, body: dict) -> None:
+                raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(raw)
+                self.close_connection = True
+
+            def _check_auth(self) -> bool:
+                if app._authorized(self.headers.get("Authorization")):
+                    return True
+                self._send_json(401, {"ok": False, "error": {"code": "invalid", "message": "unauthorized"}})
+                return False
+
+            def do_GET(self):
+                path = self.path.split("?", 1)[0]
+                if path == "/health":
+                    if not self._check_auth():
+                        return
+                    try:
+                        healthy, account = app.driver.health()
+                    except Exception as exc:
+                        healthy, account = False, {}
+                        stderr_log("warn: health 检查失败：{}".format(exc))
+                    if not healthy:
+                        self._send_json(503, {
+                            "ok": False,
+                            "version": PROTOCOL_VERSION,
+                            "driver": app.driver.name,
+                            "error": {"code": "offline", "message": "Agent WeChat 账号未在线或 daemon 不可用"},
+                        })
+                        return
+                    self._send_json(200, {
+                        "ok": True,
+                        "version": PROTOCOL_VERSION,
+                        "driver": app.driver.name,
+                        "account": account or {},
+                    })
+                    return
+                if path == "/events":
+                    if not self._check_auth():
+                        return
+                    self._serve_events()
+                    return
+                self._send_json(404, {"ok": False, "error": {"code": "unsupported", "message": "not found"}})
+
+            def _serve_events(self):
+                q = app.hub.subscribe()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                try:
+                    self.wfile.write(b": connected\n\n")
+                    self.wfile.flush()
+                    while not app._stop_event.is_set():
+                        try:
+                            frame = q.get(timeout=15)
+                        except queue.Empty:
+                            self.wfile.write(b": ping\n\n")
+                            self.wfile.flush()
+                            continue
+                        self.wfile.write(frame.encode("utf-8"))
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                    pass
+                finally:
+                    app.hub.unsubscribe(q)
+
+            def do_POST(self):
+                path = self.path.split("?", 1)[0]
+                if path != "/messages":
+                    self._send_json(404, {"ok": False, "error": {"code": "unsupported", "message": "not found"}})
+                    return
+                if not self._check_auth():
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    raw = self.rfile.read(length) if length > 0 else b"{}"
+                    body = json.loads(raw.decode("utf-8") or "{}")
+                except Exception:
+                    self._send_json(400, {"ok": False, "error": {"code": "invalid", "message": "invalid JSON body"}})
+                    return
+                conversation_id = str(body.get("conversationId") or "").strip()
+                content = body.get("content")
+                content = content if isinstance(content, str) else ""
+                kind = body.get("kind") or "text"
+                if not conversation_id or not content:
+                    self._send_json(200, {"ok": False, "error": {"code": "invalid", "message": "conversationId 与 content 不能为空"}})
+                    return
+                if kind != "text":
+                    self._send_json(200, {"ok": False, "error": {"code": "unsupported", "message": "仅支持发送文本消息"}})
+                    return
+                try:
+                    result = app.driver.send(conversation_id, content, str(body.get("requestId") or ""))
+                    self._send_json(200, {"ok": True, **(result or {})})
+                except SidecarSendError as exc:
+                    self._send_json(200, {"ok": False, "error": {"code": exc.code, "message": exc.message}})
+                except Exception as exc:
+                    self._send_json(200, {"ok": False, "error": {"code": "transient", "message": str(exc)}})
+
+        return Handler
+
+    def start_background(self) -> None:
+        self.driver.start()
+        self.httpd = ThreadingHTTPServer((self.host, self.port), self.make_handler())
+        self.httpd.daemon_threads = True
+        self.port = self.httpd.server_address[1]
+        self._thread = threading.Thread(target=self.httpd.serve_forever, name="agent-wechat-http", daemon=True)
+        self._thread.start()
+
+    def serve_forever(self) -> None:
+        self.start_background()
+        print(
+            "[agent-wechat-sidecar] 已启动：http://{}:{}  driver={}  account={}  鉴权={}".format(
+                self.host, self.port, self.driver.name, getattr(self.driver, "account", "-"),
+                "已启用" if self.api_key else "未启用",
+            ),
+            flush=True,
+        )
+        try:
+            while not self._stop_event.wait(0.5):
+                pass
+        finally:
+            self.stop()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        try:
+            self.driver.stop()
+        except Exception:
+            pass
+        if self.httpd is not None:
+            try:
+                self.httpd.shutdown()
+                self.httpd.server_close()
+            except Exception:
+                pass
+            self.httpd = None
+
+
+def default_cursor_file() -> str:
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "wx-bridge-agent-wechat", "cursor")
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(
+        description="wx-bridge Sidecar Protocol v1 适配器（Agent WeChat 原生协议 / MIT Rust）"
+    )
+    parser.add_argument("--wx-bin", default=os.environ.get("AGENT_WECHAT_BIN", "wx"), help="Agent WeChat `wx` 可执行文件路径")
+    parser.add_argument("--server-url", default=os.environ.get("AGENT_WECHAT_URL", "http://127.0.0.1:18990"), help="Agent WeChat daemon URL")
+    parser.add_argument("--token-file", default=os.environ.get("AGENT_WECHAT_TOKEN_FILE", ""), help="wx daemon API token 文件（也给 wx CLI 用；也可用 AGENT_WECHAT_TOKEN 环境变量）")
+    parser.add_argument("--account", default=os.environ.get("AGENT_WECHAT_ACCOUNT", "wxbridge"), help="Agent WeChat 账号 ID 或 alias")
+    parser.add_argument("--cursor-file", default=os.environ.get("AGENT_WECHAT_CURSOR_FILE", default_cursor_file()), help="消息事件游标文件，用于重连后续读")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8791)
+    parser.add_argument("--api-key", default="", help="与 wx-bridge 账号 adapterConfig.apiKey 保持一致；留空表示不鉴权")
+    parser.add_argument("--poll-interval", type=float, default=4.0, help="账号在线状态轮询间隔（秒）")
+    parser.add_argument("--command-timeout", type=float, default=15.0, help="单次 wx CLI 命令超时（秒）")
+    return parser.parse_args(argv)
+
+
+def main(argv=None) -> int:
+    args = parse_args(argv)
+    cursor = args.cursor_file
+    if cursor:
+        directory = os.path.dirname(os.path.abspath(cursor))
+        try:
+            os.makedirs(directory, exist_ok=True)
+        except Exception as exc:
+            stderr_log("warn: 无法创建游标目录：{}".format(exc))
+    hub = EventHub()
+    driver = AgentWechatDriver(
+        hub,
+        wx_bin=args.wx_bin,
+        server_url=args.server_url,
+        token_file=args.token_file,
+        account=args.account,
+        cursor_file=cursor,
+        poll_interval=args.poll_interval,
+        command_timeout=args.command_timeout,
+    )
+    app = SidecarApp(driver, api_key=args.api_key, host=args.host, port=args.port)
+    try:
+        app.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        app.stop()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
