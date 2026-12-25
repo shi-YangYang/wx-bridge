@@ -147,7 +147,7 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 
 ## 5. 认证与安全边界
 
-- **管理端**：`ADMIN_TOKEN`（环境变量或 `data/admin-token.txt`，权限 0600）。`POST /api/auth/login` 常量时间比较成功后下发 `wxbridge_session` HttpOnly + SameSite=Strict Cookie（7 天）；服务端用 `HMAC-SHA256(adminToken, "wxbridge-session:v1")` 校验，无状态；修改令牌即失效所有会话。同时接受 `Authorization: Bearer <ADMIN_TOKEN>` 便于脚本/测试。
+- **管理端**：`ADMIN_TOKEN`（环境变量或 `data/admin-token.txt`，权限 0600）用于 API/CLI；Web 控制台另有管理密码 `WX_BRIDGE_ADMIN_PASSWORD`（默认 `1234`）。`POST /api/auth/login` 接受 `{password}`（默认 1234）或 `{token}`（管理令牌），常量时间比较成功后下发 `wxbridge_session` HttpOnly + SameSite=Strict Cookie（7 天）；服务端用 `HMAC-SHA256(adminToken, "wxbridge-session:v1")` 校验，无状态；修改管理令牌即失效所有会话。同时接受 `Authorization: Bearer <ADMIN_TOKEN>` 便于脚本/测试。
 - **Bot API**：`/api/v1/*` 额外接受 `Authorization: Bearer wxbr_…`。令牌只在创建时返回明文，数据库保存 SHA-256 哈希与前 8 位前缀（`wxbr_` + 3 位）；删除立即失效；`last_used_at` 记录最近使用时间。管理会话同样可调用 `/api/v1/*`。
 - **OneBot v11**：`/onebot/v11/*`、`/<action>` 与 `/onebot/v11/ws` 独立使用 OneBot Access Token（`WX_BRIDGE_ONEBOT_TOKEN`；CLI 自动生成 `onebot.token`，未配置时回退 `ADMIN_TOKEN`），支持 `Authorization: Bearer/Token`、`X-Access-Token`、`?access_token=`。动作仍调用 `OutboxService.enqueue`，没有新的发送旁路。
 - **sidecar**：核心向 sidecar 出示账号配置里的 `apiKey`（Bearer）。核心不开放给 sidecar 的入站端口，攻击面只在本机/内网发起的出站连接。

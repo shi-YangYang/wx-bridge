@@ -3,22 +3,22 @@ import { App as AntdApp, Button, Input } from 'antd';
 import { KeyOutlined, LockOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 
-/** 管理令牌登录：令牌换取 HttpOnly 会话 Cookie（由服务端下发）。 */
+/** 管理密码登录（默认 1234，也兼容管理令牌）：换取 HttpOnly 会话 Cookie。 */
 export function LoginPage({ onLoggedIn }: { onLoggedIn: () => void }) {
   const { message } = AntdApp.useApp();
-  const [token, setToken] = useState('');
+  const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
-    const value = token.trim();
+    const value = password.trim();
     if (!value) {
-      message.warning('请输入管理令牌');
+      message.warning('请输入管理密码');
       return;
     }
     setSubmitting(true);
     try {
-      await api('/api/auth/login', { method: 'POST', body: { token: value } });
+      await api('/api/auth/login', { method: 'POST', body: { password: value } });
       onLoggedIn();
     } catch (err) {
       message.error(errorMessage(err));
@@ -38,15 +38,15 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: () => void }) {
           </div>
         </div>
 
-        <label className="wb-login-label" htmlFor="admin-token">
-          管理令牌
+        <label className="wb-login-label" htmlFor="admin-password">
+          管理密码
         </label>
         <Input.Password
-          id="admin-token"
+          id="admin-password"
           size="large"
-          value={token}
-          onChange={(event) => setToken(event.target.value)}
-          placeholder="粘贴管理令牌"
+          value={password}
+          onChange={(event) => setPassword(event.target.value)}
+          placeholder="请输入管理密码（默认 1234）"
           prefix={<KeyOutlined style={{ color: '#84958f' }} />}
           autoComplete="current-password"
           autoFocus
@@ -64,8 +64,9 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: () => void }) {
         </Button>
 
         <p className="wb-login-hint">
-          管理令牌保存在服务端数据目录的 <span className="wb-mono">admin-token.txt</span>，或由环境变量
-          <span className="wb-mono"> WX_BRIDGE_ADMIN_TOKEN</span> 指定。登录后会下发仅本机可用的 HttpOnly 会话 Cookie，有效期 7 天。
+          默认管理密码为 <span className="wb-mono">1234</span>，可用环境变量
+          <span className="wb-mono"> WX_BRIDGE_ADMIN_PASSWORD</span> 修改；API/CLI 仍可使用管理令牌
+          <span className="wb-mono"> admin-token.txt</span>。登录后会下发仅本机可用的 HttpOnly 会话 Cookie，有效期 7 天。
         </p>
       </form>
     </div>

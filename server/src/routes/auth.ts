@@ -9,6 +9,7 @@ import { parseBody } from './helpers.js';
 
 export interface AuthHelper {
   readonly adminToken: string;
+  readonly adminPassword: string;
   readonly sessionValue: string;
   verifyAdmin(request: FastifyRequest): boolean;
   setCookie(reply: FastifyReply): void;
@@ -18,9 +19,11 @@ export interface AuthHelper {
 export function createAuth(config: AppConfig): AuthHelper {
   if (!config.adminToken) throw new Error('admin token must be ensured before createAuth');
   const adminToken = config.adminToken;
+  const adminPassword = config.adminPassword;
   const sessionValue = createHmac('sha256', adminToken).update('wxbridge-session:v1').digest('hex');
   return {
     adminToken,
+    adminPassword,
     sessionValue,
     verifyAdmin(request: FastifyRequest): boolean {
       const header = request.headers.authorization;
@@ -45,14 +48,21 @@ export function createAuth(config: AppConfig): AuthHelper {
   };
 }
 
-const loginSchema = z.object({ token: z.string().min(1).max(500) });
+const loginSchema = z.object({
+  token: z.string().min(1).max(500).optional(),
+  password: z.string().min(1).max(500).optional(),
+}).refine((value) => Boolean(value.token || value.password), {
+  message: '请输入管理密码或管理令牌',
+});
 
 export function registerAuthRoutes(app: FastifyInstance, auth: AuthHelper): void {
   app.post('/api/auth/login', async (request, reply) => {
     const body = parseBody(loginSchema, request.body);
-    if (!constantTimeEqual(body.token, auth.adminToken)) {
+    const passwordOk = Boolean(body.password && constantTimeEqual(body.password, auth.adminPassword));
+    const tokenOk = Boolean(body.token && constantTimeEqual(body.token, auth.adminToken));
+    if (!passwordOk && !tokenOk) {
       auth.clearCookie(reply);
-      throw unauthorized('invalid_token', '管理令牌不正确');
+      throw unauthorized('invalid_token', '管理密码或管理令牌不正确');
     }
     auth.setCookie(reply);
     return { authenticated: true };

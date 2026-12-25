@@ -20,6 +20,12 @@ test('认证：healthz 公开、未认证 401、登录 Cookie、会话查询、�
     const badLogin = await ctx.app.inject({ method: 'POST', url: '/api/auth/login', payload: { token: 'wrong-token' } });
     assert.equal(badLogin.statusCode, 401);
     assert.equal(badLogin.json().error.code, 'invalid_token');
+    const badPassword = await ctx.app.inject({ method: 'POST', url: '/api/auth/login', payload: { password: '0000' } });
+    assert.equal(badPassword.statusCode, 401);
+    assert.equal(badPassword.json().error.code, 'invalid_token');
+    const passwordLogin = await ctx.app.inject({ method: 'POST', url: '/api/auth/login', payload: { password: '1234' } });
+    assert.equal(passwordLogin.statusCode, 200);
+    assert.equal(passwordLogin.json().authenticated, true);
 
     const login = await ctx.app.inject({ method: 'POST', url: '/api/auth/login', payload: { token: ADMIN_TOKEN } });
     assert.equal(login.statusCode, 200);

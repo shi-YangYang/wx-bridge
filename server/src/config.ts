@@ -10,6 +10,8 @@ export interface AppConfig {
   host: string;
   dataDir: string;
   adminToken?: string;
+  /** Web 控制台登录密码；默认 1234，可用 WX_BRIDGE_ADMIN_PASSWORD 覆盖。 */
+  adminPassword: string;
   timezone: string;
   enableMock: boolean;
   enableDevRoutes: boolean;
@@ -148,6 +150,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     host: env.WX_BRIDGE_HOST || '127.0.0.1',
     dataDir,
     adminToken,
+    adminPassword: env.WX_BRIDGE_ADMIN_PASSWORD?.trim() || '1234',
     timezone,
     enableMock: bool(env.WX_BRIDGE_ENABLE_MOCK, !isProduction),
     enableDevRoutes: bool(env.WX_BRIDGE_ENABLE_DEV_ROUTES, false),

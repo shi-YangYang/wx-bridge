@@ -13,13 +13,14 @@ wx-bridge 由两部分组成：
 # 在仓库根目录
 docker compose up -d --build
 docker compose logs -f wx-bridge        # 查看启动日志
-docker compose exec wx-bridge cat /data/admin-token.txt   # 获取管理令牌
+docker compose exec wx-bridge cat /data/admin-token.txt   # API/CLI 的管理令牌
 ```
 
-打开 `http://127.0.0.1:8787`，用管理令牌登录。数据保存在命名卷 `wxbridge-data`（容器内 `/data`：`wx-bridge.sqlite`、`admin-token.txt`）。
+打开 `http://127.0.0.1:8787`，用 **Web 管理密码**登录（默认 `1234`）；API/CLI 仍使用管理令牌 `admin-token.txt`。数据保存在命名卷 `wxbridge-data`（容器内 `/data`：`wx-bridge.sqlite`、`admin-token.txt`）。
 
 - 默认只把端口映射到宿主机 `127.0.0.1:8787`；需要局域网访问时改为 `"8787:8787"`，并放在反向代理 + HTTPS 之后（见第 4 节）。
 - 自定义管理令牌：在项目根目录新建 `.env` 写入 `WX_BRIDGE_ADMIN_TOKEN=<至少 16 个字符>`（Compose 已通过 `WX_BRIDGE_ADMIN_TOKEN: ${WX_BRIDGE_ADMIN_TOKEN:-}` 传入容器；未设置或留空时首次启动自动生成到 `/data/admin-token.txt`），也可直接修改 `docker-compose.yml` 的 `environment`。
+- 自定义 Web 管理密码：设置 `WX_BRIDGE_ADMIN_PASSWORD`（默认 `1234`，Compose 已传入）；对非本机暴露时建议修改默认密码。
 - 容器内访问宿主机上的 sidecar：`adapterConfig.baseUrl` 使用 `http://host.docker.internal:8790`（compose 已配置 `extra_hosts`，Linux 上会解析到宿主机网关）；同时 sidecar 需监听 `0.0.0.0` 并允许该来源。
 - 备份：`docker run --rm -v wxbridge-data:/data -v "$PWD":/backup alpine tar czf /backup/wxbridge-backup-$(date +%F).tgz -C /data .`
 - 升级：`git pull`（或更新代码后）执行 `docker compose up -d --build`；SQLite 迁移在启动时按 `user_version` 自动执行，只追加不回滚，升级前请备份卷。
@@ -36,7 +37,7 @@ export WX_BRIDGE_DATA_DIR=./data
 npm start            # node server/dist/index.js，托管 web/dist 与 /api
 ```
 
-首次启动会生成 `data/admin-token.txt`（权限 0600），日志会打印该文件路径。健康检查为 `GET /healthz`（兼容别名 `GET /api/healthz`），匿名可用；`POST /api/auth/login` 是唯一匿名的 `/api/auth/*` 端点。
+首次启动会生成 `data/admin-token.txt`（权限 0600），日志会打印该文件路径。Web 控制台默认管理密码为 `1234`（`WX_BRIDGE_ADMIN_PASSWORD` 可覆盖）；API/CLI 使用管理令牌。健康检查为 `GET /healthz`（兼容别名 `GET /api/healthz`），匿名可用；`POST /api/auth/login` 是唯一匿名的 `/api/auth/*` 端点，接受 `{password}` 或 `{token}`。
 
 ### systemd 单元示例（Linux）
 
@@ -158,7 +159,7 @@ npm run cli -- down      # 停止 CLI 管理的服务
   运行中备份可使用 `sqlite3 /var/lib/wx-bridge/wx-bridge.sqlite ".backup '/backup/wx-bridge-$(date +%F).sqlite'"`（需要本机安装 sqlite3 CLI）。
 - **恢复**：停止服务 → 用备份替换数据目录 → 启动；迁移版本只会向前执行，旧代码不能打开更新的数据库（启动会报 schema version 错误）。
 - **升级**：备份 → 更新代码/镜像 → `npm ci && npm run build` 或 `docker compose up -d --build` → 查看启动日志与 `/api/healthz` → 登录控制台确认账号在线与队列正常。
-- **重置管理员令牌**：修改 `WX_BRIDGE_ADMIN_TOKEN` 或删除 `data/admin-token.txt` 后重启，旧 Cookie 全部失效。
+- **重置管理员令牌/密码**：修改 `WX_BRIDGE_ADMIN_TOKEN` 或删除 `data/admin-token.txt` 后重启，旧 Cookie 全部失效；Web 密码用 `WX_BRIDGE_ADMIN_PASSWORD` 修改。
 - **导出/迁移账号**：账号与历史都在 SQLite 中，整体复制数据目录即可；sidecar 的 `apiKey` 以加密前明文形式存于 `adapter_config`（本地数据库），迁移时注意保护。
 
 ## 7. 环境变量
@@ -169,6 +170,7 @@ npm run cli -- down      # 停止 CLI 管理的服务
 | `WX_BRIDGE_HOST` | `127.0.0.1` | 监听地址；容器内用 `0.0.0.0` |
 | `WX_BRIDGE_DATA_DIR` | 仓库根 `data/` | 数据目录（绝对路径或相对仓库根） |
 | `WX_BRIDGE_ADMIN_TOKEN` | 自动生成 | 管理令牌，至少 16 字符；未设置时生成并写入 `admin-token.txt` |
+| `WX_BRIDGE_ADMIN_PASSWORD` | `1234` | Web 控制台登录密码（登录后下发 HttpOnly Cookie） |
 | `WX_BRIDGE_TZ` | `Asia/Shanghai` | 免打扰时段、模板 `{{time}}` 与额度窗口展示使用的 IANA 时区 |
 | `WX_BRIDGE_ENABLE_MOCK` | 非生产 `1` / 生产 `0` | 是否允许创建 mock 适配器账号 |
 | `WX_BRIDGE_ENABLE_DEV_ROUTES` | `0` | 是否注册 `/api/dev/*`（仅演示与本地调试，生产禁用） |
@@ -180,7 +182,7 @@ npm run cli -- down      # 停止 CLI 管理的服务
 
 | 现象 | 检查 |
 | --- | --- |
-| 登录提示令牌不正确 | 确认使用的是数据目录下 `admin-token.txt` 的内容（或环境变量值）；查看启动日志中的数据目录路径 |
+| 登录提示密码或令牌不正确 | Web 控制台默认密码 `1234`，或使用 `WX_BRIDGE_ADMIN_PASSWORD`；API/CLI 使用数据目录下 `admin-token.txt`（或 `WX_BRIDGE_ADMIN_TOKEN`） |
 | 登出后刷新又显示已登录 | 正常流程下 `POST /api/auth/logout` 会清除 HttpOnly Cookie；若反向代理缓存了 `/api/auth/session`，请关闭对 `/api/*` 的缓存 |
 | 页面能开但接口 401 | Cookie 是否被清除/过期；反向代理是否改写了 Cookie；跨域访问时浏览器不会发送 Cookie，请通过同源域名访问 |
 | 添加 Sidecar 账号后一直离线 | 在核心主机执行 `node scripts/smoke-sidecar.mjs --url <baseUrl> --api-key <KEY>`；检查 sidecar 是否监听可达地址、防火墙、API Key 是否一致、sidecar 日志中的失败原因 |
@@ -195,7 +197,7 @@ npm run cli -- down      # 停止 CLI 管理的服务
 ## 9. 上线安全检查清单
 
 - [ ] `curl -s http://127.0.0.1:8787/healthz` 返回 `{"ok":true,...}`；匿名访问 `/api/accounts`、`/api/auth/session` 返回 401。
-- [ ] 管理令牌为高强度随机值（未使用示例/默认值），仅通过安全渠道分发。
+- [ ] API/CLI 管理令牌为高强度随机值（未使用示例/默认值），仅通过安全渠道分发；Web 管理密码未在非本机环境沿用默认 `1234`。
 - [ ] 核心服务默认只监听 `127.0.0.1` 或私有网络；公网访问经 HTTPS 反向代理并限制来源 IP。
 - [ ] sidecar 设置 `--api-key`，仅在可信网络可达；不用时关闭 sidecar。
 - [ ] `WX_BRIDGE_ENABLE_DEV_ROUTES` 未启用；生产环境 `mock` 未启用（`/api/overview` 的 `features` 可核对）。

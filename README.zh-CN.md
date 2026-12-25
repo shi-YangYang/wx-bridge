@@ -80,7 +80,7 @@ npm run dev          # 核心 :8787 + Vite 控制台 :5173
 ```bash
 npm install
 npm run build
-npm start            # http://127.0.0.1:8787 ；同时托管 web/dist；首次启动生成 data/admin-token.txt
+npm start            # http://127.0.0.1:8787 ；同时托管 web/dist；Web 管理密码默认 1234（API 令牌在 data/admin-token.txt）
 ```
 
 ### 演示环境
@@ -143,7 +143,7 @@ npm start                                           # 或 npm run cli -- up（�
 ```bash
 docker compose up -d --build
 docker compose exec wx-bridge cat /data/admin-token.txt
-# 打开 http://127.0.0.1:8787 ，粘贴管理令牌登录
+# 打开 http://127.0.0.1:8787 ，输入管理密码登录（默认 1234）；API/CLI 使用管理令牌
 ```
 
 Docker 只运行核心与管理控制台；原生 Agent WeChat daemon 与 CLI 运行在宿主机上，sidecar 连接方式（`host.docker.internal`）见[部署与运维](docs/deployment.md)。

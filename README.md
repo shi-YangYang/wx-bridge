@@ -80,7 +80,7 @@ Production mode:
 ```bash
 npm install
 npm run build
-npm start            # http://127.0.0.1:8787 ; serves web/dist; admin token is data/admin-token.txt on first start
+npm start            # http://127.0.0.1:8787 ; serves web/dist; web password default 1234 (API token in data/admin-token.txt)
 ```
 
 ### Demo environment
@@ -143,7 +143,7 @@ See [Agent guide](docs/agent.md) for configuration, API shapes, sessions, tools 
 ```bash
 docker compose up -d --build
 docker compose exec wx-bridge cat /data/admin-token.txt
-# open http://127.0.0.1:8787 and sign in with the admin token
+# open http://127.0.0.1:8787 and sign in with the web password (default 1234); use the token for API/CLI
 ```
 
 Docker runs the core and management console. The native Agent WeChat daemon and CLI run on the host; see [Deployment & operations](docs/deployment.md) for sidecar connectivity (`host.docker.internal`).
