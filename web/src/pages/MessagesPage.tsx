@@ -7,7 +7,8 @@ import { api, errorMessage } from '@/lib/api';
 import { formatClock, formatRelative, formatShort, reasonText, truncate } from '@/lib/format';
 import type { ConversationSummary, Message, OutboxItem, StickerInfo } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
-import { EmptyState, ErrorState, EntityAvatar, NoAccountState, PageHeader } from '@/components/ui';
+import { EmptyState, ErrorState, EntityAvatar, NoAccountState } from '@/components/ui';
+import { PageActions } from '@/components/PageChrome';
 import { ChatComposer } from '@/components/ChatComposer';
 import { VideoPlayer } from '@/components/VideoPlayer';
 import { WeChatEmojiText } from '@/components/WeChatEmoji';
@@ -204,12 +205,7 @@ function isSystemNoticeMessage(item: Message): boolean {
 export function MessagesPage() {
   const { selectedId, selectedAccount } = useAppState();
   if (!selectedId || !selectedAccount) {
-    return (
-      <>
-        <PageHeader title="消息" />
-        <NoAccountState />
-      </>
-    );
+    return <NoAccountState />;
   }
   return <MessagesContent key={selectedId} accountId={selectedId} accountName={selectedAccount.name} />;
 }
@@ -394,13 +390,15 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
   }, [visibleMessages, pending]);
 
   const headerAction = (
-    <Button icon={<SettingOutlined />} onClick={() => navigate('/agent-settings')}>Agent 设置</Button>
+    <PageActions>
+      <Button icon={<SettingOutlined />} onClick={() => navigate('/agent-settings')}>Agent 设置</Button>
+    </PageActions>
   );
 
   if (conversationsQuery.isLoading) {
     return (
       <>
-        <PageHeader title="消息" actions={headerAction} />
+        {headerAction}
         <div className="wb-card wb-card-pad" style={{ display: 'grid', placeItems: 'center', minHeight: 320 }}>
           <Spin />
         </div>
@@ -410,7 +408,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
   if (conversationsQuery.error) {
     return (
       <>
-        <PageHeader title="消息" actions={headerAction} />
+        {headerAction}
         <ErrorState error={conversationsQuery.error} onRetry={() => void conversationsQuery.refetch()} />
       </>
     );
@@ -418,7 +416,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
 
   return (
     <>
-      <PageHeader title="消息" actions={headerAction} />
+      {headerAction}
 
       {conversations.length === 0 ? (
         <div className="wb-card">

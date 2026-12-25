@@ -6,7 +6,8 @@ import { ArrowRightOutlined, PoweroffOutlined, RobotOutlined } from '@ant-design
 import { api, errorMessage } from '@/lib/api';
 import type { AgentSettingsResponse, AgentToolsResponse } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
-import { ErrorState, NoAccountState, PageHeader } from '@/components/ui';
+import { ErrorState, NoAccountState } from '@/components/ui';
+import { PageActions } from '@/components/PageChrome';
 
 interface SettingsForm {
   systemPrompt: string;
@@ -34,12 +35,7 @@ function toForm(settings: AgentSettingsResponse): SettingsForm {
 export function AgentSettingsPage() {
   const { selectedId } = useAppState();
   if (!selectedId) {
-    return (
-      <>
-        <PageHeader title="Agent 设置" />
-        <NoAccountState />
-      </>
-    );
+    return <NoAccountState />;
   }
   return <AgentSettingsContent key={selectedId} accountId={selectedId} />;
 }
@@ -112,16 +108,9 @@ function AgentSettingsContent({ accountId }: { accountId: string }) {
 
   return (
     <>
-      <PageHeader
-        title="Agent 设置"
-        description="配置全局默认自动回复，以及 Agent 的角色提示词与模型行为。"
-        actions={
-          <>
-            <Button onClick={() => navigate('/reply-settings')}>回复管理</Button>
-            <Button onClick={() => navigate('/messages')}>返回消息</Button>
-          </>
-        }
-      />
+      <PageActions>
+        <Button onClick={() => navigate('/messages')}>返回消息</Button>
+      </PageActions>
 
       <div className="wb-settings-workspace">
         <aside className="wb-settings-aside">

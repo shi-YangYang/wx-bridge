@@ -18,6 +18,7 @@ import { STATUS_META } from '@/lib/format';
 import { useBridgeEvents } from '@/lib/useBridgeEvents';
 import { useNativeBehaviorGuard } from '@/lib/nativeBehavior';
 import { AppStateProvider, useAppState } from '@/state/AppState';
+import { PageActionSlotContext } from '@/components/PageChrome';
 import { LoginPage } from '@/pages/LoginPage';
 import { OverviewPage } from '@/pages/OverviewPage';
 import { MessagesPage } from '@/pages/MessagesPage';
@@ -33,6 +34,16 @@ const NAV_ITEMS = [
   { to: '/outbox', label: '发送队列', icon: <SendOutlined />, badge: 'pending' as const },
 ];
 
+const ROUTE_META: Record<string, { section: string; label: string }> = {
+  '/': { section: '工作台', label: '概览' },
+  '/messages': { section: '工作台', label: '消息' },
+  '/outbox': { section: '工作台', label: '发送队列' },
+  '/accounts': { section: '设置', label: '账号' },
+  '/agent-settings': { section: '设置', label: 'Agent 设置' },
+  '/reply-settings': { section: '设置', label: '回复管理' },
+  '/risk': { section: '设置', label: '风控中心' },
+};
+
 const SETTINGS_ITEMS = [
   { to: '/accounts', label: '账号', icon: <RobotOutlined /> },
   { to: '/agent-settings', label: 'Agent 设置', icon: <ControlOutlined /> },
@@ -47,6 +58,7 @@ function Shell() {
   const { accounts, selectedId, setSelectedId, overview } = useAppState();
   const [live, setLive] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [actionSlot, setActionSlot] = useState<HTMLDivElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(() => SETTINGS_ITEMS.some((item) => item.to === location.pathname));
   const timerRef = useRef<number | undefined>(undefined);
 
@@ -63,6 +75,7 @@ function Shell() {
   useBridgeEvents(handleEvent, setLive);
   useEffect(() => () => window.clearTimeout(timerRef.current), []);
 
+  const routeMeta = ROUTE_META[location.pathname] ?? ROUTE_META['/'];
   const pending = overview?.totals.pending ?? 0;
 
   const refreshAll = async () => {
@@ -124,16 +137,23 @@ function Shell() {
       <div className="wb-main">
         <header className="wb-topbar">
           <div className="wb-topbar-left">
+            <div className="wb-route-crumb" aria-label="当前位置">
+              <span className="wb-route-section">{routeMeta.section}</span>
+              <span className="wb-route-sep" aria-hidden="true">/</span>
+              <h1 className="wb-route-label">{routeMeta.label}</h1>
+            </div>
             {accounts.length > 0 ? (
               <>
-                <span className="wb-topbar-label">当前账号</span>
+                <span className="wb-topbar-divider" aria-hidden="true" />
+                <span className="wb-topbar-account-mark" aria-hidden="true"><RobotOutlined /></span>
                 <Select
                   value={selectedId ?? undefined}
                   onChange={setSelectedId}
                   variant="borderless"
                   popupMatchSelectWidth={false}
                   className="wb-topbar-account"
-                  style={{ minWidth: 180, fontWeight: 600 }}
+                  aria-label="切换当前账号"
+                  style={{ minWidth: 160, maxWidth: 230, fontWeight: 600 }}
                   options={accounts.map((account) => ({
                     value: account.id,
                     label: `${account.name} · ${STATUS_META[account.status].label}`,
@@ -145,6 +165,8 @@ function Shell() {
             )}
           </div>
           <div className="wb-topbar-right">
+            <div className="wb-topbar-actions" ref={setActionSlot} />
+            <span className="wb-topbar-divider wb-topbar-status-divider" aria-hidden="true" />
             <span className={`wb-status-tag ${live ? 'on' : ''}`} title={live ? '实时连接正常' : '实时连接中断，正在自动重连'}>
               <i className={`wb-live-dot ${live ? 'on' : ''}`} />
               {live ? '已连接' : '未连接'}
@@ -163,6 +185,7 @@ function Shell() {
         </header>
 
         <main className="wb-content">
+          <PageActionSlotContext.Provider value={actionSlot}>
           <Routes>
             <Route path="/" element={<OverviewPage />} />
             <Route path="/messages" element={<MessagesPage />} />
@@ -177,6 +200,7 @@ function Shell() {
             <Route path="/integrations" element={<Navigate to="/" replace />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
+          </PageActionSlotContext.Provider>
         </main>
       </div>
     </div>

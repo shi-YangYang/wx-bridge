@@ -13,6 +13,7 @@ import {
 } from '@/lib/format';
 import type { AccountOverview, Message } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
+import { PageActions } from '@/components/PageChrome';
 import {
   ActivityChart,
   ActivityLegend,
@@ -22,7 +23,6 @@ import {
   LoadingBlock,
   Meter,
   NoAccountState,
-  PageHeader,
   RiskEventList,
   StatusBadge,
 } from '@/components/ui';
@@ -34,12 +34,7 @@ function messageName(message: Message): string {
 export function OverviewPage() {
   const { selectedId } = useAppState();
   if (!selectedId) {
-    return (
-      <>
-        <PageHeader title="概览" description="接入微信账号后，在这里查看收发节奏、额度消耗与风控动态。" />
-        <NoAccountState />
-      </>
-    );
+    return <NoAccountState />;
   }
   return <OverviewContent accountId={selectedId} />;
 }
@@ -71,16 +66,10 @@ function OverviewContent({ accountId }: { accountId: string }) {
 
   return (
     <>
-      <PageHeader
-        title="概览"
-        description={`账号「${account.name}」的收发节奏、额度消耗与最近动态。`}
-        actions={
-          <>
-            <span className="wb-context-pill">{ADAPTER_LABEL[account.adapter]}</span>
-            <span className="wb-context-pill accent">{PROFILE_LABEL[governor.profile]}策略</span>
-          </>
-        }
-      />
+      <PageActions>
+        <span className="wb-context-pill">{ADAPTER_LABEL[account.adapter]}</span>
+        <span className="wb-context-pill accent">{PROFILE_LABEL[governor.profile]}策略</span>
+      </PageActions>
 
       <div className="wb-stack">
         {account.status === 'risk_paused' || account.status === 'paused' ? (

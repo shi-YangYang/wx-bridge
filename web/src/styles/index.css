@@ -4564,3 +4564,230 @@ kbd,
 .wb-risk-surface .wb-policy-item span:last-child {
   white-space: nowrap;
 }
+
+/* ============================================================
+   无页内大标题版式：路由标题收进顶栏，内容直接进入工作区
+   ============================================================ */
+.wb-topbar {
+  height: 56px;
+  padding: 0 30px;
+  gap: 14px;
+  background: rgba(247, 248, 246, 0.9);
+  border-bottom: 1px solid rgba(219, 227, 222, 0.95);
+}
+
+.wb-topbar-left {
+  flex: 1 1 auto;
+  gap: 10px;
+  overflow: hidden;
+}
+
+.wb-route-crumb {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 auto;
+}
+
+.wb-route-section {
+  color: var(--wb-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.wb-route-sep {
+  color: #c4cdc8;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.wb-route-label {
+  margin: 0;
+  color: var(--wb-ink);
+  font-size: 13.5px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.wb-topbar-divider {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 1px;
+  height: 18px;
+  background: var(--wb-line);
+}
+
+.wb-topbar-account-mark {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: #e8f0eb;
+  color: #2e6c55;
+  font-size: 13px;
+}
+
+.wb-topbar-account {
+  margin-left: -4px;
+}
+
+.wb-topbar-account .ant-select-selection-item {
+  color: var(--wb-ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.wb-topbar-right {
+  flex: 0 0 auto;
+  gap: 10px;
+}
+
+.wb-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wb-topbar-actions:empty {
+  display: none;
+}
+
+.wb-topbar-actions:empty + .wb-topbar-status-divider {
+  display: none;
+}
+
+.wb-topbar-actions .ant-btn {
+  height: 32px;
+  padding-inline: 12px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.wb-topbar-actions .ant-btn-primary {
+  box-shadow: 0 1px 1px rgba(12, 111, 82, 0.16);
+}
+
+.wb-topbar-actions .wb-context-pill {
+  height: 26px;
+  padding: 0 9px;
+  border-color: #dde5e0;
+  background: #ffffff;
+  font-size: 11.5px;
+}
+
+.wb-content {
+  padding: 24px 34px 40px;
+}
+
+.wb-chat {
+  height: calc(100vh - 120px);
+  max-height: 900px;
+}
+
+.wb-settings-aside {
+  top: 72px;
+}
+
+.wb-settings-section {
+  scroll-margin-top: 72px;
+}
+
+@media (max-width: 1080px) {
+  .wb-content {
+    padding: 22px 22px 36px;
+  }
+}
+
+@media (max-width: 760px) {
+  .wb-topbar {
+    height: auto;
+    min-height: 56px;
+    flex-wrap: wrap;
+    padding: 8px 14px;
+    gap: 6px 10px;
+  }
+
+  .wb-topbar-left {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .wb-route-section,
+  .wb-route-sep,
+  .wb-topbar-account-mark,
+  .wb-topbar-left > .wb-topbar-divider {
+    display: none;
+  }
+
+  .wb-topbar-account {
+    min-width: 0 !important;
+    max-width: 150px;
+    margin-left: 0;
+  }
+
+  .wb-topbar-right {
+    margin-left: auto;
+  }
+
+  .wb-topbar-actions {
+    order: 3;
+    flex: 1 0 100%;
+    overflow-x: auto;
+    padding-top: 2px;
+  }
+
+  .wb-topbar-actions:not(:empty) {
+    margin-top: 2px;
+    padding-top: 8px;
+    border-top: 1px solid var(--wb-line-2);
+  }
+
+  .wb-topbar-status-divider {
+    display: none;
+  }
+}
+
+@media (max-width: 680px) {
+  .wb-content {
+    padding: 18px 14px 30px;
+  }
+}
+
+/* 窄屏顶栏：把右侧操作插槽变成顶栏的整行子项 */
+@media (max-width: 760px) {
+  .wb-topbar-right {
+    display: contents;
+  }
+
+  .wb-topbar-left {
+    order: 0;
+    flex: 1 1 0;
+  }
+
+  .wb-status-tag {
+    order: 1;
+    margin-left: auto;
+  }
+
+  .wb-refresh-btn {
+    order: 2;
+  }
+
+  .wb-topbar-actions {
+    order: 3;
+    flex: 1 0 100%;
+    width: 100%;
+    overflow-x: auto;
+  }
+
+  .wb-topbar-status-divider {
+    display: none;
+  }
+}

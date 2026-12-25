@@ -8,18 +8,6 @@ import { errorMessage } from '@/lib/api';
 import { avatarColor, formatCountdown, formatPercent, formatShort, initialOf, RISK_TYPE_LABEL, STATUS_META } from '@/lib/format';
 import type { AccountStatus, RiskEvent, SeriesPoint } from '@/lib/types';
 
-export function PageHeader({ title, description, actions }: { title: ReactNode; description?: ReactNode; actions?: ReactNode }) {
-  return (
-    <div className="wb-page-header">
-      <div className="wb-page-heading">
-        <h1 className="wb-page-title">{title}</h1>
-        {description ? <p className="wb-page-desc">{description}</p> : null}
-      </div>
-      {actions ? <div className="wb-page-actions">{actions}</div> : null}
-    </div>
-  );
-}
-
 export function InitialAvatar({ name, seed, size = 36 }: { name: string; seed?: string; size?: number }) {
   const bg = avatarColor(seed || name);
   return (

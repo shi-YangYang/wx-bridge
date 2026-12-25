@@ -7,7 +7,8 @@ import { api, errorMessage } from '@/lib/api';
 import { formatDateTime, formatRelative, formatShort, OUTBOX_STATUS_META, reasonText, SOURCE_LABEL, truncate } from '@/lib/format';
 import type { ConversationSummary, OutboxItem, OutboxStatus } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
-import { EmptyState, ErrorState, LoadingBlock, NoAccountState, PageHeader } from '@/components/ui';
+import { EmptyState, ErrorState, LoadingBlock, NoAccountState } from '@/components/ui';
+import { PageActions } from '@/components/PageChrome';
 
 type FilterKey = 'all' | 'pending' | 'sent' | 'failed' | 'blocked' | 'expired' | 'cancelled';
 
@@ -31,12 +32,7 @@ function readFileAsDataUrl(file: File): Promise<string> {
 export function OutboxPage() {
   const { selectedId } = useAppState();
   if (!selectedId) {
-    return (
-      <>
-        <PageHeader title="发送队列" description="查看外发消息的排队、发送、失败与拦截记录。" />
-        <NoAccountState />
-      </>
-    );
+    return <NoAccountState />;
   }
   return <OutboxContent key={selectedId} accountId={selectedId} />;
 }
@@ -276,15 +272,11 @@ function OutboxContent({ accountId }: { accountId: string }) {
 
   return (
     <>
-      <PageHeader
-        title="发送队列"
-        description="查看外发消息的排队、发送、失败与拦截记录。"
-        actions={
-          <Button type="primary" icon={<PictureOutlined />} onClick={() => setMediaOpen(true)}>
-            发送媒体
-          </Button>
-        }
-      />
+      <PageActions>
+        <Button type="primary" icon={<PictureOutlined />} onClick={() => setMediaOpen(true)}>
+          发送媒体
+        </Button>
+      </PageActions>
       {query.isLoading ? (
         <LoadingBlock rows={6} />
       ) : query.error ? (

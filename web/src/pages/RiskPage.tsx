@@ -6,7 +6,8 @@ import { api, errorMessage } from '@/lib/api';
 import { formatCountdown, formatInterval, formatShort, PROFILE_LABEL, RISK_TYPE_LABEL } from '@/lib/format';
 import type { AccountOverview, ConversationSummary, GovernorLimits, OutboxItem, RiskEvent } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
-import { AnimatedCount, ErrorState, LoadingBlock, Meter, NoAccountState, PageHeader, RiskEventList, StatusBadge } from '@/components/ui';
+import { AnimatedCount, ErrorState, LoadingBlock, Meter, NoAccountState, RiskEventList, StatusBadge } from '@/components/ui';
+import { PageActions } from '@/components/PageChrome';
 
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -152,12 +153,7 @@ function formToLimits(values: LimitFormValues, base: GovernorLimits): GovernorLi
 export function RiskPage() {
   const { selectedId } = useAppState();
   if (!selectedId) {
-    return (
-      <>
-        <PageHeader title="风控中心" description="查看发送额度、风控熔断状态与策略设置。" />
-        <NoAccountState />
-      </>
-    );
+    return <NoAccountState />;
   }
   return <RiskContent key={selectedId} accountId={selectedId} />;
 }
@@ -257,40 +253,34 @@ function RiskContent({ accountId }: { accountId: string }) {
 
   return (
     <>
-      <PageHeader
-        title="风控中心"
-        description="从频率、行为节奏与会话维度控制外发。触发风控信号时会自动熔断，冷却期按 1 小时 → 4 小时 → 16 小时 → 24 小时逐级升级。"
-        actions={
-          <>
-            <Button icon={<SettingOutlined />} onClick={() => setDrawerOpen(true)}>
-              调整限额
-            </Button>
-            {paused ? (
-              account.status === 'risk_paused' ? (
-                <Popconfirm
-                  title="提前恢复发送？"
-                  description="提前恢复不会重置连续风控次数，保留当前风控等级。"
-                  okText="提前恢复"
-                  cancelText="等待自动恢复"
-                  onConfirm={() => resumeMutation.mutate()}
-                >
-                  <Button type="primary" loading={resumeMutation.isPending}>
-                    恢复发送
-                  </Button>
-                </Popconfirm>
-              ) : (
-                <Button type="primary" loading={resumeMutation.isPending} onClick={() => resumeMutation.mutate()}>
-                  恢复发送
-                </Button>
-              )
-            ) : (
-              <Button danger onClick={() => pauseMutation.mutate()} loading={pauseMutation.isPending}>
-                暂停发送
+      <PageActions>
+        <Button icon={<SettingOutlined />} onClick={() => setDrawerOpen(true)}>
+          调整限额
+        </Button>
+        {paused ? (
+          account.status === 'risk_paused' ? (
+            <Popconfirm
+              title="提前恢复发送？"
+              description="提前恢复不会重置连续风控次数，保留当前风控等级。"
+              okText="提前恢复"
+              cancelText="等待自动恢复"
+              onConfirm={() => resumeMutation.mutate()}
+            >
+              <Button type="primary" loading={resumeMutation.isPending}>
+                恢复发送
               </Button>
-            )}
-          </>
-        }
-      />
+            </Popconfirm>
+          ) : (
+            <Button type="primary" loading={resumeMutation.isPending} onClick={() => resumeMutation.mutate()}>
+              恢复发送
+            </Button>
+          )
+        ) : (
+          <Button danger onClick={() => pauseMutation.mutate()} loading={pauseMutation.isPending}>
+            暂停发送
+          </Button>
+        )}
+      </PageActions>
 
       <section className="wb-card wb-ov-surface wb-risk-surface">
         <div className="wb-ov-metrics wb-risk-metrics">

@@ -6,7 +6,8 @@ import { api, errorMessage } from '@/lib/api';
 import { formatDateTime, formatShort, PROFILE_LABEL, RISK_TYPE_LABEL } from '@/lib/format';
 import type { AccountView, GovernorProfile } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
-import { EntityAvatar, LoadingBlock, PageHeader, StatusBadge } from '@/components/ui';
+import { EntityAvatar, LoadingBlock, StatusBadge } from '@/components/ui';
+import { PageActions } from '@/components/PageChrome';
 
 interface AccountFormValues {
   name: string;
@@ -93,17 +94,13 @@ export function AccountsPage() {
 
   return (
     <>
-      <PageHeader
-        title="账号"
-        description="管理接入的微信账号、登录状态与发送策略。"
-        actions={
-          canAdd && accounts.length > 0 ? (
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setModalOpen(true)}>
-              添加账号
-            </Button>
-          ) : undefined
-        }
-      />
+      {canAdd && accounts.length > 0 ? (
+        <PageActions>
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => setModalOpen(true)}>
+            添加账号
+          </Button>
+        </PageActions>
+      ) : null}
 
       {accounts.length === 0 ? (
         <div className="wb-card wb-onboarding-simple">

@@ -19,7 +19,7 @@ import type {
   ConversationReplySettings,
 } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
-import { EmptyState, EntityAvatar, ErrorState, NoAccountState, PageHeader } from '@/components/ui';
+import { EmptyState, EntityAvatar, ErrorState, NoAccountState } from '@/components/ui';
 
 function effectiveFor(mode: ConversationReplyMode, globalDefault: boolean): boolean {
   if (mode === 'on') return true;
@@ -30,12 +30,7 @@ function effectiveFor(mode: ConversationReplyMode, globalDefault: boolean): bool
 export function ReplySettingsPage() {
   const { selectedId } = useAppState();
   if (!selectedId) {
-    return (
-      <>
-        <PageHeader title="回复管理" description="按会话或群聊决定是否自动回复，单独设置优先于全局默认。" />
-        <NoAccountState />
-      </>
-    );
+    return <NoAccountState />;
   }
   return <ReplySettingsContent key={selectedId} accountId={selectedId} />;
 }
@@ -213,8 +208,6 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
 
   return (
     <>
-      <PageHeader title="回复管理" description="按会话或群聊决定是否自动回复，单独设置优先于全局默认。" />
-
       {listQuery.isLoading ? (
         <div className="wb-card wb-card-pad" style={{ display: 'grid', placeItems: 'center', minHeight: 260 }}>
           <Spin />
