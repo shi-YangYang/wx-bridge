@@ -33,7 +33,7 @@ export function OutboxPage() {
   if (!selectedId) {
     return (
       <>
-        <PageHeader title="发送队列" />
+        <PageHeader title="发送队列" description="查看外发消息的排队、发送、失败与拦截记录。" />
         <NoAccountState />
       </>
     );
@@ -278,56 +278,59 @@ function OutboxContent({ accountId }: { accountId: string }) {
     <>
       <PageHeader
         title="发送队列"
+        description="查看外发消息的排队、发送、失败与拦截记录。"
         actions={
           <Button type="primary" icon={<PictureOutlined />} onClick={() => setMediaOpen(true)}>
             发送媒体
           </Button>
         }
       />
-      <div className="wb-stack">
-        <div className="wb-card wb-card-pad" style={{ paddingBottom: 14 }}>
-          <Segmented<FilterKey>
-            value={filter}
-            onChange={setFilter}
-            options={[
-              { value: 'all', label: `全部 ${total}` },
-              { value: 'pending', label: `排队中 ${counts ? counts.pending + counts.sending : 0}` },
-              { value: 'sent', label: `已发送 ${counts?.sent ?? 0}` },
-              { value: 'failed', label: `失败 ${counts?.failed ?? 0}` },
-              { value: 'blocked', label: `已拦截 ${counts?.blocked ?? 0}` },
-              { value: 'expired', label: `已过期 ${counts?.expired ?? 0}` },
-              { value: 'cancelled', label: `已取消 ${counts?.cancelled ?? 0}` },
-            ]}
-            style={{ maxWidth: '100%', overflowX: 'auto' }}
-          />
+      {query.isLoading ? (
+        <LoadingBlock rows={6} />
+      ) : query.error ? (
+        <ErrorState error={query.error} onRetry={() => void query.refetch()} />
+      ) : (
+        <div className="wb-card wb-table-surface">
+          <div className="wb-table-surface-toolbar">
+            <div className="wb-table-toolbar-title">发送记录</div>
+            <Segmented<FilterKey>
+              value={filter}
+              onChange={setFilter}
+              options={[
+                { value: 'all', label: `全部 ${total}` },
+                { value: 'pending', label: `排队中 ${counts ? counts.pending + counts.sending : 0}` },
+                { value: 'sent', label: `已发送 ${counts?.sent ?? 0}` },
+                { value: 'failed', label: `失败 ${counts?.failed ?? 0}` },
+                { value: 'blocked', label: `已拦截 ${counts?.blocked ?? 0}` },
+                { value: 'expired', label: `已过期 ${counts?.expired ?? 0}` },
+                { value: 'cancelled', label: `已取消 ${counts?.cancelled ?? 0}` },
+              ]}
+              style={{ maxWidth: '100%', overflowX: 'auto' }}
+            />
+          </div>
+          {total === 0 ? (
+            <div className="wb-table-surface-empty">
+              <EmptyState
+                icon={<SendOutlined />}
+                title="还没有发送记录"
+                description="所有外发消息都会显示在这里。"
+              />
+            </div>
+          ) : (
+            <div className="wb-table-surface-body">
+              <Table<OutboxItem>
+                rowKey="id"
+                size="middle"
+                columns={columns}
+                dataSource={items}
+                pagination={false}
+                scroll={{ x: 1040, y: 620 }}
+                locale={{ emptyText: '当前筛选条件下没有记录' }}
+              />
+            </div>
+          )}
         </div>
-
-        {query.isLoading ? (
-          <LoadingBlock rows={6} />
-        ) : query.error ? (
-          <ErrorState error={query.error} onRetry={() => void query.refetch()} />
-        ) : total === 0 ? (
-          <div className="wb-card">
-            <EmptyState
-              icon={<SendOutlined />}
-              title="还没有发送记录"
-              description="所有外发消息都会显示在这里。"
-            />
-          </div>
-        ) : (
-          <div className="wb-card" style={{ padding: '6px 6px 2px' }}>
-            <Table<OutboxItem>
-              rowKey="id"
-              size="middle"
-              columns={columns}
-              dataSource={items}
-              pagination={false}
-              scroll={{ x: 1040, y: 620 }}
-              locale={{ emptyText: '当前筛选条件下没有记录' }}
-            />
-          </div>
-        )}
-      </div>
+      )}
       <Modal
         open={mediaOpen}
         title="发送图片/文件/语音/视频"

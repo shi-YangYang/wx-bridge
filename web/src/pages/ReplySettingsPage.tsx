@@ -32,7 +32,7 @@ export function ReplySettingsPage() {
   if (!selectedId) {
     return (
       <>
-        <PageHeader title="回复管理" />
+        <PageHeader title="回复管理" description="按会话或群聊决定是否自动回复，单独设置优先于全局默认。" />
         <NoAccountState />
       </>
     );
@@ -213,7 +213,7 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
 
   return (
     <>
-      <PageHeader title="回复管理" />
+      <PageHeader title="回复管理" description="按会话或群聊决定是否自动回复，单独设置优先于全局默认。" />
 
       {listQuery.isLoading ? (
         <div className="wb-card wb-card-pad" style={{ display: 'grid', placeItems: 'center', minHeight: 260 }}>
@@ -227,7 +227,8 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
             <div className="wb-agent-settings-warning">Agent 当前未启用；开启回复时，Agent 不可用的会话仍按旧规则（如满足触发条件）兜底。</div>
           ) : null}
 
-          <div className="wb-card wb-reply-global-card">
+          <div className="wb-card wb-reply-surface">
+          <div className="wb-reply-global-card">
             <div className="wb-reply-global-left">
               <span className="wb-reply-global-icon"><GlobalOutlined /></span>
               <div>
@@ -253,7 +254,7 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
             </Button>
           </div>
 
-          <div className="wb-card wb-reply-table-card">
+          <div className="wb-reply-table-card">
             <div className="wb-reply-table-head">
               <div>
                 <h3>会话与群聊</h3>
@@ -301,7 +302,7 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
             </div>
 
             {items.length === 0 ? (
-              <div className="wb-card">
+              <div className="wb-reply-empty">
                 <EmptyState
                   icon={<GlobalOutlined />}
                   title="还没有会话记录"
@@ -319,6 +320,7 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
                 locale={{ emptyText: '没有匹配的会话' }}
               />
             )}
+          </div>
           </div>
         </div>
       )}

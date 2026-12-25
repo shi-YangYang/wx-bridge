@@ -125,17 +125,21 @@ function Shell() {
         <header className="wb-topbar">
           <div className="wb-topbar-left">
             {accounts.length > 0 ? (
-              <Select
-                value={selectedId ?? undefined}
-                onChange={setSelectedId}
-                variant="borderless"
-                popupMatchSelectWidth={false}
-                style={{ minWidth: 180, fontWeight: 600 }}
-                options={accounts.map((account) => ({
-                  value: account.id,
-                  label: `${account.name} · ${STATUS_META[account.status].label}`,
-                }))}
-              />
+              <>
+                <span className="wb-topbar-label">当前账号</span>
+                <Select
+                  value={selectedId ?? undefined}
+                  onChange={setSelectedId}
+                  variant="borderless"
+                  popupMatchSelectWidth={false}
+                  className="wb-topbar-account"
+                  style={{ minWidth: 180, fontWeight: 600 }}
+                  options={accounts.map((account) => ({
+                    value: account.id,
+                    label: `${account.name} · ${STATUS_META[account.status].label}`,
+                  }))}
+                />
+              </>
             ) : (
               <span className="wb-topbar-caption">尚未接入账号</span>
             )}

@@ -11,8 +11,9 @@ import type { AccountStatus, RiskEvent, SeriesPoint } from '@/lib/types';
 export function PageHeader({ title, description, actions }: { title: ReactNode; description?: ReactNode; actions?: ReactNode }) {
   return (
     <div className="wb-page-header">
-      <div>
+      <div className="wb-page-heading">
         <h1 className="wb-page-title">{title}</h1>
+        {description ? <p className="wb-page-desc">{description}</p> : null}
       </div>
       {actions ? <div className="wb-page-actions">{actions}</div> : null}
     </div>

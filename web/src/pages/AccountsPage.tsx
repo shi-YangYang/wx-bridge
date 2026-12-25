@@ -95,6 +95,7 @@ export function AccountsPage() {
     <>
       <PageHeader
         title="账号"
+        description="管理接入的微信账号、登录状态与发送策略。"
         actions={
           canAdd && accounts.length > 0 ? (
             <Button type="primary" icon={<PlusOutlined />} onClick={() => setModalOpen(true)}>

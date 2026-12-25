@@ -13,9 +13,9 @@ export const antdTheme: ThemeConfig = {
     colorTextSecondary: '#50655e',
     colorTextTertiary: '#84958f',
     colorTextQuaternary: '#a4b3ae',
-    colorBorder: '#d9e3dc',
+    colorBorder: '#dbe4df',
     colorBorderSecondary: '#e7eeea',
-    colorBgLayout: '#f1f4ef',
+    colorBgLayout: '#f4f6f4',
     colorBgContainer: '#ffffff',
     colorFillAlter: '#f5f8f6',
     colorFillSecondary: '#eef4f0',
@@ -28,13 +28,13 @@ export const antdTheme: ThemeConfig = {
     fontFamily:
       '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
     boxShadowSecondary:
-      '0 1px 2px rgba(16, 35, 29, 0.04), 0 14px 34px -18px rgba(16, 35, 29, 0.28)',
+      '0 2px 4px rgba(15, 30, 25, 0.04), 0 12px 28px -14px rgba(15, 30, 25, 0.16)',
     wireframe: false,
   },
   components: {
     Button: {
       fontWeight: 550,
-      primaryShadow: '0 8px 18px -10px rgba(12, 111, 82, 0.65)',
+      primaryShadow: '0 1px 2px rgba(12, 111, 82, 0.22)',
       defaultShadow: 'none',
       dangerShadow: 'none',
       controlHeight: 36,
@@ -44,7 +44,7 @@ export const antdTheme: ThemeConfig = {
       headerFontSize: 15,
     },
     Table: {
-      headerBg: '#f6f9f7',
+      headerBg: '#f7f9f8',
       headerColor: '#50655e',
       headerSplitColor: 'transparent',
       headerBorderRadius: 10,

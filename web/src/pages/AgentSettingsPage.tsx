@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Button, Input, InputNumber, Spin } from 'antd';
-import { ControlOutlined, PoweroffOutlined, RobotOutlined } from '@ant-design/icons';
+import { ArrowRightOutlined, PoweroffOutlined, RobotOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import type { AgentSettingsResponse, AgentToolsResponse } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
@@ -114,6 +114,7 @@ function AgentSettingsContent({ accountId }: { accountId: string }) {
     <>
       <PageHeader
         title="Agent 设置"
+        description="配置全局默认自动回复，以及 Agent 的角色提示词与模型行为。"
         actions={
           <>
             <Button onClick={() => navigate('/reply-settings')}>回复管理</Button>
@@ -122,30 +123,47 @@ function AgentSettingsContent({ accountId }: { accountId: string }) {
         }
       />
 
-      <div className="wb-stack">
-        {settingsQuery.isSuccess && !available ? (
-          <div className="wb-agent-settings-warning">Agent 当前未启用，请先在服务端配置模型后重试。</div>
-        ) : null}
-
-        <div className="wb-card wb-agent-settings-main">
-          <div className="wb-agent-settings-summary">
-            <div className="wb-agent-settings-logo"><RobotOutlined /></div>
-            <div className="wb-agent-settings-copy">
-              <div className="wb-agent-settings-title-row">
-                <h2>自动回复</h2>
-                <span className="wb-agent-state-pill">
-                  <i className={`wb-live-dot ${available ? 'on' : ''}`} />
-                  {settingsQuery.isLoading ? '连接中' : available ? 'Agent 在线' : 'Agent 未启用'}
-                </span>
-              </div>
-              <p>全局默认对所有未单独设置的会话生效：开启后聊天由 Agent 自动接管（群聊无需 @）；关闭后这些会话不再自动回复。单个群聊或好友的例外可在「回复管理」中设置。</p>
-              <div className="wb-agent-settings-meta">
-                {provider?.name ? <span>{provider.name}</span> : null}
-                {provider?.model ? <span>{provider.model}</span> : null}
-                <span>所有回复先进入发送队列，经 Governor 限流与风控后发出</span>
-              </div>
+      <div className="wb-settings-workspace">
+        <aside className="wb-settings-aside">
+          <div className="wb-settings-aside-mark"><RobotOutlined /></div>
+          <div className="wb-settings-aside-eyebrow">Agent configuration</div>
+          <h2 className="wb-settings-aside-title">行为与模型</h2>
+          <p className="wb-settings-aside-desc">集中管理默认回复策略与模型行为，修改将在下一次 Agent 运行时生效。</p>
+          <dl className="wb-settings-facts">
+            <div>
+              <dt>运行状态</dt>
+              <dd><i className={`wb-settings-fact-dot ${available ? 'on' : ''}`} />{settingsQuery.isLoading ? '连接中' : available ? 'Agent 在线' : 'Agent 未启用'}</dd>
             </div>
-          </div>
+            <div><dt>Provider</dt><dd title={provider?.name || ''}>{provider?.name || '—'}</dd></div>
+            <div><dt>Model</dt><dd title={provider?.model || ''}>{provider?.model || '—'}</dd></div>
+          </dl>
+          <nav className="wb-settings-anchors" aria-label="设置分区">
+            <a href="#agent-reply">自动回复</a>
+            <a href="#agent-custom">对话自定义</a>
+            <Link to="/reply-settings" className="wb-settings-aside-link">按会话回复管理 <ArrowRightOutlined /></Link>
+          </nav>
+        </aside>
+
+        <div className="wb-stack wb-settings-content">
+          {settingsQuery.isSuccess && !available ? (
+            <div className="wb-agent-settings-warning">Agent 当前未启用，请先在服务端配置模型后重试。</div>
+          ) : null}
+
+          <div className="wb-card wb-settings-canvas">
+            <section id="agent-reply" className="wb-settings-section">
+              <div className="wb-agent-settings-summary">
+                <div className="wb-agent-settings-copy">
+                  <div className="wb-settings-kicker">01 · 默认行为</div>
+                  <div className="wb-agent-settings-title-row">
+                    <h2>自动回复</h2>
+                    <span className="wb-agent-state-pill">
+                      <i className={`wb-live-dot ${available ? 'on' : ''}`} />
+                      {settingsQuery.isLoading ? '连接中' : available ? 'Agent 在线' : 'Agent 未启用'}
+                    </span>
+                  </div>
+                  <p>全局默认对所有未单独设置的会话生效：开启后聊天由 Agent 自动接管（群聊无需 @）；关闭后这些会话不再自动回复。单个群聊或好友的例外可在「回复管理」中设置。</p>
+                </div>
+              </div>
           <Button
             type={autoReply ? 'primary' : 'default'}
             className={`wb-auto-reply-btn wb-agent-reply-toggle ${autoReply ? 'on' : ''}`}
@@ -156,19 +174,17 @@ function AgentSettingsContent({ accountId }: { accountId: string }) {
           >
             自动回复{autoReply ? '已开启' : '已关闭'}
           </Button>
-        </div>
+            </section>
 
-        <div className="wb-card wb-agent-custom-card">
-          <div className="wb-agent-custom-head">
-            <div className="wb-agent-custom-title">
-              <span className="wb-agent-custom-icon"><ControlOutlined /></span>
-              <div>
-                <h3>对话自定义</h3>
-                <p>调整 Agent 的系统提示词与模型运行参数；保存后在下一次 Agent 运行时生效。</p>
+            <section id="agent-custom" className="wb-settings-section wb-settings-section-last">
+              <div className="wb-settings-section-head">
+                <div>
+                  <div className="wb-settings-kicker">02 · 角色与模型参数</div>
+                  <h3>对话自定义</h3>
+                  <p>调整 Agent 的系统提示词与模型运行参数；保存后在下一次 Agent 运行时生效。</p>
+                </div>
+                {dirty ? <span className="wb-agent-unsaved-pill">有未保存的修改</span> : null}
               </div>
-            </div>
-            {dirty ? <span className="wb-agent-unsaved-pill">有未保存的修改</span> : null}
-          </div>
 
           {settingsQuery.isError ? (
             <ErrorState error={settingsQuery.error} onRetry={() => void settingsQuery.refetch()} />
@@ -284,8 +300,9 @@ function AgentSettingsContent({ accountId }: { accountId: string }) {
               </div>
             </div>
           )}
+            </section>
+          </div>
         </div>
-
       </div>
     </>
   );

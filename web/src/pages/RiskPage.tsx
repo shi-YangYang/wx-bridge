@@ -292,53 +292,55 @@ function RiskContent({ accountId }: { accountId: string }) {
         }
       />
 
-      <div className="wb-stack">
-        <div className="wb-stat-grid">
-          <div className="wb-card wb-stat">
-            <div className="wb-stat-label">当前状态</div>
-            <div className="wb-stat-status" style={{ marginTop: 12 }}>
+      <section className="wb-card wb-ov-surface wb-risk-surface">
+        <div className="wb-ov-metrics wb-risk-metrics">
+          <div className="wb-ov-metric wb-risk-metric">
+            <div className="wb-ov-metric-label">当前状态</div>
+            <div className="wb-ov-metric-status">
               <StatusBadge status={account.status} size="md" />
             </div>
-            <div className="wb-stat-sub">
+            <div className="wb-risk-metric-note">
               {account.status === 'risk_paused' ? `原因：${riskReasonLabel} · ` : ''}
               {statusSub}
             </div>
           </div>
-          <div className="wb-card wb-stat">
-            <div className="wb-stat-label">连续风控次数</div>
+          <div className="wb-ov-metric wb-risk-metric">
+            <div className="wb-ov-metric-label">连续风控次数</div>
             <AnimatedCount value={account.riskStrikes} suffix="次" />
-            <div className="wb-stat-sub">7 天无风控自动重置等级</div>
+            <div className="wb-risk-metric-note">7 天无风控自动重置等级</div>
           </div>
-          <div className="wb-card wb-stat">
-            <div className="wb-stat-label">当前策略</div>
-            <div className="wb-stat-value" style={{ fontSize: 26 }}>
+          <div className="wb-ov-metric wb-risk-metric">
+            <div className="wb-ov-metric-label">当前策略</div>
+            <div className="wb-stat-value" style={{ fontSize: 27 }}>
               {PROFILE_LABEL[governor.profile]}
             </div>
-            <div className="wb-stat-sub">
+            <div className="wb-risk-metric-note">
               {warmup.active ? `养号期第 ${warmup.day} / ${warmup.days} 天 · 额度系数 ${Math.round(warmup.factor * 100)}%` : '养号期已结束 · 额度全量开放'}
             </div>
           </div>
-          <div className="wb-card wb-stat">
-            <div className="wb-stat-label">过去 24 小时被拦截 / 失败</div>
+          <div className="wb-ov-metric wb-risk-metric">
+            <div className="wb-ov-metric-label">过去 24 小时被拦截 / 失败</div>
             <AnimatedCount value={overviewQuery.data.stats.guardBlocked24h + overviewQuery.data.stats.failed24h} suffix="条" />
-            <div className="wb-stat-sub">
+            <div className="wb-risk-metric-note">
               重复或群发拦截 {overviewQuery.data.stats.guardBlocked24h} · 过期 {overviewQuery.data.stats.expired24h} · 失败 {overviewQuery.data.stats.failed24h}
             </div>
           </div>
         </div>
 
-        <div className="wb-grid wb-grid-risk">
-          <div className="wb-card wb-card-pad">
-            <div className="wb-card-head">
+        <div className="wb-ov-row wb-ov-row-top">
+          <div className="wb-ov-panel">
+            <div className="wb-ov-panel-head">
               <div>
-                <div className="wb-card-title">额度使用</div>
-                <div className="wb-card-hint">滚动窗口计数 · {PROFILE_LABEL[governor.profile]}策略</div>
+                <h3>额度使用</h3>
+                <p>滚动窗口计数 · {PROFILE_LABEL[governor.profile]}策略</p>
               </div>
             </div>
-            <Meter label="每分钟发送" used={usage.minute} cap={usage.caps.minute} />
-            <Meter label="每小时发送" used={usage.hour} cap={usage.caps.hour} />
-            <Meter label="每 24 小时发送" used={usage.day} cap={usage.caps.day} />
-            <Meter label="主动消息（非回复）· 24 小时" used={usage.proactiveDay} cap={usage.caps.proactiveDay} />
+            <div className="wb-ov-meters">
+              <Meter label="每分钟发送" used={usage.minute} cap={usage.caps.minute} />
+              <Meter label="每小时发送" used={usage.hour} cap={usage.caps.hour} />
+              <Meter label="每 24 小时发送" used={usage.day} cap={usage.caps.day} />
+              <Meter label="主动消息（非回复）· 24 小时" used={usage.proactiveDay} cap={usage.caps.proactiveDay} />
+            </div>
             <div className="wb-warmup">
               {warmup.active ? (
                 <span>
@@ -352,11 +354,11 @@ function RiskContent({ accountId }: { accountId: string }) {
             </div>
           </div>
 
-          <div className="wb-card wb-card-pad">
-            <div className="wb-card-head">
+          <div className="wb-ov-panel">
+            <div className="wb-ov-panel-head">
               <div>
-                <div className="wb-card-title">当前策略摘要</div>
-                <div className="wb-card-hint">所有阈值均可在「调整限额」中修改</div>
+                <h3>当前策略摘要</h3>
+                <p>所有阈值均可在「调整限额」中修改</p>
               </div>
             </div>
             <div className="wb-policy-list">
@@ -370,12 +372,12 @@ function RiskContent({ accountId }: { accountId: string }) {
           </div>
         </div>
 
-        <div className="wb-grid wb-grid-risk">
-          <div className="wb-card wb-card-pad">
-            <div className="wb-card-head">
+        <div className="wb-ov-row wb-ov-row-bottom">
+          <div className="wb-ov-panel">
+            <div className="wb-ov-panel-head">
               <div>
-                <div className="wb-card-title">风控事件</div>
-                <div className="wb-card-hint">最近 30 条熔断、恢复、暂停与拦截记录</div>
+                <h3>风控事件</h3>
+                <p>最近 30 条熔断、恢复、暂停与拦截记录</p>
               </div>
             </div>
             {eventsQuery.isLoading ? (
@@ -387,11 +389,11 @@ function RiskContent({ accountId }: { accountId: string }) {
             )}
           </div>
 
-          <div className="wb-card wb-card-pad">
-            <div className="wb-card-head">
+          <div className="wb-ov-panel">
+            <div className="wb-ov-panel-head">
               <div>
-                <div className="wb-card-title">会话发送排行</div>
-                <div className="wb-card-hint">过去 24 小时按会话统计已发送条数</div>
+                <h3>会话发送排行</h3>
+                <p>过去 24 小时按会话统计已发送条数</p>
               </div>
             </div>
             {ranking.length === 0 ? (
@@ -412,7 +414,7 @@ function RiskContent({ accountId }: { accountId: string }) {
             )}
           </div>
         </div>
-      </div>
+      </section>
 
       <LimitDrawer
         open={drawerOpen}
