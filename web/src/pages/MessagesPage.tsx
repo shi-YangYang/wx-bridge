@@ -327,7 +327,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                       const body = item.kind === 'text' ? item.content : `[${KIND_LABEL[item.kind] ?? '消息'}]`;
                       const hasImagePreview = item.kind === 'image' && Boolean(item.externalId || item.mediaPath);
                       return (
-                        <div className={`wb-bubble-row ${outgoing ? 'out' : 'in'}`} key={item.id}>
+                        <div className={`wb-bubble-row ${outgoing ? 'out' : 'in'}${isGroupInbound ? ' has-sender' : ''}`} key={item.id}>
                           {outgoing ? (
                             <EntityAvatar name={accountName} seed={accountId} size={32} accountId={accountId} kind="self" />
                           ) : isGroupInbound ? (

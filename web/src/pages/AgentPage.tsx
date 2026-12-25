@@ -430,7 +430,7 @@ function AgentContent({ accountId }: { accountId: string | null }) {
                     }
                     const outgoing = item.message.role === 'assistant';
                     return (
-                      <div className={`wb-bubble-row ${outgoing ? 'out' : 'in'}`} key={item.key}>
+                      <div className={`wb-bubble-row ${outgoing ? 'out' : 'in'} has-sender`} key={item.key}>
                         {outgoing ? (
                           <EntityAvatar name={agentName} seed={accountId} size={32} accountId={accountId} kind="self" />
                         ) : (
@@ -445,7 +445,7 @@ function AgentContent({ accountId }: { accountId: string | null }) {
                     );
                   })}
                   {chatMutation.isPending ? (
-                    <div className="wb-bubble-row out">
+                    <div className="wb-bubble-row out has-sender">
                       <EntityAvatar name={agentName} seed={accountId} size={32} accountId={accountId} kind="self" />
                       <div className="wb-bubble-wrap">
                         <div className="wb-sender">{agentName}</div>
