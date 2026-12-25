@@ -1117,7 +1117,7 @@ button, input, textarea, select {
 .wb-bubble-row.in .wb-bubble {
   background: #ffffff;
   border-color: #e4ebe6;
-  border-radius: 4px 14px 14px 14px;
+  border-radius: 14px;
   box-shadow: 0 1px 2px rgba(16, 35, 29, 0.03);
 }
 
@@ -1125,7 +1125,7 @@ button, input, textarea, select {
   background: #cff3df;
   border-color: transparent;
   color: #123b2d;
-  border-radius: 14px 4px 14px 14px;
+  border-radius: 14px;
 }
 
 .wb-bubble-row.pending .wb-bubble {
