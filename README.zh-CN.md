@@ -15,7 +15,7 @@
 wx-bridge（微信桥）是一个自托管的个人微信机器人桥接服务。它把微信消息传输与机器人业务逻辑解耦，让自动回复、受治理的外发、Bot API、Webhook、用户画像/记忆与内置命令运行在个人账号上，同时不把核心绑定到某一种传输方式。
 
 - **核心（`server/`）** — Node.js 24 + TypeScript + Fastify 5，使用内置 `node:sqlite`；负责账号、联系人、消息、规则、用户画像/记忆、命令、服务端 Agent 运行时、发送队列、发送治理、风控事件、Bot 令牌与 Webhook。
-- **管理控制台（`web/`）** — React 19 + Ant Design，一级菜单为概览、消息、自动回复、Agent、发送队列；「设置」二级菜单收录账号与风控中心。本机 CLI 模式下添加账号只需填写名称；核心为每个账号分配独立的 wx alias、端口与 sidecar，支持添加多个本机账号，并在弹窗中运行扫码登录流程，界面不要求填写 sidecar 地址或密钥。消息页图片直接展示不包气泡，入站/出站视频支持 HTTP Range 播放。
+- **管理控制台（`web/`）** — React 19 + Ant Design，一级菜单为概览、消息、自动回复、Agent、发送队列；「设置」二级菜单收录账号与风控中心。本机 CLI 模式下添加账号只需填写名称；核心为每个账号分配独立的 wx alias、端口与 sidecar，支持添加多个本机账号，并在弹窗中运行扫码登录流程，界面不要求填写 sidecar 地址或密钥。消息页图片直接展示不包气泡，入站/出站视频使用仿微信自定义播放器（不显示原生 HTML 控件）并支持 HTTP Range 播放。
 - **CLI（`cli/`）** — `wx-bridge` 终端入口，负责保存登录、本地服务启停、发送、消息、用户、规则与日志，通过核心管理 API 工作。
 - **OneBot v11 网关** — 标准 OneBot v11 HTTP API + 正向/反向 WebSocket，数字 QQ 号/群号映射、标准消息事件与受治理的发送动作（支持 text/at/reply、图文混排、多图、file、record→voice、video；base64/data URL/允许目录内本地路径/SSRF 防护的公网 http(s) URL），可接入 NoneBot、Koishi 或自建机器人框架。
 - **Sidecar（`sidecars/`）** — 微信传输适配器。`sidecars/agent_wechat/` 是仅用 Python 标准库实现的 sidecar，对接固定版本、MIT 开源的 Agent WeChat `wx` v4.15.0 原生协议 daemon；核心通过 Sidecar Protocol v1（HTTP + SSE）与它通信，核心自身不实现任何微信协议。

@@ -9,6 +9,7 @@ import type { ConversationSummary, Message, OutboxItem } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
 import { EmptyState, ErrorState, EntityAvatar, NoAccountState, PageHeader } from '@/components/ui';
 import { ChatComposer } from '@/components/ChatComposer';
+import { VideoPlayer } from '@/components/VideoPlayer';
 
 const KIND_LABEL: Record<string, string> = {
   image: '图片',
@@ -34,28 +35,6 @@ function MessageImage({ message }: { message: Message }) {
         onError={() => setFailed(true)}
       />
     </a>
-  );
-}
-
-function MessageVideo({ message }: { message: Message }) {
-  const [failed, setFailed] = useState(false);
-  const url = `/api/messages/${encodeURIComponent(message.id)}/media`;
-  if (failed) {
-    return (
-      <div className="wb-media-fallback">
-        <a href={url} target="_blank" rel="noreferrer">[视频] 点击打开</a>
-      </div>
-    );
-  }
-  return (
-    <video
-      className="wb-media-video"
-      src={url}
-      controls
-      playsInline
-      preload="metadata"
-      onError={() => setFailed(true)}
-    />
   );
 }
 
@@ -366,7 +345,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                             <div className={hasMediaPreview ? 'wb-media-message' : 'wb-bubble'}>
                               {hasMediaPreview ? (
                                 <>
-                                  {hasImagePreview ? <MessageImage message={item} /> : <MessageVideo message={item} />}
+                                  {hasImagePreview ? <MessageImage message={item} /> : <VideoPlayer src={`/api/messages/${encodeURIComponent(item.id)}/media`} />}
                                   {mediaCaption ? <div className="wb-media-caption">{mediaCaption}</div> : null}
                                 </>
                               ) : (
