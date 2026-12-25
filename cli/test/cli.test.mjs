@@ -288,6 +288,9 @@ test('CLI send：经管理 API 入队并轮询到 sent，透传 idempotency key 
     assert.equal(post.headers['idempotency-key'], 'cli-test-key');
     assert.deepEqual(post.body, { accountId: 'acc_test', conversationId: 'filehelper', text: 'hello' });
     assert.equal(readSecret(loaded.config.core.adminTokenFile), loaded.secrets.adminToken);
+    const jsonOnly = await runCliAsync(['send', 'filehelper', 'hello', '--json', '--no-wait'], { ...process.env, ...env });
+    assert.equal(jsonOnly.status, 0, jsonOnly.stderr || jsonOnly.stdout);
+    assert.equal(JSON.parse(jsonOnly.stdout).outbox.id, 'out_test');
   } finally {
     await new Promise((resolve) => fake.server.close(resolve));
   }

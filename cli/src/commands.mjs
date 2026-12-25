@@ -518,8 +518,11 @@ async function cmdSend(config, positionals, flags) {
     timeoutMs: 10000,
   });
   let item = created.json.outbox;
-  out(`已入队：${item.id}（${item.status}）`);
-  if (flags['no-wait']) return 0;
+  if (!flags.json) out(`已入队：${item.id}（${item.status}）`);
+  if (flags['no-wait']) {
+    if (flags.json) out(JSON.stringify({ outbox: item }, null, 2));
+    return 0;
+  }
   const waitSeconds = Math.max(1, Number(flags.timeout || 30));
   const terminal = new Set(['sent', 'failed', 'cancelled', 'blocked', 'expired']);
   const deadline = Date.now() + waitSeconds * 1000;
@@ -528,13 +531,16 @@ async function cmdSend(config, positionals, flags) {
     const latest = await adminApi(config, `/api/v1/outbox/${encodeURIComponent(item.id)}`);
     item = latest.json.outbox;
   }
-  out(
-    `状态：${item.status}` +
-      (item.reason ? ` · ${item.reason}` : '') +
-      (item.lastError ? ` · ${item.lastError}` : '') +
-      (item.attempts !== undefined ? ` · attempts=${item.attempts}` : ''),
-  );
-  if (flags.json) out(JSON.stringify({ outbox: item }, null, 2));
+  if (flags.json) {
+    out(JSON.stringify({ outbox: item }, null, 2));
+  } else {
+    out(
+      `状态：${item.status}` +
+        (item.reason ? ` · ${item.reason}` : '') +
+        (item.lastError ? ` · ${item.lastError}` : '') +
+        (item.attempts !== undefined ? ` · attempts=${item.attempts}` : ''),
+    );
+  }
   if (item.status === 'sent') return 0;
   return item.status === 'pending' || item.status === 'sending' ? 0 : 1;
 }
