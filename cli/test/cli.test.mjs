@@ -356,3 +356,30 @@ test('CLI agent：status 与 chat（--send）调用服务端 Agent API', async (
     await new Promise((resolve) => fake.server.close(resolve));
   }
 });
+
+test('CLI send --image：复制到私有媒体目录并以 kind/mediaPath 入队', async () => {
+  const { env, root } = tempEnv();
+  const loaded = loadConfig({ env, home: root, create: true });
+  const fake = await startFakeCore(loaded.config, loaded.secrets.adminToken);
+  loaded.config.core.url = `http://127.0.0.1:${fake.port}`;
+  loaded.config.core.port = fake.port;
+  saveConfig(loaded.config, loaded.paths);
+  const source = path.join(root, 'photo.png');
+  fs.writeFileSync(source, Buffer.from('cli-image-bytes'));
+  try {
+    const result = await runCliAsync(
+      ['send', 'wxid_media', '--image', source, '--text', '图片说明', '--json'],
+      { ...process.env, ...env },
+    );
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const call = fake.calls.find((entry) => entry.method === 'POST' && entry.url === '/api/v1/messages');
+    assert.ok(call);
+    assert.equal(call.body.kind, 'image');
+    assert.equal(call.body.text, '图片说明');
+    assert.equal(call.body.conversationId, 'wxid_media');
+    assert.ok(call.body.mediaPath.startsWith(path.join(loaded.config.core.dataDir, 'media') + path.sep));
+    assert.equal(fs.readFileSync(call.body.mediaPath, 'utf8'), 'cli-image-bytes');
+  } finally {
+    await new Promise((resolve) => fake.server.close(resolve));
+  }
+});

@@ -14,7 +14,7 @@ Agent WeChat 的 `wx` CLI/daemon 负责真实微信协议；本进程只把它�
 端点（由 wx-bridge 核心主动连接）：
     GET  /health    健康检查 + 账号信息
     GET  /events    SSE：message / status
-    POST /messages  发送文本（经 wx messages send）
+    POST /messages  发送文本、图片或文件（经 wx messages send）
 
 只依赖 Python 标准库；不保存、不打印 wx API token 或消息内容到文件。
 """
@@ -573,12 +573,25 @@ class AgentWechatDriver:
                 pass
 
     # ---- 发送 --------------------------------------------------------------
-    def send(self, conversation_id: str, content: str, request_id: str = "") -> dict:
-        args = ["messages", "send", conversation_id, "--text", content]
+    def send(self, conversation_id: str, content: str = "", request_id: str = "", kind: str = "text", media_path: str = "") -> dict:
+        kind = str(kind or "text")
+        if kind == "text":
+            if not content:
+                raise SidecarSendError("invalid", "content 不能为空")
+            args = ["messages", "send", conversation_id, "--text", content]
+        elif kind in ("image", "file"):
+            if not media_path:
+                raise SidecarSendError("invalid", "mediaPath 不能为空")
+            if not os.path.isfile(media_path):
+                raise SidecarSendError("invalid", "媒体文件不存在")
+            args = ["messages", "send", conversation_id, "--image" if kind == "image" else "--file", media_path]
+        else:
+            raise SidecarSendError("unsupported", "仅支持发送 text / image / file 消息")
         if request_id:
             args += ["--idempotency-key", str(request_id)[:200]]
         try:
-            payload, _ = self._run_json(args, timeout=min(12.0, self.command_timeout))
+            timeout = min(45.0, max(self.command_timeout, 30.0)) if kind in ("image", "file") else min(12.0, self.command_timeout)
+            payload, _ = self._run_json(args, timeout=timeout)
         except CliFailure as exc:
             raise SidecarSendError(classify_error(exc.code, exc.message), exc.message)
         state = str(payload.get("state") or "").lower()
@@ -715,15 +728,29 @@ class SidecarApp:
                 conversation_id = str(body.get("conversationId") or "").strip()
                 content = body.get("content")
                 content = content if isinstance(content, str) else ""
-                kind = body.get("kind") or "text"
-                if not conversation_id or not content:
-                    self._send_json(200, {"ok": False, "error": {"code": "invalid", "message": "conversationId 与 content 不能为空"}})
+                kind = str(body.get("kind") or "text")
+                media_path = body.get("mediaPath")
+                media_path = media_path if isinstance(media_path, str) else ""
+                if not conversation_id:
+                    self._send_json(200, {"ok": False, "error": {"code": "invalid", "message": "conversationId 不能为空"}})
                     return
-                if kind != "text":
-                    self._send_json(200, {"ok": False, "error": {"code": "unsupported", "message": "仅支持发送文本消息"}})
+                if kind == "text" and not content:
+                    self._send_json(200, {"ok": False, "error": {"code": "invalid", "message": "文本消息内容不能为空"}})
+                    return
+                if kind not in ("text", "image", "file"):
+                    self._send_json(200, {"ok": False, "error": {"code": "unsupported", "message": "仅支持发送 text / image / file 消息"}})
+                    return
+                if kind in ("image", "file") and (not media_path or not os.path.isfile(media_path)):
+                    self._send_json(200, {"ok": False, "error": {"code": "invalid", "message": "媒体文件不存在或未提供 mediaPath"}})
                     return
                 try:
-                    result = app.driver.send(conversation_id, content, str(body.get("requestId") or ""))
+                    result = app.driver.send(
+                        conversation_id,
+                        content,
+                        str(body.get("requestId") or ""),
+                        kind=kind,
+                        media_path=media_path,
+                    )
                     self._send_json(200, {"ok": True, **(result or {})})
                 except SidecarSendError as exc:
                     self._send_json(200, {"ok": False, "error": {"code": exc.code, "message": exc.message}})

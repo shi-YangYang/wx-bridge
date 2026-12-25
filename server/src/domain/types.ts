@@ -106,8 +106,9 @@ export interface OutboxItem {
   id: string;
   accountId: string;
   conversationId: string;
-  kind: 'text';
+  kind: OutboxKind;
   content: string;
+  mediaPath: string | null;
   source: OutboxSource;
   priority: number;
   status: OutboxStatus;
@@ -124,6 +125,8 @@ export interface OutboxItem {
   updatedAt: number;
   sentAt: number | null;
 }
+
+export type OutboxKind = 'text' | 'image' | 'file';
 
 export interface ApiToken {
   id: string;

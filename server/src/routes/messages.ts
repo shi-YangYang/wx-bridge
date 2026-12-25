@@ -26,7 +26,9 @@ export function sendMessageFromBody(
   return bridge.outbox.enqueue({
     accountId,
     conversationId: parsed.conversationId,
-    content: parsed.text,
+    kind: parsed.kind ?? 'text',
+    content: parsed.text ?? '',
+    mediaPath: parsed.mediaPath,
     source,
     idempotencyKey: explicitKey?.trim() || undefined,
     meta: { requestedVia: source },

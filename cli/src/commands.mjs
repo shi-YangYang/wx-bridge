@@ -475,9 +475,13 @@ async function cmdDown(config) {
 
 async function cmdSend(config, positionals, flags) {
   const to = positionals[1];
+  const imageFlag = flags.image !== undefined && flags.image !== true ? String(flags.image) : null;
+  const fileFlag = flags.file !== undefined && flags.file !== true ? String(flags.file) : null;
+  if (imageFlag && fileFlag) throw new Error('一次只能发送一张图片或一个文件（--image 与 --file 不能同时使用）');
   let text = flags.text !== undefined && flags.text !== true ? String(flags.text) : positionals.slice(2).join(' ');
-  if (!to || !text) {
-    throw new Error('用法：wx-bridge send <conversationId> <文本> [--no-wait] [--timeout 30] [--idempotency-key KEY]');
+  const kind = imageFlag ? 'image' : fileFlag ? 'file' : 'text';
+  if (!to || (kind === 'text' && !text.trim())) {
+    throw new Error('用法：wx-bridge send <conversationId> <文本> [--no-wait] [--timeout 30] [--idempotency-key KEY]\n      wx-bridge send <conversationId> --image <图片路径> [--text 说明]\n      wx-bridge send <conversationId> --file <文件路径> [--text 说明]');
   }
   if (!(await pingCore(config))) throw new Error('wx-bridge 核心未运行，请先运行 `wx-bridge up`。');
   const account = await findBridgeAccount(config);
@@ -486,9 +490,30 @@ async function cmdSend(config, positionals, flags) {
     flags['idempotency-key'] && flags['idempotency-key'] !== true
       ? String(flags['idempotency-key'])
       : `cli_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  const body = { accountId: account.id, conversationId: to, text };
+  if (kind !== 'text') {
+    const sourcePath = path.resolve(kind === 'image' ? imageFlag : fileFlag);
+    if (!fs.existsSync(sourcePath) || !fs.statSync(sourcePath).isFile()) {
+      throw new Error(`媒体文件不存在或不是普通文件：${sourcePath}`);
+    }
+    // 核心只接受 Agent 工作目录/媒体目录内的文件；CLI 把用户文件复制进私有媒体目录后入队
+    const mediaDir = path.join(config.core.dataDir, 'media');
+    fs.mkdirSync(mediaDir, { recursive: true, mode: 0o700 });
+    const safeName = path.basename(sourcePath).replace(/[^A-Za-z0-9._-]/g, '_').slice(-80) || (kind === 'image' ? 'image' : 'file');
+    const mediaPath = path.join(mediaDir, `cli_${Date.now()}_${safeName}`);
+    fs.copyFileSync(sourcePath, mediaPath);
+    try {
+      fs.chmodSync(mediaPath, 0o600);
+    } catch {
+      // 部分文件系统不支持 chmod
+    }
+    body.kind = kind;
+    body.mediaPath = mediaPath;
+    if (!text.trim()) delete body.text;
+  }
   const created = await adminApi(config, '/api/v1/messages', {
     method: 'POST',
-    body: { accountId: account.id, conversationId: to, text },
+    body,
     headers: { 'idempotency-key': idempotencyKey },
     timeoutMs: 10000,
   });
@@ -913,6 +938,8 @@ function printHelp() {
   agent run <runId>
   down                  停止由 CLI 启动的 sidecar / 核心 / daemon
   send <会话ID> <文本>  经 outbox + Governor 发送文本并等待结果
+  send <会话ID> --image <路径> [--text 说明]  /  --file <路径>
+                        发送图片或文件（先复制到私有媒体目录再入队）
   messages              查看消息（--to <会话ID> --limit <数量> --json）
   users                 查看自有 SQLite 用户目录（wxid 为主，--no-self / --search / --limit / --json）
   users profile <wxid> 查看用户画像与记忆（--json）

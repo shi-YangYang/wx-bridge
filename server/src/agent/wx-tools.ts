@@ -1,13 +1,19 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { AppConfig } from '../config.js';
+import { effectiveLimits } from '../governor/profiles.js';
 import type { MessageService } from '../services/messages.js';
 import type { OutboxService } from '../services/outbox.js';
 import type { UserService } from '../services/users.js';
 import type { AgentToolDefinition, AgentToolContext, JsonObject } from './types.js';
 import { toolArgNumber, toolArgString, truncateText } from './types.js';
+import { enqueueWechatText } from './text-format.js';
 
 export interface WxToolDeps {
   messages: MessageService;
   users: UserService;
   outbox: OutboxService;
+  config: AppConfig;
 }
 
 function json(value: unknown): string {
@@ -46,6 +52,26 @@ function profileSummary(users: UserService, context: AgentToolContext): JsonObje
   }
 }
 
+function resolveWorkspaceFile(workspace: string, rawPath: string): string {
+  let root = path.resolve(workspace);
+  try {
+    root = fs.realpathSync(root);
+  } catch {
+    // 工作目录尚未创建时保持解析后的路径
+  }
+  let resolved = path.resolve(root, rawPath);
+  try {
+    resolved = fs.realpathSync(resolved);
+  } catch {
+    // 保留原路径，由 outbox 给出“媒体文件不存在”
+  }
+  const relative = path.relative(root, resolved);
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+    throw new Error('只能发送 Agent 工作目录内的文件');
+  }
+  return resolved;
+}
+
 /** 基于 wx-bridge 领域能力封装的 Agent 工具；所有发送仍走 OutboxService/Governor。 */
 export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
   const sendMessage: AgentToolDefinition = {
@@ -66,15 +92,25 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
       const text = toolArgString(args, 'text')!.trim();
       if (!conversationId) throw new Error('conversation_id 不能为空');
       if (!text) throw new Error('text 不能为空');
-      const item = deps.outbox.enqueue({
-        accountId: context.accountId,
+      const delivery = enqueueWechatText({
+        outbox: deps.outbox,
+        account: context.account,
         conversationId,
-        content: text,
+        text,
         source: 'api',
+        maxChars: effectiveLimits(context.account, deps.config.timezone).content.maxChars,
         priority: 5,
+        maxParts: 4,
         meta: { agent: { runId: context.runId, sessionId: context.sessionId, tool: 'wx_send_message' } },
       });
-      return json({ queued: true, outbox_id: item.id, conversation_id: conversationId, status: item.status });
+      if (delivery.outboxIds.length === 0) throw new Error(delivery.deliveryError || '消息入队失败');
+      return json({
+        queued: true,
+        outbox_ids: delivery.outboxIds,
+        parts: delivery.outboxIds.length,
+        conversation_id: conversationId,
+        ...(delivery.deliveryError ? { delivery_error: delivery.deliveryError } : {}),
+      });
     },
   };
 
@@ -220,5 +256,62 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
     },
   };
 
-  return [sendMessage, listConversations, getMessages, getUserProfile, remember, updateProfile];
+  const mediaTool = (kind: 'image' | 'file'): AgentToolDefinition => {
+    const isImage = kind === 'image';
+    return {
+      name: isImage ? 'wx_send_image' : 'wx_send_file',
+      description: isImage
+        ? 'Send an image file from the agent workspace to a conversation. Defaults to the current conversation. Supported: jpg/jpeg/png/gif/webp within size limits; enqueued through outbox and SendGovernor.'
+        : 'Send a file attachment from the agent workspace to a conversation. Defaults to the current conversation. Executable/script extensions are blocked; enqueued through outbox and SendGovernor.',
+      parameters: {
+        type: 'object',
+        properties: {
+          [isImage ? 'image_path' : 'file_path']: {
+            type: 'string',
+            description: `Path to the ${kind} file inside the agent workspace (relative paths resolve against the workspace).`,
+          },
+          conversation_id: { type: 'string', description: 'Target conversation ID (peer wxid or group ID). Defaults to the current conversation.' },
+          caption: { type: 'string', description: 'Optional caption/description stored with the outbox record (media is sent without caption text).' },
+        },
+        required: [isImage ? 'image_path' : 'file_path'],
+      },
+      source: 'wx-bridge',
+      async execute(args: JsonObject, context: AgentToolContext): Promise<string> {
+        const rawPath = toolArgString(args, isImage ? 'image_path' : 'file_path')!;
+        const mediaPath = resolveWorkspaceFile(deps.config.agentWorkspace, rawPath);
+        const conversationId = (toolArgString(args, 'conversation_id', false) || context.conversationId).trim();
+        if (!conversationId) throw new Error('conversation_id 不能为空');
+        const caption = toolArgString(args, 'caption', false) || '';
+        const item = deps.outbox.enqueue({
+          accountId: context.accountId,
+          conversationId,
+          kind,
+          mediaPath,
+          content: caption,
+          source: 'api',
+          priority: 5,
+          humanDelay: true,
+          meta: { agent: { runId: context.runId, sessionId: context.sessionId, tool: isImage ? 'wx_send_image' : 'wx_send_file' } },
+        });
+        return json({
+          queued: true,
+          outbox_id: item.id,
+          kind: item.kind,
+          conversation_id: conversationId,
+          media: item.meta?.media,
+        });
+      },
+    };
+  };
+
+  return [
+    sendMessage,
+    listConversations,
+    getMessages,
+    getUserProfile,
+    remember,
+    updateProfile,
+    mediaTool('image'),
+    mediaTool('file'),
+  ];
 }

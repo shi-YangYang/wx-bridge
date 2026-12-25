@@ -88,13 +88,25 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 
 ### `POST /messages`
 
-发送一条文本消息。核心不会并发调用同一账号（调度器串行发送）。
+发送一条文本、图片或文件消息。核心不会并发调用同一账号（调度器串行发送）；所有发送仍先经过核心 outbox 与 SendGovernor。
 
 请求：
 
 ```json
 { "conversationId": "wxid_friend", "kind": "text", "content": "你好", "requestId": "req_xxx" }
 ```
+
+图片/文件（`kind=image` 或 `kind=file`）需要 `mediaPath`，且路径必须是 sidecar 所在主机上存在的普通文件；文本消息仍使用 `content`：
+
+```json
+{ "conversationId": "wxid_friend", "kind": "image", "mediaPath": "/path/to/photo.png", "content": "图片说明", "requestId": "req_img_xxx" }
+```
+
+- `text`：`content` 非空；sidecar 调用 `wx messages send <thread> --text <content> --idempotency-key <requestId>`。
+- `image`：`mediaPath` 必填且文件存在；sidecar 调用 `wx messages send <thread> --image <mediaPath> --idempotency-key <requestId>`。`content` 仅作为核心 outbox/messages 的 caption 记录，**不会**被 sidecar 作为单独文本发送。
+- `file`：同上，调用 `--file <mediaPath>`；可执行/脚本扩展名由核心入队守卫拒绝。
+- 其他 `kind`（voice/video/other 等）返回 `unsupported`。
+- 媒体发送超时：核心对媒体请求的 fetch 超时 45 秒，sidecar 对媒体的 `wx` 子进程超时最少 30 秒（`--command-timeout` 更大时取其值，最大 45 秒）。
 
 成功响应（HTTP 200）：
 

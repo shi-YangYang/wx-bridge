@@ -38,6 +38,8 @@ export interface AppConfig {
   agentAllowedWxids: string[];
   agentHistoryLimit: number;
   agentSystemPrompt?: string;
+  mediaDir: string;
+  mediaMaxBytes: number;
 }
 
 function bool(value: string | undefined, fallback: boolean): boolean {
@@ -110,6 +112,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
   const agentWorkspace = agentWorkspaceRaw
     ? (path.isAbsolute(agentWorkspaceRaw) ? agentWorkspaceRaw : path.resolve(REPO_ROOT, agentWorkspaceRaw))
     : path.join(dataDir, 'agent-workspace');
+  const mediaDirRaw = env.WX_BRIDGE_MEDIA_DIR?.trim();
+  const mediaDir = mediaDirRaw
+    ? (path.isAbsolute(mediaDirRaw) ? mediaDirRaw : path.resolve(REPO_ROOT, mediaDirRaw))
+    : path.join(dataDir, 'media');
   const agentMaxRetriesRaw = env.WX_BRIDGE_AGENT_MAX_RETRIES;
   let agentMaxRetries = 2;
   if (agentMaxRetriesRaw !== undefined && agentMaxRetriesRaw !== '') {
@@ -151,6 +157,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     agentAllowedWxids: list(env.WX_BRIDGE_AGENT_ALLOWED_WXIDS),
     agentHistoryLimit: positiveInt(env.WX_BRIDGE_AGENT_HISTORY_LIMIT, 30, 'WX_BRIDGE_AGENT_HISTORY_LIMIT'),
     agentSystemPrompt: env.WX_BRIDGE_AGENT_SYSTEM_PROMPT?.trim() || undefined,
+    mediaDir,
+    mediaMaxBytes: positiveInt(env.WX_BRIDGE_MEDIA_MAX_BYTES, 25 * 1024 * 1024, 'WX_BRIDGE_MEDIA_MAX_BYTES'),
     ...overrides,
   };
   if (overrides.adminToken !== undefined) config.adminToken = overrides.adminToken;

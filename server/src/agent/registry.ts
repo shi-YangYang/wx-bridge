@@ -16,6 +16,8 @@ export const DEFAULT_AGENT_TOOL_NAMES: readonly string[] = [
   'wx_get_user_profile',
   'wx_remember',
   'wx_update_profile',
+  'wx_send_image',
+  'wx_send_file',
 ];
 
 export const ALL_AGENT_TOOL_NAMES: readonly string[] = [...DEFAULT_AGENT_TOOL_NAMES, 'bash'];

@@ -2,18 +2,22 @@ import type { AppConfig } from '../config.js';
 import type { Clock } from '../domain/clock.js';
 import { conflict, notFound, tooMany, unprocessable } from '../domain/errors.js';
 import { newId } from '../domain/ids.js';
-import type { Account, OutboxItem, OutboxSource, OutboxStatus } from '../domain/types.js';
+import type { Account, OutboxItem, OutboxKind, OutboxSource, OutboxStatus } from '../domain/types.js';
 import type { Db } from '../db/index.js';
 import { computeTypingDelay, type SentRecord } from '../governor/policy.js';
 import { effectiveLimits } from '../governor/profiles.js';
 import type { AccountService } from './accounts.js';
 import type { EventBus } from './events.js';
 import { mapOutbox, type Row } from './mappers.js';
+import { resolveSendableMedia, type ResolvedMedia } from './media.js';
 
 export interface EnqueueInput {
   accountId: string;
   conversationId: string;
-  content: string;
+  content?: string;
+  kind?: OutboxKind;
+  /** image/file 的本地绝对路径；仅允许 Agent 工作目录与媒体目录内的文件 */
+  mediaPath?: string;
   source: OutboxSource;
   priority?: number;
   idempotencyKey?: string;
@@ -72,37 +76,72 @@ export class OutboxService {
     }
     const conversationId = input.conversationId.trim();
     if (!conversationId) throw unprocessable('invalid_conversation', 'conversationId 不能为空');
-    const content = input.content.replace(/\r\n/g, '\n').trim();
-    if (!content) throw unprocessable('empty_content', '消息内容不能为空');
     const limits = effectiveLimits(account, this.config.timezone);
+    const kind: OutboxKind = input.kind ?? 'text';
+    if (kind !== 'text' && kind !== 'image' && kind !== 'file') throw unprocessable('invalid_message_kind', 'kind 只能是 text / image / file');
+    let media: ResolvedMedia | null = null;
+    if (kind === 'text' && input.mediaPath) throw unprocessable('media_path_not_allowed', '文本消息不能携带 mediaPath');
+    if (kind !== 'text') {
+      media = resolveSendableMedia(
+        String(input.mediaPath ?? ''),
+        kind,
+        [this.config.agentWorkspace, this.config.mediaDir],
+        this.config.mediaMaxBytes,
+      );
+    }
+    let content = String(input.content ?? '').replace(/\r\n/g, '\n').trim();
+    if (!content && media) content = `[${kind === 'image' ? '图片' : '文件'}] ${media.name}`;
+    if (!content) throw unprocessable('empty_content', '消息内容不能为空');
     const length = [...content].length;
     if (length > limits.content.maxChars) {
       throw unprocessable('content_too_long', `消息内容超过上限 ${limits.content.maxChars} 个字符`, { maxChars: limits.content.maxChars, length });
     }
+    const meta: Record<string, unknown> = { ...(input.meta ?? {}) };
+    if (media) {
+      meta.media = { kind: media.kind, path: media.path, name: media.name, size: media.size, sha256: media.sha256 };
+    }
+    const queueInput: EnqueueInput = { ...input, content, kind, ...(media ? { mediaPath: media.path } : {}) };
 
     // 静态守卫 1：同会话重复内容
     if (limits.content.duplicateWindowMs > 0) {
-      const duplicate = this.db.prepare(`
-        SELECT id FROM outbox
-        WHERE account_id = ? AND conversation_id = ? AND content = ?
-          AND status IN ('pending', 'sending', 'sent') AND created_at > ?
-        ORDER BY created_at DESC LIMIT 1
-      `).get(account.id, conversationId, content, now - limits.content.duplicateWindowMs) as { id: string } | undefined;
+      const duplicate = kind === 'text'
+        ? this.db.prepare(`
+            SELECT id FROM outbox
+            WHERE account_id = ? AND conversation_id = ? AND kind = 'text' AND content = ?
+              AND status IN ('pending', 'sending', 'sent') AND created_at > ?
+            ORDER BY created_at DESC LIMIT 1
+          `).get(account.id, conversationId, content, now - limits.content.duplicateWindowMs) as { id: string } | undefined
+        : this.db.prepare(`
+            SELECT id FROM outbox
+            WHERE account_id = ? AND conversation_id = ? AND kind = ? AND json_extract(meta_json, '$.media.sha256') = ?
+              AND status IN ('pending', 'sending', 'sent') AND created_at > ?
+            ORDER BY created_at DESC LIMIT 1
+          `).get(account.id, conversationId, kind, media!.sha256, now - limits.content.duplicateWindowMs) as { id: string } | undefined;
       if (duplicate) {
-        const blocked = this.recordBlocked(account.id, conversationId, content, input, 'duplicate_content', now, { existingId: duplicate.id });
-        throw tooMany('duplicate_content', '相同内容在短时间内重复发送，已拦截', { outboxId: blocked.id, existingId: duplicate.id });
+        const blocked = this.recordBlocked(account.id, conversationId, content, queueInput, 'duplicate_content', now, { existingId: duplicate.id }, meta);
+        throw tooMany(
+          'duplicate_content',
+          kind === 'text' ? '相同内容在短时间内重复发送，已拦截' : '相同媒体在短时间内重复发送，已拦截',
+          { outboxId: blocked.id, existingId: duplicate.id },
+        );
       }
     }
 
     // 静态守卫 2：相同内容在窗口内发往多个不同会话 → 疑似群发
     if (limits.content.broadcastWindowMs > 0) {
-      const row = this.db.prepare(`
-        SELECT COUNT(DISTINCT conversation_id) AS conversations FROM outbox
-        WHERE account_id = ? AND content = ? AND status IN ('pending', 'sending', 'sent') AND created_at > ?
-      `).get(account.id, content, now - limits.content.broadcastWindowMs) as { conversations: number };
+      const row = kind === 'text'
+        ? this.db.prepare(`
+            SELECT COUNT(DISTINCT conversation_id) AS conversations FROM outbox
+            WHERE account_id = ? AND kind = 'text' AND content = ? AND status IN ('pending', 'sending', 'sent') AND created_at > ?
+          `).get(account.id, content, now - limits.content.broadcastWindowMs) as { conversations: number }
+        : this.db.prepare(`
+            SELECT COUNT(DISTINCT conversation_id) AS conversations FROM outbox
+            WHERE account_id = ? AND kind = ? AND json_extract(meta_json, '$.media.sha256') = ?
+              AND status IN ('pending', 'sending', 'sent') AND created_at > ?
+          `).get(account.id, kind, media!.sha256, now - limits.content.broadcastWindowMs) as { conversations: number };
       if (row.conversations >= limits.content.broadcastDistinctConversations) {
-        const blocked = this.recordBlocked(account.id, conversationId, content, input, 'broadcast_pattern', now, { conversations: row.conversations });
-        throw tooMany('broadcast_pattern', '相同内容在短时间内发往多个会话，疑似群发，已拦截', {
+        const blocked = this.recordBlocked(account.id, conversationId, content, queueInput, 'broadcast_pattern', now, { conversations: row.conversations }, meta);
+        throw tooMany('broadcast_pattern', kind === 'text' ? '相同内容在短时间内发往多个会话，疑似群发，已拦截' : '相同媒体在短时间内发往多个会话，疑似群发，已拦截', {
           outboxId: blocked.id,
           distinctConversations: row.conversations,
         });
@@ -110,23 +149,27 @@ export class OutboxService {
     }
 
     let notBefore = Math.max(now, input.notBefore ?? now);
-    if (input.humanDelay) notBefore += computeTypingDelay(limits, content, this.rng);
+    if (input.humanDelay) {
+      notBefore += computeTypingDelay(limits, content, this.rng) + (kind === 'image' ? 1500 : kind === 'file' ? 3000 : 0);
+    }
     const id = newId('out');
     this.db.prepare(`
-      INSERT INTO outbox (id, account_id, conversation_id, kind, content, source, priority, status, not_before, next_attempt_at,
+      INSERT INTO outbox (id, account_id, conversation_id, kind, content, media_path, source, priority, status, not_before, next_attempt_at,
                          idempotency_key, meta_json, created_at, updated_at)
-      VALUES (?, ?, ?, 'text', ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       account.id,
       conversationId,
+      kind,
       content,
+      media?.path ?? null,
       input.source,
       input.priority ?? 5,
       notBefore,
       notBefore,
       idempotencyKey,
-      JSON.stringify(input.meta ?? {}),
+      JSON.stringify(meta),
       now,
       now,
     );
@@ -143,25 +186,28 @@ export class OutboxService {
     reason: string,
     now: number,
     meta: Record<string, unknown>,
+    messageMeta: Record<string, unknown> = input.meta ?? {},
   ): OutboxItem {
     const id = newId('out');
     const idempotencyKey = input.idempotencyKey?.trim() || null;
     this.db.prepare(`
-      INSERT INTO outbox (id, account_id, conversation_id, kind, content, source, priority, status, decision, reason,
+      INSERT INTO outbox (id, account_id, conversation_id, kind, content, media_path, source, priority, status, decision, reason,
                          not_before, next_attempt_at, idempotency_key, meta_json, created_at, updated_at)
-      VALUES (?, ?, ?, 'text', ?, ?, ?, 'blocked', 'block', ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'blocked', 'block', ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       accountId,
       conversationId,
+      input.kind ?? 'text',
       content,
+      input.mediaPath ?? null,
       input.source,
       input.priority ?? 5,
       reason,
       now,
       now,
       idempotencyKey,
-      JSON.stringify({ ...(input.meta ?? {}), guard: meta }),
+      JSON.stringify({ ...messageMeta, guard: meta }),
       now,
       now,
     );

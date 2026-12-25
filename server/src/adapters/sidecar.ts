@@ -272,7 +272,7 @@ export class SidecarAdapter implements MessagingAdapter {
     }
   }
 
-  async send(account: Account, to: string, content: string): Promise<SendResult> {
+  async send(account: Account, to: string, content: string, options?: { kind?: 'text' | 'image' | 'file'; mediaPath?: string | null }): Promise<SendResult> {
     const conn = this.conns.get(account.id);
     if (!conn || !conn.connected) throw new AdapterSendError('offline', 'sidecar 未连接');
     let response: Response;
@@ -280,8 +280,14 @@ export class SidecarAdapter implements MessagingAdapter {
       response = await fetch(`${conn.baseUrl}/messages`, {
         method: 'POST',
         headers: this.headers(conn, { 'content-type': 'application/json' }),
-        body: JSON.stringify({ conversationId: to, kind: 'text', content, requestId: newId('req') }),
-        signal: AbortSignal.timeout(15_000),
+        body: JSON.stringify({
+          conversationId: to,
+          kind: options?.kind ?? 'text',
+          content,
+          ...(options?.mediaPath ? { mediaPath: options.mediaPath } : {}),
+          requestId: newId('req'),
+        }),
+        signal: AbortSignal.timeout(options?.kind && options.kind !== 'text' ? 45_000 : 15_000),
       });
     } catch (error) {
       throw new AdapterSendError('transient', `sidecar 请求失败：${(error as Error).message}`);

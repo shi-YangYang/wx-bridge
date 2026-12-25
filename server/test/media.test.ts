@@ -1,0 +1,141 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { createMockAccount, createTestApp, tick } from './helpers.js';
+
+test('媒体外发：图片/文件校验、mock 发送、按文件哈希去重与群发拦截', async () => {
+  const outsideDir = mkdtempSync(path.join(tmpdir(), 'wxbridge-media-outside-'));
+  const ctx = await createTestApp({ overrides: { mediaMaxBytes: 1024 } });
+  try {
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    mkdirSync(ctx.config.mediaDir, { recursive: true });
+    const img = path.join(ctx.config.mediaDir, 'pic.png');
+    writeFileSync(img, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]));
+    const large = path.join(ctx.config.mediaDir, 'big.txt');
+    writeFileSync(large, 'x'.repeat(2048));
+    const note = path.join(ctx.config.mediaDir, 'note.txt');
+    writeFileSync(note, 'not an image');
+    const exe = path.join(ctx.config.mediaDir, 'bad.exe');
+    writeFileSync(exe, 'not really executable');
+    const outside = path.join(outsideDir, 'outside.png');
+    writeFileSync(outside, Buffer.from('outside'));
+    const send = (body: Record<string, unknown>) => ctx.api('POST', '/api/messages/send', body);
+
+    const created = await send({ conversationId: 'wxid_media', kind: 'image', mediaPath: img, text: '看这张图' });
+    assert.equal(created.statusCode, 202, created.body);
+    const item = created.json().outbox;
+    assert.equal(item.kind, 'image');
+    assert.equal(item.content, '看这张图');
+    assert.equal(item.mediaPath, realpathSync(img));
+    assert.match(item.meta.media.sha256, /^[0-9a-f]{64}$/);
+    assert.equal(item.meta.media.size, 12);
+
+    await tick(ctx);
+    const sent = (await ctx.api('GET', `/api/outbox/${item.id}`)).json().outbox;
+    assert.equal(sent.status, 'sent');
+    const outMessages = (await ctx.api('GET', `/api/messages?accountId=${account.id}&conversationId=wxid_media&direction=out`)).json().messages;
+    assert.equal(outMessages.length, 1);
+    assert.equal(outMessages[0].kind, 'image');
+    assert.equal(outMessages[0].content, '看这张图');
+
+    const duplicate = await send({ conversationId: 'wxid_media', kind: 'image', mediaPath: img, text: '换个说明' });
+    assert.equal(duplicate.statusCode, 429);
+    assert.equal(duplicate.json().error.code, 'duplicate_content');
+    const blocked = ctx.bridge.db.prepare("SELECT * FROM outbox WHERE account_id = ? AND status = 'blocked' ORDER BY rowid DESC LIMIT 1")
+      .get(account.id) as Record<string, unknown>;
+    assert.equal(blocked.kind, 'image');
+    assert.equal(blocked.media_path, realpathSync(img));
+    assert.equal(JSON.parse(String(blocked.meta_json)).media.sha256, item.meta.media.sha256);
+
+    assert.equal((await send({ conversationId: 'wxid_x', kind: 'image', mediaPath: outside })).json().error.code, 'media_path_not_allowed');
+    assert.equal((await send({ conversationId: 'wxid_x', kind: 'image', mediaPath: note })).json().error.code, 'unsupported_image_type');
+    assert.equal((await send({ conversationId: 'wxid_x', kind: 'file', mediaPath: exe })).json().error.code, 'unsupported_file_type');
+    assert.equal((await send({ conversationId: 'wxid_x', kind: 'file', mediaPath: large })).json().error.code, 'media_too_large');
+    assert.equal((await send({ conversationId: 'wxid_x', kind: 'image', mediaPath: path.join(ctx.config.mediaDir, 'missing.png') })).json().error.code, 'media_not_found');
+    assert.equal((await send({ conversationId: 'wxid_x', kind: 'text', text: 'x', mediaPath: img })).statusCode, 422);
+    assert.equal((await send({ conversationId: 'wxid_x', kind: 'image', text: 'x' })).statusCode, 422);
+    assert.equal((await send({ conversationId: 'wxid_x', kind: 'file', mediaPath: '' })).statusCode, 422);
+
+    // 同一媒体换标题发往多个会话 → 群发守卫；前 5 个会话允许，第 6 个拦截
+    const broadcastImg = path.join(ctx.config.mediaDir, 'broadcast.png');
+    writeFileSync(broadcastImg, Buffer.from('another-image-bytes-0123456789'));
+    for (let i = 1; i <= 5; i += 1) {
+      const result = await send({ conversationId: `wxid_b${i}`, kind: 'image', mediaPath: broadcastImg, text: `图${i}` });
+      assert.equal(result.statusCode, 202, `send ${i}: ${result.body}`);
+    }
+    const blockedBroadcast = await send({ conversationId: 'wxid_b6', kind: 'image', mediaPath: broadcastImg, text: '图6' });
+    assert.equal(blockedBroadcast.statusCode, 429);
+    assert.equal(blockedBroadcast.json().error.code, 'broadcast_pattern');
+  } finally {
+    rmSync(outsideDir, { recursive: true, force: true });
+    await ctx.close();
+  }
+});
+
+test('Agent 文本格式化/分段，以及 wx_send_image / wx_send_file 工具', async () => {
+  const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
+  try {
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    mkdirSync(ctx.config.agentWorkspace, { recursive: true });
+    writeFileSync(path.join(ctx.config.agentWorkspace, 'pic.png'), Buffer.from('fake-png-content-for-agent'));
+    writeFileSync(path.join(ctx.config.agentWorkspace, 'report.txt'), 'agent file report');
+    let seq = 0;
+    const send = async (content: string) => {
+      await ctx.api('POST', `/api/dev/accounts/${account.id}/inbound`, {
+        conversationId: 'wxid_friend',
+        conversationType: 'private',
+        senderId: 'wxid_friend',
+        senderName: '阿明',
+        kind: 'text',
+        content,
+        externalId: `media-agent-${++seq}`,
+      });
+      await ctx.bridge.agent.waitForIdle();
+    };
+    const outboxRows = (where: string, ...params: unknown[]) =>
+      ctx.bridge.db.prepare(`SELECT * FROM outbox WHERE account_id = ? AND ${where} ORDER BY rowid`).all(account.id, ...params) as Array<Record<string, unknown>>;
+
+    const longMarkdown = `# 今日安排\n\n**重点** 查看下面内容：\n${'这是一段很长的内容。'.repeat(260)}`;
+    await send(longMarkdown);
+    const textParts = outboxRows("conversation_id = 'wxid_friend' AND kind = 'text'");
+    assert.ok(textParts.length >= 2, `expected split reply, got ${textParts.length}`);
+    for (const part of textParts) {
+      assert.ok([...String(part.content)].length <= 1800);
+      assert.equal(String(part.content).includes('**'), false);
+      assert.equal(/^#{1,6}\s/m.test(String(part.content)), false);
+      const meta = JSON.parse(String(part.meta_json));
+      assert.equal(meta.format.parts, textParts.length);
+    }
+    assert.match(String(textParts[0].content), /今日安排/);
+    assert.match(String(textParts[0].content), /重点 查看下面内容/);
+    assert.equal(JSON.parse(String(textParts[0].meta_json)).format.part, 1);
+
+    await send('CALL wx_send_image {"conversation_id":"wxid_media_target","image_path":"pic.png","caption":"图片说明"}');
+    const imageRows = outboxRows("conversation_id = 'wxid_media_target' AND kind = 'image'");
+    assert.equal(imageRows.length, 1);
+    assert.equal(imageRows[0].content, '图片说明');
+    assert.ok(String(imageRows[0].media_path).endsWith('pic.png'));
+    assert.equal(JSON.parse(String(imageRows[0].meta_json)).agent.tool, 'wx_send_image');
+    assert.match(String(imageRows[0].meta_json), /"sha256"/);
+
+    await send('CALL wx_send_file {"conversation_id":"wxid_media_target","file_path":"report.txt"}');
+    const fileRows = outboxRows("conversation_id = 'wxid_media_target' AND kind = 'file'");
+    assert.equal(fileRows.length, 1);
+    assert.equal(fileRows[0].content, '[文件] report.txt');
+    assert.ok(String(fileRows[0].media_path).endsWith('report.txt'));
+    assert.equal(JSON.parse(String(fileRows[0].meta_json)).agent.tool, 'wx_send_file');
+
+    await send('CALL wx_send_image {"conversation_id":"wxid_media_target","image_path":"../escape.png"}');
+    const outsideRows = outboxRows("conversation_id = 'wxid_media_target' AND kind = 'image'");
+    assert.equal(outsideRows.length, 1);
+    const latestReply = ctx.bridge.db.prepare(
+      "SELECT * FROM outbox WHERE account_id = ? AND conversation_id = 'wxid_friend' ORDER BY rowid DESC LIMIT 1",
+    ).get(account.id) as Record<string, unknown>;
+    assert.match(String(latestReply.content), /Error|只能发送 Agent 工作目录内的文件/);
+  } finally {
+    await ctx.bridge.agent.waitForIdle();
+    await ctx.close();
+  }
+});

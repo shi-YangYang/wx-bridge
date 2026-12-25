@@ -143,17 +143,19 @@ export class MessageService {
     conversationType: ConversationType;
     conversationName?: string | null;
     content: string;
+    kind?: MessageKind;
     timestamp?: number;
   }): Message {
     const now = input.timestamp ?? this.clock.now();
     const id = newId('msg');
     const senderId = account.wxid ?? 'self';
     const senderName = account.nickname ?? account.name;
+    const kind: MessageKind = input.kind ?? 'text';
     this.db.prepare(`
       INSERT INTO messages (id, account_id, conversation_id, conversation_name, conversation_type, sender_id, sender_name,
                             direction, kind, content, external_id, is_self, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'out', 'text', ?, NULL, 1, ?)
-    `).run(id, account.id, input.conversationId, input.conversationName ?? null, input.conversationType, senderId, senderName, input.content, now);
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'out', ?, ?, NULL, 1, ?)
+    `).run(id, account.id, input.conversationId, input.conversationName ?? null, input.conversationType, senderId, senderName, kind, input.content, now);
     const message: Message = {
       id,
       accountId: account.id,
@@ -163,7 +165,7 @@ export class MessageService {
       senderId,
       senderName,
       direction: 'out',
-      kind: 'text',
+      kind,
       content: input.content,
       externalId: null,
       isSelf: true,

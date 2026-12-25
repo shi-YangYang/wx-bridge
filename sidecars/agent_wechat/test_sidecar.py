@@ -95,10 +95,10 @@ class FakeDriver:
             return True, {"wxid": "wxid_bot", "nickname": "小桥"}
         return False, {}
 
-    def send(self, conversation_id, content, request_id=""):
+    def send(self, conversation_id, content="", request_id="", kind="text", media_path=""):
         if self.fail:
             raise sc.SidecarSendError(self.fail[0], self.fail[1])
-        self.sent.append((conversation_id, content, request_id))
+        self.sent.append((conversation_id, content, request_id, kind, media_path))
         return {"messageId": "wxmsg_1"}
 
 
@@ -226,6 +226,19 @@ class DriverCliTest(unittest.TestCase):
         self.assertIn("--server", send_args)
         self.assertIn("--token-file", send_args)
 
+        fd, media_path = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        try:
+            result = self.driver.send("filehelper", "", "req-img", kind="image", media_path=media_path)
+            self.assertEqual(result, {"messageId": "srv-1"})
+            media_sends = [c for c in self.calls() if "send" in c]
+            media_args = media_sends[-1]
+            self.assertIn("--image", media_args)
+            self.assertEqual(media_args[media_args.index("--image") + 1], media_path)
+            self.assertNotIn("--text", media_args)
+        finally:
+            os.unlink(media_path)
+
     def test_send_error_is_classified_and_not_retried(self):
         with self.assertRaises(sc.SidecarSendError) as ctx:
             self.driver.send("filehelper", "FAIL_RISK")
@@ -306,12 +319,26 @@ class HttpAppTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(body["ok"])
         self.assertEqual(body["messageId"], "wxmsg_1")
-        self.assertEqual(self.driver.sent, [("filehelper", "你好", "r1")])
+        self.assertEqual(self.driver.sent, [("filehelper", "你好", "r1", "text", "")])
 
         _, body = call(self.base + "/messages", "POST", {"conversationId": "", "kind": "text", "content": "x"})
         self.assertEqual(body["error"]["code"], "invalid")
-        _, body = call(self.base + "/messages", "POST", {"conversationId": "filehelper", "kind": "image", "content": "x"})
+        _, body = call(self.base + "/messages", "POST", {"conversationId": "filehelper", "kind": "audio", "content": "x"})
         self.assertEqual(body["error"]["code"], "unsupported")
+        _, body = call(self.base + "/messages", "POST", {"conversationId": "filehelper", "kind": "image", "content": "x"})
+        self.assertEqual(body["error"]["code"], "invalid")
+        fd, media_path = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        try:
+            _, body = call(
+                self.base + "/messages",
+                "POST",
+                {"conversationId": "filehelper", "kind": "image", "mediaPath": media_path, "requestId": "r-img"},
+            )
+            self.assertTrue(body["ok"])
+            self.assertEqual(self.driver.sent[-1], ("filehelper", "", "r-img", "image", media_path))
+        finally:
+            os.unlink(media_path)
         self.driver.fail = ("risk", "操作频繁")
         _, body = call(self.base + "/messages", "POST", {"conversationId": "filehelper", "kind": "text", "content": "x"})
         self.assertEqual(body["error"]["code"], "risk")

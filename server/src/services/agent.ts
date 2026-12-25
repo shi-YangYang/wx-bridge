@@ -16,6 +16,7 @@ import type {
   ToolCall,
 } from '../agent/types.js';
 import { truncateText } from '../agent/types.js';
+import { enqueueWechatText, formatWechatMarkdown } from '../agent/text-format.js';
 import { effectiveLimits } from '../governor/profiles.js';
 import type { AccountService } from './accounts.js';
 import type { EventBus } from './events.js';
@@ -136,6 +137,7 @@ export class AgentService {
       messages: deps.messages,
       users: deps.users,
       outbox: deps.outbox,
+      config: deps.config,
     });
     this.tools = selectAgentTools(allTools, deps.config.agentTools);
     this.toolMap = new Map(this.tools.map((tool) => [tool.name, tool]));
@@ -604,44 +606,48 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
         break;
       }
       if (!finalReply) throw new Error(`超过最大工具调用步数（${this.deps.config.agentMaxSteps}）`);
-      this.insertMessage(runRow.session_id, 'assistant', finalReply);
+      const formattedReply = formatWechatMarkdown(finalReply);
+      if (!formattedReply) throw new Error('模型返回了空回复');
+      this.insertMessage(runRow.session_id, 'assistant', formattedReply);
       const finishedAt = this.deps.clock.now();
       let outboxId: string | undefined;
       let deliveryError: string | undefined;
       if (runRow.deliver) {
-        try {
-          const item = this.deps.outbox.enqueue({
-            accountId: runRow.account_id,
-            conversationId: runRow.conversation_id,
-            content: finalReply,
-            source: 'api',
-            priority: 5,
-            notBefore: finishedAt,
-            humanDelay: true,
-            meta: {
-              agent: {
-                runId: runRow.id,
-                sessionId: runRow.session_id,
-                replyToMessageId: runRow.message_id,
-              },
+        const limits = effectiveLimits(account, this.deps.config.timezone);
+        const delivery = enqueueWechatText({
+          outbox: this.deps.outbox,
+          account,
+          conversationId: runRow.conversation_id,
+          text: formattedReply,
+          source: 'api',
+          maxChars: limits.content.maxChars,
+          priority: 10,
+          humanDelay: true,
+          maxParts: 4,
+          meta: {
+            agent: {
+              runId: runRow.id,
+              sessionId: runRow.session_id,
+              replyToMessageId: runRow.message_id,
             },
-          });
-          outboxId = item.id;
-        } catch (error) {
-          deliveryError = error instanceof Error ? error.message : String(error);
+          },
+        });
+        outboxId = delivery.outboxIds[0];
+        deliveryError = delivery.deliveryError;
+        if (deliveryError) {
           this.deps.events.emit('agent', { action: 'delivery_failed', runId: runRow.id, error: deliveryError });
         }
       }
       this.deps.db.prepare(`
         UPDATE agent_runs SET status = 'completed', reply = ?, steps = ?, finished_at = ?, outbox_id = ?, delivery_error = ?
         WHERE id = ?
-      `).run(finalReply, steps, finishedAt, outboxId ?? null, deliveryError ?? null, runId);
+      `).run(formattedReply, steps, finishedAt, outboxId ?? null, deliveryError ?? null, runId);
       this.deps.db.prepare('UPDATE agent_sessions SET updated_at = ? WHERE id = ?').run(finishedAt, runRow.session_id);
       this.deps.events.emit('agent', { action: 'completed', runId, sessionId: runRow.session_id, steps });
       return {
         runId,
         sessionId: runRow.session_id,
-        reply: finalReply,
+        reply: formattedReply,
         steps,
         toolCalls: toolLogs,
         ...(outboxId ? { outboxId } : {}),

@@ -68,6 +68,8 @@ npm run cli -- down    # 停止由 CLI 启动的服务
 | `wx-bridge agent run <runId>` | 查看单次 Agent 运行状态、outbox 与投递错误。 |
 | `wx-bridge down` / `stop` | 停止由 CLI 启动的 sidecar、核心、daemon（清理 pid 文件）。 |
 | `wx-bridge send <会话ID> <文本...>` | 经 Bot API 入队，轮询 outbox 到终态并打印结果；支持 `--no-wait`、`--timeout <秒>`、`--idempotency-key <key>`。 |
+| `wx-bridge send <会话ID> --image <路径> [--text 说明] [--no-wait]` | 把图片复制到核心私有媒体目录后以 `kind=image` 入队；支持 jpg/jpeg/png/gif/webp。 |
+| `wx-bridge send <会话ID> --file <路径> [--text 说明] [--no-wait]` | 把文件复制到核心私有媒体目录后以 `kind=file` 入队；可执行/脚本扩展名会被拒绝。 |
 | `wx-bridge messages [--to <会话ID>] [--limit 20] [--json]` | 查看消息记录（时间、方向、会话、发送者、isSelf、类型、内容）。 |
 | `wx-bridge users [--no-self] [--search <文本>] [--limit 100] [--json]` | 查看自有 SQLite 用户目录：按 wxid 唯一归并用户，显示昵称、消息数与最近消息时间。 |
 | `wx-bridge users profile <wxid> [--json]` | 查看单个用户的画像（备注、标签、扩展属性、统计与记忆）。 |
@@ -94,6 +96,7 @@ npm run cli -- onebot --show-token
 npm run cli -- agent status
 npm run cli -- agent chat wxid_friend "你好，介绍一下你能做什么"
 npm run cli -- send filehelper "你好，这是 CLI 发出的消息"
+npm run cli -- send filehelper --image ./photo.png --text "这是一张图片"
 npm run cli -- messages --to filehelper --limit 5
 npm run cli -- rules add ping ping "pong from wx-bridge（{{time}}）" --scope private
 npm run cli -- logs sidecar --follow
@@ -183,7 +186,7 @@ curl -s http://127.0.0.1:8789/api/agent/tools \
   -H "Authorization: Bearer <admin-token>"
 ```
 
-常用环境变量：`WX_BRIDGE_AGENT_PROVIDER`（默认 `openai`，可设 `mock`）、`WX_BRIDGE_AGENT_BASE_URL`、`WX_BRIDGE_AGENT_MODEL`、`WX_BRIDGE_AGENT_TOOLS`（默认 13 个安全工具，含 `apply_patch`；`all` 启用 `bash`）、`WX_BRIDGE_AGENT_ALLOWED_WXIDS`、`WX_BRIDGE_AGENT_WORKSPACE`。完整配置、API、工具与限制见 [docs/agent.md](../docs/agent.md)。
+常用环境变量：`WX_BRIDGE_AGENT_PROVIDER`（默认 `openai`，可设 `mock`）、`WX_BRIDGE_AGENT_BASE_URL`、`WX_BRIDGE_AGENT_MODEL`、`WX_BRIDGE_AGENT_TOOLS`（默认 15 个安全工具，含 `apply_patch`/`wx_send_image`/`wx_send_file`；`all` 启用 `bash`）、`WX_BRIDGE_AGENT_ALLOWED_WXIDS`、`WX_BRIDGE_AGENT_WORKSPACE`。完整配置、API、工具与限制见 [docs/agent.md](../docs/agent.md)。
 
 CLI 的 Agent 子命令：
 
@@ -205,7 +208,7 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 启用了外键与 `busy_timeout=5000`）；Agent WeChat 自己的 profile/数据库只作为协议端数据，
 不用于我们的业务查询或用户识别。
 
-- schema 由 `PRAGMA user_version` 驱动迁移，当前版本为 **6**；
+- schema 由 `PRAGMA user_version` 驱动迁移，当前版本为 **7**；
 - 核心表：`accounts`、`users`、`contacts`、`messages`、`rules`、`rule_hits`、`rule_once`、
   `user_memories`、`onebot_entities`、`agent_sessions`、`agent_messages`、`agent_runs`、`outbox`、`api_tokens`、`webhooks`、`webhook_deliveries`、`risk_events`、`settings`；
 - `users` 是自有用户目录，主键 `(account_id, wxid)`：`nickname` 是可变的显示缓存，
@@ -215,6 +218,7 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 - 迁移 v4 增加 `users` 的 `note/tags_json/profile_json/updated_at` 列与 `user_memories` 表；
 - 迁移 v5 增加 `onebot_entities` 表，持久化 `(account_id, entity_type, entity_id)` 与 OneBot 数字 ID 的映射；
 - 迁移 v6 增加 Agent 的 `agent_sessions`、`agent_messages`、`agent_runs` 表；
+- 迁移 v7 重建 `outbox`，使 `kind` 支持 `text / image / file` 并新增 `media_path`；
 - `wx-bridge users` 查看用户目录，`wx-bridge db info` 查看 schema 版本与表行数，
   `wx-bridge db path` 打印数据库文件路径；备份时请同时保留 `-wal`/`-shm` 文件。
 
@@ -259,9 +263,9 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 ## 测试
 
 ```bash
-npm run test:cli     # 11 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置、fake 核心发送、db path、users、onebot、agent、help/version）
+npm run test:cli     # 12 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置、fake 核心发送、db path、users、onebot、agent、图片发送、help/version）
 cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py   # 13 项 sidecar 测试
-npm test             # 63 项服务端测试（新增 apply_patch、DSH 风格工具、wx-bridge 工具、Agent mock/OpenAI-compatible provider 测试）
+npm test             # 68 项服务端测试（新增 apply_patch、wx 工具、Agent、文本格式化/分段、媒体外发/哈希守卫与 sidecar 媒体请求测试）
 npm run typecheck
 ```
 

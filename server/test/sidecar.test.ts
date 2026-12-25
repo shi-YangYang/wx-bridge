@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
 import { SseParser } from '../src/adapters/sidecar.js';
 import {
@@ -40,6 +42,40 @@ test('SseParser：跨分片、CRLF、多行 data、注释心跳', () => {
   // 半截行留在缓冲区，待下一片补齐
   assert.deepEqual(parser.push('event: status\ndata: {"online":tr'), []);
   assert.deepEqual(parser.push('ue}\n\n'), [{ event: 'status', data: '{"online":true}' }]);
+});
+
+test('Sidecar 适配器：图片经 outbox 以 kind=image + mediaPath 发给 sidecar', async () => {
+  const sidecar = await FakeSidecar.start();
+  const ctx = await createTestApp({ overrides: { mediaMaxBytes: 1024 } });
+  try {
+    const account = await registerSidecar(ctx, sidecar);
+    await waitFor(async () => (await accountOf(ctx, account.id)).status === 'online');
+    mkdirSync(ctx.config.mediaDir, { recursive: true });
+    const image = path.join(ctx.config.mediaDir, 'sidecar.png');
+    writeFileSync(image, Buffer.from('sidecar-image-bytes'));
+    const queued = await ctx.api('POST', '/api/messages/send', {
+      conversationId: 'wxid_media',
+      kind: 'image',
+      mediaPath: image,
+      text: '图片说明',
+    });
+    assert.equal(queued.statusCode, 202, queued.body);
+    await tick(ctx);
+    const item = await outboxOf(ctx, queued.json().outbox.id);
+    assert.equal(item.status, 'sent');
+    const post = sidecar.requests.find((request) => request.method === 'POST' && request.path === '/messages');
+    assert.ok(post);
+    assert.equal(post.json.kind, 'image');
+    assert.equal(post.json.mediaPath, realpathSync(image));
+    assert.equal(post.json.content, '图片说明');
+    const messages = (await ctx.api('GET', `/api/messages?accountId=${account.id}&conversationId=wxid_media`)).json().messages;
+    assert.equal(messages.at(-1).direction, 'out');
+    assert.equal(messages.at(-1).kind, 'image');
+    assert.equal(messages.at(-1).content, '图片说明');
+  } finally {
+    await sidecar.close();
+    await ctx.close();
+  }
 });
 
 test('Sidecar 适配器：连接认证、SSE 入站、规则回复经队列发送、去重、断线离线与重连恢复', async () => {

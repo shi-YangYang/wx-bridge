@@ -68,8 +68,21 @@ export const ruleTestSchema = z.object({
 export const sendMessageSchema = z.object({
   accountId: z.string().trim().min(1).max(80).optional(),
   conversationId: z.string().trim().min(1).max(128),
-  text: z.string().min(1).max(20_000),
+  kind: z.enum(['text', 'image', 'file']).optional(),
+  text: z.string().max(20_000).optional(),
+  mediaPath: z.string().trim().min(1).max(1000).optional(),
   idempotencyKey: z.string().max(200).optional(),
+}).superRefine((value, ctx) => {
+  const kind = value.kind ?? 'text';
+  if (kind === 'text' && !(value.text && value.text.trim())) {
+    ctx.addIssue({ code: 'custom', path: ['text'], message: '文本消息需要非空 text' });
+  }
+  if (kind === 'text' && value.mediaPath) {
+    ctx.addIssue({ code: 'custom', path: ['mediaPath'], message: '文本消息不能携带 mediaPath' });
+  }
+  if (kind !== 'text' && !value.mediaPath) {
+    ctx.addIssue({ code: 'custom', path: ['mediaPath'], message: `${kind} 消息需要 mediaPath` });
+  }
 });
 
 export const tokenCreateSchema = z.object({ name: z.string().trim().min(1).max(60) });
