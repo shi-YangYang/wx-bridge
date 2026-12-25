@@ -12,39 +12,96 @@
   <a href="package.json"><img src="https://img.shields.io/badge/version-0.1.0-0c6f52.svg" alt="Version 0.1.0"></a>
 </p>
 
-wx-bridge（微信桥）是一个自托管的个人微信机器人桥接服务：把微信账号的自动收发、关键词自动回复、发送队列与风控治理，做成像 QQ 机器人框架一样可编程的东西，并自带一个中文管理控制台。
+wx-bridge（微信桥）是一个自托管的个人微信机器人桥接服务。它把微信消息传输与机器人业务逻辑解耦，让自动回复、受治理的外发、Bot API、Webhook、用户画像/记忆与内置命令运行在个人账号上，同时不把核心绑定到某一种传输方式。
 
-它不依赖官方 clawbot，也不在核心里实现任何微信协议：微信传输由 **sidecar** 负责，原生适配器使用 MIT 开源的 [Agent WeChat](sidecars/agent_wechat/README.md) Rust 协议 daemon（不需要官方桌面客户端、不走付费协议网关）。现在的主入口是终端 **CLI**（`wx-bridge`）；Fastify 核心与网页控制台继续作为本地队列/规则引擎与可选界面存在。核心通过稳定的 **Sidecar Protocol**（HTTP + SSE）统一管理账号、消息、规则、队列与防封策略。外部机器人可以用 Bot API 主动发送，用带 HMAC 签名的 Webhook 接收入站消息与风控事件。
+- **核心（`server/`）** — Node.js 24 + TypeScript + Fastify 5，使用内置 `node:sqlite`；负责账号、联系人、消息、规则、用户画像/记忆、命令、发送队列、发送治理、风控事件、Bot 令牌与 Webhook。
+- **管理控制台（`web/`）** — React 19 + Ant Design，提供概览、消息、自动回复、发送队列、风控中心、账号与接入。
+- **CLI（`cli/`）** — `wx-bridge` 终端入口，负责保存登录、本地服务启停、发送、消息、用户、规则与日志，通过核心管理 API 工作。
+- **Sidecar（`sidecars/`）** — 微信传输适配器。`sidecars/agent_wechat/` 是仅用 Python 标准库实现的 sidecar，对接固定版本、MIT 开源的 Agent WeChat `wx` v4.15.0 原生协议 daemon；核心通过 Sidecar Protocol v1（HTTP + SSE）与它通信，核心自身不实现任何微信协议。
+- **脚本（`scripts/`）** — 演示环境与 Sidecar Protocol 冒烟脚本。
 
-> **使用前须知**：项目处于 v0.1.0。核心、控制台与协议层已通过自动化测试。2026-12-25 已在 macOS arm64 上完成原生 Agent WeChat 路径的扫码登录、账号上线、经发送队列的真实主动发送、SSE 回声入库，以及另一微信账号私聊入站 `ping` 命中规则后经 Governor 自动回复的真实闭环；已执行与待执行的真实账号检查项以[真实设备测试手册](docs/real-device-test.md)为准。请先在测试账号上验证。防封策略是经验规则，**不保证账号不被限制或封禁**，详见[防封说明](docs/anti-ban.md)。
+> **使用前须知**：当前为 v0.1.0。自动化测试覆盖核心（50 项）、CLI（9 项）与原生 sidecar（13 项）。2026-12-25 已在 macOS arm64 上验证原生 Agent WeChat 链路：扫码登录、账号上线、经 outbox → Governor → sidecar → 微信的受治理主动发送、回声入库、真实私聊入站触发自动回复、CLI 发送，以及 CLI `down → up` 无需重新扫码。**尚未在真实微信账号验证**：群聊 @ 提及/命令触发、离线/重连/风控熔断/会话失效演练，以及聊天内斜杠命令（目前仅由自动化测试覆盖）。完整状态、步骤与记录模板见 [docs/real-device-test.md](docs/real-device-test.md)。防封策略是经验规则，**不保证账号不被限制或封禁**，详见 [docs/anti-ban.md](docs/anti-ban.md)。
 
-## 它能做什么
+## 功能
 
-- **自动回复**：完全匹配、包含、前缀、正则、任意消息；按优先级回退；冷却、每日上限、每会话一次；模板变量 `{{nickname}}`、`{{account}}`、`{{time}}`；群聊默认需要 @ 机器人。
-- **像 QQ 机器人一样接入**：`/api/v1` Bot API（Bearer 令牌，支持幂等键）+ `message.inbound` / `risk.triggered` Webhook（HMAC-SHA256 签名、自动退避重试、投递记录）。
-- **防封发送治理**：所有外发必须经过 outbox → Governor；三级频率限额、会话间隔与回复窗口、拟人打字延迟与随机抖动、免打扰时段、新号养号爬坡、重复内容与跨会话群发拦截、风控熔断（1h → 4h → 16h → 24h）与随时暂停。
-- **中文管理控制台**：概览、消息、自动回复、发送队列、风控中心、账号、接入。
-- **可审计**：每条外发都有状态与原因；风控事件、Webhook 投递、消息历史保存在本地 SQLite。
-- **自有 SQLite 用户目录**：核心数据库维护以 `(account_id, wxid)` 为主键的 `users` 表（昵称只是可变显示缓存），由消息触发器自动维护，并提供 `wx-bridge users` / `db info` 命令。
-- **用户画像、记忆与命令系统**：按 `(account_id, wxid)` 保存 `note/tags/profile` 与 `user_memories`；内置 `/help`、`/whoami`、`/profile`、`/bio`、`/remember`、`/memories`、`/forget`，命令优先于规则、隐私命令仅限私聊、回复仍经 outbox/Governor。
+- **自动回复规则**：完全匹配、包含、前缀、正则、任意消息；按优先级回退；冷却、每日上限、每会话一次；模板变量 `{{nickname}}`、`{{account}}`、`{{time}}`；群聊默认需要 @ 机器人。
+- **自有 SQLite 用户目录**：核心数据库维护以 `(account_id, wxid)` 为主键的 `users` 表（昵称只是可变显示缓存），由消息触发器自动维护。
+- **用户画像与记忆**：按 `(account_id, wxid)` 保存每位用户的 `note`/`tags`/`profile` 与 `user_memories`，按账号与用户隔离；可通过 CLI/管理 API 管理。
+- **内置命令系统**：`/help`、`/whoami`、`/profile`、`/bio`、`/remember`、`/memories`、`/forget`；命令优先于规则，回复仍走 outbox/Governor；群聊命令需 @；隐私数据命令仅限私聊。
+- **发送治理**：所有外发都经过 outbox → Governor；频率限额、会话间隔与回复窗口、拟人打字延迟、免打扰时段、新号养号爬坡、重复与跨会话群发拦截、风控熔断（1h → 4h → 16h → 24h）及随时暂停。
+- **Bot 接入**：`/api/v1` Bot API（Bearer 令牌、幂等键）+ `message.inbound` / `risk.triggered` Webhook（HMAC-SHA256 签名、退避重试、持久化投递记录）。
+- **两种界面**：中文网页管理控制台与终端 CLI。
+- **可审计**：每条外发都有状态与原因；消息、规则、队列、风控事件、Webhook 投递与用户数据均保存在本地 SQLite。
+
+## 架构与约束
+
+```text
+CLI (cli/) / 控制台 (web/) / Bot API
+                     │
+                     ▼
+            Fastify 核心 (server/)
+                     │
+   MessageService ──▶ RuleService / CommandService
+                     │
+                     ▼
+             OutboxService.enqueue
+                     │
+       SendScheduler ─▶ SendGovernor (policy)
+                     │
+                     ▼
+          Adapter.send ─▶ Sidecar Protocol v1
+                     │
+   sidecars/agent_wechat ─▶ Agent WeChat wx daemon ─▶ 微信
+```
+
+- **发送路径唯一**：规则回复、命令回复、Bot API 与控制台发送都必须经过 `outbox → SendScheduler → SendGovernor → adapter`；适配器或路由不得直接发送。
+- **边界清晰**：适配器只负责传输；业务状态变更、限流判定与写入分别归属领域服务、`SendGovernor` 与 SQLite 仓储；路由只做输入校验并调用服务。
+- **正式控制台**：网页界面不包含演示/模拟面板；模拟适配器是受服务端开关控制的开发选项（`WX_BRIDGE_ENABLE_MOCK=1`，开发环境默认开启）；`npm run demo` 使用临时数据目录与模拟账号，不连接微信。
+- **密钥与证据**：不得把真实 `ADMIN_TOKEN`、Bot 令牌、Webhook 密钥、sidecar API Key、数据库文件或聊天记录写入仓库/日志/文档。测试与文档必须如实区分「已执行」与「未执行（环境限制）」；真实设备记录保存在 [docs/real-device-test.md](docs/real-device-test.md)。
 
 ## 快速开始
 
-需要 Node.js ≥ 24（Docker 方式只需要 Docker）。
+需要 Node.js ≥ 24 与 npm（workspaces）。原生 Agent WeChat 路径目前已在 macOS arm64 验证。
 
-### CLI（推荐）
+### 核心 + 管理控制台
+
+```bash
+npm install
+npm run dev          # 核心 :8787 + Vite 控制台 :5173
+```
+
+生产模式：
 
 ```bash
 npm install
 npm run build
-bash scripts/install-agent-wechat.sh     # 尚未安装固定版本 Agent WeChat wx 时运行
-npm run cli -- login                     # 首次扫码登录，设备信任会保存，后续 up 不再扫码
-npm run cli -- status
+npm start            # http://127.0.0.1:8787 ；同时托管 web/dist；首次启动生成 data/admin-token.txt
 ```
 
-CLI 的配置、密钥与已保存的 Agent WeChat 登录数据分别位于 `~/.config/wx-bridge`、`~/.local/share/wx-bridge` 与 `~/.local/state/wx-bridge`。完整命令（`login`、`up`、`down`、`status`、`send`、`messages`、`chats`、`rules`、`logs`）见 [cli/README.md](cli/README.md)。
+### 演示环境
 
-### 方式一：Docker
+```bash
+npm install
+npm run build
+npm run demo         # 临时数据目录（默认 .demo-data/），创建模拟账号并自动模拟入站消息
+```
+
+演示模式会打印控制台地址与管理令牌；按 Ctrl+C 结束。它只使用本地模拟适配器，不会连接微信。
+
+### CLI + 真实微信
+
+```bash
+npm install
+npm run build
+bash scripts/install-agent-wechat.sh   # 仅首次：固定版本 Agent WeChat wx v4.15.0，校验 SHA-256
+npm run cli -- login                   # 首次扫码登录，设备信任会保存
+npm run cli -- status                  # 核心 + Agent WeChat + sidecar + 账号是否在线
+npm run cli -- down && npm run cli -- up   # 后续重启自动复用已保存登录态
+```
+
+CLI 配置、密钥、Agent WeChat 登录数据与运行状态分别位于 XDG 私有目录 `~/.config/wx-bridge`、`~/.local/share/wx-bridge` 与 `~/.local/state/wx-bridge`。完整命令（`login`、`up`、`down`、`status`、`send`、`messages`、`chats`、`users`、`rules`、`logs`、`db`）见 [cli/README.md](cli/README.md)。可选网页控制台仍可通过 `npm start` 或 Docker 使用。
+
+### Docker
 
 ```bash
 docker compose up -d --build
@@ -52,85 +109,71 @@ docker compose exec wx-bridge cat /data/admin-token.txt
 # 打开 http://127.0.0.1:8787 ，粘贴管理令牌登录
 ```
 
-### 方式二：从源码
+Docker 只运行核心与管理控制台；原生 Agent WeChat daemon 与 CLI 运行在宿主机上，sidecar 连接方式（`host.docker.internal`）见[部署与运维](docs/deployment.md)。
 
-```bash
-npm ci
-npm run build
-npm start          # http://127.0.0.1:8787 ，首次启动生成 data/admin-token.txt
-```
+### 真实设备验证
 
-### 看一眼效果（演示模式）
-
-```bash
-npm run build && npm run demo   # 使用 .demo-data/，创建模拟账号与示例数据并自动模拟入站消息
-```
-
-演示模式会打印控制台地址与管理令牌；按 Ctrl+C 结束。它只使用本地模拟适配器，不会连接微信。
-
-### 接入真实微信
-
-1. 运行 `bash scripts/install-agent-wechat.sh` 安装固定版本 MIT Agent WeChat `wx` daemon（v4.15.0，校验 SHA-256；不需要官方客户端、RPA/Hook 或付费协议服务），并运行 `npm run build` 构建。
-2. 运行：
-   ```bash
-   npm run cli -- login      # 首次执行：扫码登录，设备信任保存到本机
-   npm run cli -- status     # 查看核心、Agent WeChat、sidecar、微信账号是否在线
-   ```
-   以后只需运行 `npm run cli -- up` 启动本地服务（自动复用已保存登录态，不再扫码）；`npm run cli -- down` 停止 CLI 启动的服务。
-3. 所有日常操作都可以在终端完成：
-   ```bash
-   npm run cli -- chats
-   npm run cli -- rules add ping ping "pong from wx-bridge（{{time}}）" --scope private
-   npm run cli -- send filehelper "你好，这是 CLI 发出的消息"
-   npm run cli -- messages --to filehelper --limit 10
-   npm run cli -- logs sidecar --follow
-   ```
-   完整选项与持久化路径见 [cli/README.md](cli/README.md)；底层手动步骤仍见 [sidecars/agent_wechat/README.md](sidecars/agent_wechat/README.md)；可选网页控制台仍可通过 `npm start` 或 Docker 启动。
-4. 真机完整验证步骤与记录模板：[docs/real-device-test.md](docs/real-device-test.md)。
+已执行/未执行状态、操作步骤与记录模板见 [docs/real-device-test.md](docs/real-device-test.md)。
 
 ## Bot API 示例
 
 ```bash
-# 在控制台「接入 → Bot API 令牌」创建令牌（明文只显示一次）
+# 在控制台「接入 → Bot API 令牌」创建令牌，明文只显示一次
 curl -X POST http://127.0.0.1:8787/api/v1/messages \
-  -H "Authorization: Bearer wxbr_..." \
+  -H "Authorization: Bearer wxbr_<token>" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: order-1001-reply" \
   -d '{"conversationId":"wxid_friend","text":"你的订单已发货"}'
 ```
 
-消息不会直发，而是进入发送队列（返回 202 + outbox 记录），由 Governor 按额度、间隔与免打扰时段决定投递时间；被重复/群发守卫拦截时返回 429，账号暂停或停用时返回 409。
+消息不会同步直发，而是进入发送队列（返回 202 + outbox 记录），由 Governor 按额度、间隔与免打扰时段决定何时投递。被重复/群发守卫拦截返回 429；账号暂停或停用返回 409。
 
-入站消息与风控事件的 Webhook 请求头带 `X-WxBridge-Signature: sha256=HMAC_SHA256(secret, timestamp + "." + rawBody)`、`X-WxBridge-Timestamp` 与 `X-WxBridge-Event`；详细格式见 [Sidecar Protocol](docs/sidecar-protocol.md) 与[架构说明](docs/architecture.md)。
+Webhook 请求头带 `X-WxBridge-Signature: sha256=HMAC_SHA256(secret, timestamp + "." + rawBody)`、`X-WxBridge-Timestamp` 与 `X-WxBridge-Event`。详细格式见[架构说明](docs/architecture.md)与 [Sidecar Protocol](docs/sidecar-protocol.md)。
 
 ## 文档
 
 - [方案调研与选型](docs/research.md)：2026 年个人微信机器人生态现状与取舍
-- [wx-bridge CLI](cli/README.md)：终端主入口（保存登录、up/down、send、messages、rules、logs）
+- [wx-bridge CLI](cli/README.md)：终端流程（保存登录、up/down、send、messages、users、rules、logs）
 - [架构说明](docs/architecture.md)：组件、数据流、状态机、数据表、API 一览
 - [防封与发送治理](docs/anti-ban.md)：策略数值、判定顺序、熔断、最佳实践与局限
 - [Sidecar Protocol v1](docs/sidecar-protocol.md)：如何实现或接入自己的 sidecar
 - [部署与运维](docs/deployment.md)：Docker、systemd、反向代理、备份、排障
-- [真实设备测试手册](docs/real-device-test.md)：验证状态、操作步骤与记录模板
+- [真实设备测试手册](docs/real-device-test.md)：已执行/未执行检查、操作步骤与记录模板
 - [Agent WeChat 原生协议 sidecar](sidecars/agent_wechat/README.md)：固定版本 MIT Rust 协议 daemon、安装/扫码登录与适配器说明
 
-## 开发与测试
+## 常用命令、开发与测试
+
+项目常用命令：
 
 ```bash
-npm run dev          # 服务端 :8787 + Vite :5173
-npm test             # 服务端自动化测试（node:test + tsx，50 项）
-npm run typecheck    # server + web 类型检查
-npm run build        # 构建 web 与 server
-npm run test:cli     # CLI 测试（9 项）
-cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py  # 原生协议 sidecar 单测（13 项）
+npm install            # 安装 server / web 依赖（npm workspaces）
+npm run dev            # 同时启动核心服务（:8787）与控制台（:5173）
+npm run build          # 构建 web 与 server
+npm start              # 生产模式启动，服务同时托管 web/dist
+npm test               # 服务端测试（node:test + tsx）
+npm run typecheck      # server 与 web 类型检查
+npm run demo           # 使用临时数据目录启动带模拟账号的演示环境
 ```
 
-规格驱动的项目结构（`constitution/`、`specs/`、`.ai/`）见仓库根目录 [AGENTS.md](AGENTS.md)；当前 Spec 为 [`specs/spec-001-wx-bridge-core/`](specs/spec-001-wx-bridge-core/spec.md)。
+附加检查与入口：
+
+```bash
+npm run cli -- help    # CLI 入口，见 cli/README.md
+npm run test:cli       # CLI 测试（9 项）
+npm run smoke:sidecar  # Sidecar Protocol 冒烟脚本
+cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py  # 原生 sidecar 单测（13 项）
+```
+
+当前自动化基线：服务端 50 项 + CLI 9 项 + sidecar 13 项测试，`npm run typecheck` 与 `npm run build` 通过。真实微信检查单独记录在 [docs/real-device-test.md](docs/real-device-test.md)；自动化覆盖不等同于真实设备验证。
+
+默认开发分支为 `dev`，`main` 为主分支，远端为 `origin`。本地提交信息使用 `<type>: <中文说明>`，未授权不 push。
+
+项目遵循 [AGENTS.md](AGENTS.md) 中的 SDD 治理结构（`constitution/`、`specs/`、`.ai/`）。当前 Spec 为 [`specs/spec-001-wx-bridge-core/`](specs/spec-001-wx-bridge-core/spec.md)；后续加入的 CLI、Agent WeChat 原生 sidecar、自有 SQLite 用户目录、用户画像/记忆与命令系统记录在本 README、[cli/README.md](cli/README.md) 与 [docs/architecture.md](docs/architecture.md)。
 
 ## 贡献与安全
 
-- 欢迎提交 Issue / PR 改进协议、规则引擎与新的 sidecar 参考实现。
-- 请勿在 Issue、日志或提交中附带真实的 Bot 令牌、Webhook 密钥、sidecar API Key、数据库文件或聊天记录。
+- 欢迎提交 Issue / PR 改进协议、规则引擎或新增 sidecar 实现。
+- 请勿在 Issue、日志或提交中附带真实 Bot 令牌、Webhook 密钥、sidecar API Key、管理令牌、数据库文件或聊天记录。
 - 这是非官方项目，与腾讯 / 微信无关；请遵守适用法律与平台规则，仅用于你本人有权管理的账号与场景。
 
 ## 许可证

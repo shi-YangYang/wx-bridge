@@ -12,37 +12,94 @@ English | [简体中文](README.zh-CN.md)
   <a href="package.json"><img src="https://img.shields.io/badge/version-0.1.0-0c6f52.svg" alt="Version 0.1.0"></a>
 </p>
 
-wx-bridge is a self-hosted bridge for personal WeChat accounts: it makes automated send/receive, keyword auto-replies, a governed outbound queue and anti-restriction controls as programmable as a QQ bot framework, with a bundled management console (Simplified Chinese UI).
+wx-bridge is a self-hosted personal WeChat bot bridge. It keeps WeChat transport separate from bot logic so automatic replies, governed outbound sending, a Bot API, webhooks, user profiles/memories and built-in commands can run on a personal account without tying the core to one transport.
 
-It does not rely on the official clawbot and implements no WeChat protocol in the core. WeChat transport lives in a **sidecar**: the native adapter uses the MIT open-source [Agent WeChat](sidecars/agent_wechat/README.md) Rust protocol daemon (no official desktop client, no paid gateway). The primary interface is the terminal **CLI** (`wx-bridge`); the Fastify core and the web console remain available as the local queue/rules engine and optional UI behind it. The core talks to the sidecar over the stable **Sidecar Protocol** (HTTP + SSE) and owns accounts, messages, rules, the outbound queue and send governance. External bots can send with the Bot API and receive inbound messages or risk events through HMAC-signed webhooks.
+- **Core (`server/`)** — Fastify 5 + TypeScript on Node.js 24 with built-in `node:sqlite`; owns accounts, contacts, messages, rules, user profiles/memories, commands, outbox, send governance, risk events, Bot tokens and webhooks.
+- **Management console (`web/`)** — React 19 + Ant Design console for overview, messages, rules, outbox, risk center, accounts and integrations.
+- **CLI (`cli/`)** — `wx-bridge` terminal entry for saved login, local service start/stop, sending, messages, users, rules and logs; it calls the core admin API.
+- **Sidecars (`sidecars/`)** — WeChat transport adapters. `sidecars/agent_wechat/` is a Python standard-library sidecar for the pinned MIT Agent WeChat `wx` v4.15.0 native protocol daemon; the core speaks Sidecar Protocol v1 (HTTP + SSE) to it and contains no WeChat protocol implementation.
+- **Scripts (`scripts/`)** — demo and Sidecar Protocol smoke scripts.
 
-> **Before you start**: this is v0.1.0. The core, console and protocol layer are covered by automated tests. On 2026-12-25 the native Agent WeChat path was verified on macOS arm64 for QR sign-in, account online, governed outbound send through the queue, echo ingestion over SSE, and a real private message from a peer WeChat account that triggered an auto-reply delivered through the Governor; the exact executed and still-pending real-account checks are recorded in the [real-device test runbook](docs/real-device-test.md). Validate on a test account first. Anti-restriction rules are heuristics — they **cannot guarantee** that an account will not be limited or banned. See [anti-ban](docs/anti-ban.md).
+> **Before you start**: this is v0.1.0. Automated tests cover the core (50 tests), CLI (9) and native sidecar (13). On 2026-12-25 the native Agent WeChat path was verified on macOS arm64 for QR login, account online, governed outbound through outbox → Governor → sidecar → WeChat, echo ingestion, a real private inbound message triggering an auto-reply, CLI send, and CLI `down → up` without re-scanning. **Not yet verified on a real WeChat account**: group @ mention/command triggers, offline/reconnect/risk circuit-breaker/session-expiry drills, and in-chat slash commands (covered by automated tests only). The exact status, steps and recording template are in [docs/real-device-test.md](docs/real-device-test.md). Anti-ban rules are heuristics and **cannot guarantee** that an account will not be restricted; see [docs/anti-ban.md](docs/anti-ban.md).
 
-## What it does
+## Features
 
 - **Auto-reply rules**: exact, contains, prefix, regex or any-message matching; priority fallback; cooldown, daily cap and once-per-conversation limits; template variables `{{nickname}}`, `{{account}}`, `{{time}}`; group chats require an @mention by default.
-- **QQ-bot-style integration**: `/api/v1` Bot API (bearer tokens, idempotency keys) plus `message.inbound` / `risk.triggered` webhooks (HMAC-SHA256 signatures, retry with backoff, persistent delivery records).
-- **Send governance**: every outbound message goes through outbox → Governor — multi-level rate limits, per-conversation intervals and reply windows, human-like typing delays with jitter, quiet hours, warm-up ramp for new accounts, duplicate/broadcast blocking, a risk circuit breaker (1h → 4h → 16h → 24h) and manual pause at any time.
-- **Management console**: overview, messages, rules, outbound queue, risk center, accounts and integrations.
-- **Auditable**: every outbound message keeps its state and reason; risk events, webhook deliveries and message history are stored in local SQLite.
-- **Owned SQLite user directory**: the core database keeps a `users` table keyed by `(account_id, wxid)` (nickname is only a mutable display cache), maintained by message triggers and exposed via `wx-bridge users` / `db info`.
-- **User profiles, memories & commands**: per-user `note`/`tags`/`profile` and `user_memories` are stored by `(account_id, wxid)`; built-in `/help`, `/whoami`, `/profile`, `/bio`, `/remember`, `/memories`, `/forget` commands take precedence over rules, keep private data private-chat-only, and reply through the governed outbox.
+- **Owned SQLite user directory**: the core database keeps a `users` table keyed by `(account_id, wxid)` (nickname is only a mutable display cache), maintained by message triggers.
+- **User profiles and memories**: per-user `note`/`tags`/`profile` and `user_memories` stored by `(account_id, wxid)`, isolated per account and user; manageable from CLI/admin API.
+- **Built-in command system**: `/help`, `/whoami`, `/profile`, `/bio`, `/remember`, `/memories`, `/forget`; commands run before rules, replies still go through outbox/Governor, group commands require @mention, and private-data commands are private-chat-only.
+- **Send governance**: every outbound message goes through outbox → Governor — rate limits, per-conversation intervals and reply windows, human-like typing delays, quiet hours, warm-up ramp, duplicate/broadcast blocking, a risk circuit breaker (1h → 4h → 16h → 24h) and manual pause.
+- **Bot integration**: `/api/v1` Bot API (bearer tokens, idempotency keys) plus `message.inbound` / `risk.triggered` webhooks (HMAC-SHA256, retry with backoff, persistent delivery records).
+- **Interfaces**: Chinese web management console and terminal CLI.
+- **Auditable**: every outbound keeps its state and reason; messages, rules, queue, risk events, webhook deliveries and user data are stored in local SQLite.
+
+## Architecture and constraints
+
+```text
+CLI (cli/) / console (web/) / Bot API
+                     │
+                     ▼
+            Fastify core (server/)
+                     │
+   MessageService ──▶ RuleService / CommandService
+                     │
+                     ▼
+             OutboxService.enqueue
+                     │
+       SendScheduler ─▶ SendGovernor (policy)
+                     │
+                     ▼
+          Adapter.send ─▶ Sidecar Protocol v1
+                     │
+   sidecars/agent_wechat ─▶ Agent WeChat wx daemon ─▶ WeChat
+```
+
+- **Single outbound path**: rule replies, command replies, Bot API and console sends all enter `outbox → SendScheduler → SendGovernor → adapter`; neither adapters nor routes send directly.
+- **Boundaries**: adapters only transport. Business state changes, rate decisions and persistence belong to domain services, `SendGovernor` and SQLite repositories; routes validate input and call services.
+- **Formal console**: the web UI contains no demo/simulation panel. The mock adapter is a server-gated development option (`WX_BRIDGE_ENABLE_MOCK=1`, on by default in development); `npm run demo` runs a temporary data directory with a mock account and never connects to WeChat.
+- **Secrets and evidence**: never commit real `ADMIN_TOKEN`, Bot tokens, webhook secrets, sidecar API keys, database files or chat logs. Tests and docs must distinguish executed checks from unexecuted ones; real-device records are kept in [docs/real-device-test.md](docs/real-device-test.md).
 
 ## Quick start
 
-Requires Node.js ≥ 24 (or only Docker).
+Requires Node.js ≥ 24 and npm (workspaces). The native Agent WeChat path is currently verified on macOS arm64.
 
-### CLI (recommended)
+### Core + management console
+
+```bash
+npm install
+npm run dev          # core :8787 + Vite console :5173
+```
+
+Production mode:
 
 ```bash
 npm install
 npm run build
-bash scripts/install-agent-wechat.sh     # only if the pinned Agent WeChat wx binary is not installed yet
-npm run cli -- login                     # QR login on first run; device trust is saved for later `up`
-npm run cli -- status
+npm start            # http://127.0.0.1:8787 ; serves web/dist; admin token is data/admin-token.txt on first start
 ```
 
-The CLI keeps its configuration, tokens and saved Agent WeChat login under `~/.config/wx-bridge`, `~/.local/share/wx-bridge` and `~/.local/state/wx-bridge`. See [cli/README.md](cli/README.md) for every command (`login`, `up`, `down`, `status`, `send`, `messages`, `chats`, `rules`, `logs`).
+### Demo environment
+
+```bash
+npm install
+npm run build
+npm run demo         # temporary data directory (default .demo-data/) with a mock account and simulated inbound messages
+```
+
+The demo prints the console URL and admin token; press Ctrl+C to stop. It uses only the local mock adapter.
+
+### CLI + real WeChat
+
+```bash
+npm install
+npm run build
+bash scripts/install-agent-wechat.sh   # first time only: pinned Agent WeChat wx v4.15.0, SHA-256 checked
+npm run cli -- login                   # first run: QR login, device trust is saved
+npm run cli -- status                  # core + Agent WeChat + sidecar + account online
+npm run cli -- down && npm run cli -- up   # subsequent restarts reuse saved login
+```
+
+CLI configuration, secrets, Agent WeChat login data and runtime state use the XDG private directories `~/.config/wx-bridge`, `~/.local/share/wx-bridge` and `~/.local/state/wx-bridge`. See [cli/README.md](cli/README.md) for all commands (`login`, `up`, `down`, `status`, `send`, `messages`, `chats`, `users`, `rules`, `logs`, `db`). The optional web console remains available through `npm start` or Docker.
 
 ### Docker
 
@@ -52,48 +109,18 @@ docker compose exec wx-bridge cat /data/admin-token.txt
 # open http://127.0.0.1:8787 and sign in with the admin token
 ```
 
-### From source
+Docker runs the core and management console. The native Agent WeChat daemon and CLI run on the host; see [Deployment & operations](docs/deployment.md) for sidecar connectivity (`host.docker.internal`).
 
-```bash
-npm ci
-npm run build
-npm start          # http://127.0.0.1:8787 ; admin token is generated at data/admin-token.txt on first start
-```
+### Real-device verification
 
-### Tour with demo data
-
-```bash
-npm run build && npm run demo   # uses .demo-data/, seeds a mock account + sample data and simulates inbound messages
-```
-
-The demo prints the console URL and admin token; press Ctrl+C to stop. It only uses the local mock adapter and never connects to WeChat.
-
-### Connect a real WeChat account
-
-1. Install the pinned MIT Agent WeChat `wx` daemon (v4.15.0, SHA-256 checked) with `bash scripts/install-agent-wechat.sh` — no official client, RPA/hook or paid protocol service — and build the project with `npm run build`.
-2. Run:
-   ```bash
-   npm run cli -- login      # first run: QR login saved as device trust
-   npm run cli -- status     # core + Agent WeChat + sidecar + account online
-   ```
-   Later runs only need `npm run cli -- up` (saved login is reused without QR); `npm run cli -- down` stops the CLI-managed services.
-3. Operate everything from the terminal:
-   ```bash
-   npm run cli -- chats
-   npm run cli -- rules add ping ping "pong from wx-bridge（{{time}}）" --scope private
-   npm run cli -- send filehelper "hello from wx-bridge"
-   npm run cli -- messages --to filehelper --limit 10
-   npm run cli -- logs sidecar --follow
-   ```
-   Run `npm run cli -- help` or read [cli/README.md](cli/README.md) for options and persistent paths. The underlying manual steps remain documented in [sidecars/agent_wechat/README.md](sidecars/agent_wechat/README.md); the optional web console is still available via `npm start` or Docker.
-4. Full real-device verification status and recording template: [docs/real-device-test.md](docs/real-device-test.md).
+Full executed/unexecuted status, runbook and recording template: [docs/real-device-test.md](docs/real-device-test.md).
 
 ## Bot API example
 
 ```bash
-# Create a token in the console: Integrations → Bot API tokens (plaintext is shown once)
+# Create a token in the console (Integrations → Bot API tokens); plaintext is shown once
 curl -X POST http://127.0.0.1:8787/api/v1/messages \
-  -H "Authorization: Bearer wxbr_..." \
+  -H "Authorization: Bearer wxbr_<token>" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: order-1001-reply" \
   -d '{"conversationId":"wxid_friend","text":"Your order has shipped"}'
@@ -101,36 +128,52 @@ curl -X POST http://127.0.0.1:8787/api/v1/messages \
 
 Messages are never sent synchronously: they enter the outbound queue (HTTP 202 + outbox record) and the Governor decides when to deliver them based on quotas, intervals and quiet hours. Requests blocked by duplicate/broadcast guards return 429; paused or disabled accounts return 409.
 
-Webhook requests carry `X-WxBridge-Signature: sha256=HMAC_SHA256(secret, timestamp + "." + rawBody)`, `X-WxBridge-Timestamp` and `X-WxBridge-Event`. See [architecture](docs/architecture.md) and [Sidecar Protocol](docs/sidecar-protocol.md) for formats.
+Webhook requests carry `X-WxBridge-Signature: sha256=HMAC_SHA256(secret, timestamp + "." + rawBody)`, `X-WxBridge-Timestamp` and `X-WxBridge-Event`. See [Architecture](docs/architecture.md) and [Sidecar Protocol](docs/sidecar-protocol.md).
 
 ## Documentation
 
 - [Research & technology choices](docs/research.md) — the 2026 personal-WeChat bot landscape and why wx-bridge is adapter-based
-- [wx-bridge CLI](cli/README.md) — primary terminal workflow: saved login, up/down, send, messages, rules, logs
+- [wx-bridge CLI](cli/README.md) — terminal workflow: saved login, up/down, send, messages, users, rules, logs
 - [Architecture](docs/architecture.md) — components, data flow, state machines, schema, API reference
 - [Anti-ban & send governance](docs/anti-ban.md) — policy values, decision order, circuit breaker, best practices and limits
 - [Sidecar Protocol v1](docs/sidecar-protocol.md) — build or attach your own sidecar
 - [Deployment & operations](docs/deployment.md) — Docker, systemd, reverse proxy, backups, troubleshooting
-- [Real-device test runbook](docs/real-device-test.md) — current verification status, steps and recording template
+- [Real-device test runbook](docs/real-device-test.md) — executed/unexecuted checks, steps and recording template
 - [Agent WeChat native protocol sidecar](sidecars/agent_wechat/README.md) — pinned MIT Rust protocol daemon, install/QR login and adapter guide
 
-## Development & tests
+## Common commands, development and tests
+
+Canonical project commands:
 
 ```bash
-npm run dev          # server :8787 + Vite :5173
-npm test             # server test suite (node:test + tsx, 50 tests)
-npm run typecheck    # server + web
-npm run build        # build web and server
-npm run test:cli     # CLI tests (9 tests)
-cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py  # native protocol sidecar tests (13 tests)
+npm install            # install server / web dependencies (npm workspaces)
+npm run dev            # start core (:8787) and console (:5173)
+npm run build          # build web and server
+npm start              # production start; serves web/dist as well
+npm test               # server tests (node:test + tsx)
+npm run typecheck      # server and web type checks
+npm run demo           # demo with a temporary data directory and mock account
 ```
 
-The spec-driven structure (`constitution/`, `specs/`, `.ai/`) is described in [AGENTS.md](AGENTS.md); the current spec lives at [`specs/spec-001-wx-bridge-core/`](specs/spec-001-wx-bridge-core/spec.md).
+Additional checks and entry points:
+
+```bash
+npm run cli -- help    # CLI entry; see cli/README.md
+npm run test:cli       # CLI tests (9 tests)
+npm run smoke:sidecar  # Sidecar Protocol smoke script
+cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py  # native sidecar tests (13 tests)
+```
+
+Current automated baseline: 50 server tests + 9 CLI tests + 13 sidecar tests, with `npm run typecheck` and `npm run build` passing. Real WeChat checks are tracked separately in [docs/real-device-test.md](docs/real-device-test.md); automated coverage is not a claim of real-device verification.
+
+The default development branch is `dev`; `main` is the main branch and `origin` is the remote. Local commits use `<type>: <中文说明>` and are not pushed without authorization.
+
+The project follows the SDD governance structure in [AGENTS.md](AGENTS.md) (`constitution/`, `specs/`, `.ai/`). The current spec lives at [`specs/spec-001-wx-bridge-core/`](specs/spec-001-wx-bridge-core/spec.md); later additions (CLI, Agent WeChat native sidecar, self-owned SQLite user directory, user profiles/memories and command system) are documented in this README, [cli/README.md](cli/README.md) and [docs/architecture.md](docs/architecture.md).
 
 ## Contributing & security
 
-- Issues and PRs that improve the protocol, rule engine or add new sidecar reference implementations are welcome.
-- Never paste real bot tokens, webhook secrets, sidecar API keys, database files or chat logs into issues, logs or commits.
+- Issues and PRs that improve the protocol, rule engine or add new sidecar implementations are welcome.
+- Never paste real bot tokens, webhook secrets, sidecar API keys, admin tokens, database files or chat logs into issues, logs or commits.
 - This is an unofficial project, not affiliated with Tencent/WeChat. Follow applicable laws and platform rules, and only use it with accounts and scenarios you are entitled to manage.
 
 ## License
