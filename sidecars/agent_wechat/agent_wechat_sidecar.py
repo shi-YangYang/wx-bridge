@@ -54,6 +54,8 @@ MESSAGE_TYPE_KIND = {
     43: "video",
     47: "sticker",
     49: "file",
+    10000: "system",
+    10002: "system",
 }
 
 
@@ -331,6 +333,14 @@ def convert_message(
     meta = {}
     if kind == "sticker" and not content.strip():
         content = "[表情]"
+    if kind == "system" and not content.strip():
+        recall = message.get("recall")
+        if isinstance(recall, dict):
+            replacement = recall.get("replacementText") or recall.get("text") or recall.get("content")
+            if isinstance(replacement, str) and replacement.strip():
+                content = replacement.strip()
+        if not content.strip():
+            content = "系统消息"
     if message.get("type") == 49:
         try:
             app_type = int(message.get("appMessageType")) if message.get("appMessageType") is not None else None

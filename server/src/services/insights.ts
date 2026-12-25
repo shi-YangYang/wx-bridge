@@ -13,6 +13,32 @@ import type { OutboxService } from './outbox.js';
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
 
+function localParts(ts: number, timeZone: string): { year: number; month: number; day: number; hour: number; minute: number; second: number } {
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  });
+  const values: Record<string, number> = {};
+  for (const part of formatter.formatToParts(new Date(ts))) {
+    if (part.type !== 'literal') values[part.type] = Number(part.value);
+  }
+  return { year: values.year, month: values.month, day: values.day, hour: values.hour, minute: values.minute, second: values.second };
+}
+
+/** 当前配置时区下，所在自然小时的起点（UTC 毫秒）。 */
+function startOfLocalHour(ts: number, timeZone: string): number {
+  const parts = localParts(ts, timeZone);
+  const wallMs = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, new Date(ts).getUTCMilliseconds());
+  const offset = wallMs - ts;
+  const hourWall = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, 0, 0, 0);
+  return hourWall - offset;
+}
+
+function localHourLabel(ts: number, timeZone: string): string {
+  const parts = localParts(ts, timeZone);
+  return `${String(parts.hour).padStart(2, '0')}:00`;
+}
+
 export interface UsageSnapshot {
   minute: number;
   hour: number;
@@ -24,6 +50,7 @@ export interface UsageSnapshot {
 export interface SeriesPoint {
   bucket: number;
   start: number;
+  label: string;
   inbound: number;
   outbound: number;
 }
@@ -61,16 +88,20 @@ export class InsightsService {
 
   series24h(accountId: string): SeriesPoint[] {
     const now = this.clock.now();
-    const start = now - 24 * HOUR;
+    // 以账号时区的自然整点为边界：包含当前小时在内共 24 个 00:00–23:00 式的时段，便于直观阅读。
+    const start = startOfLocalHour(now, this.config.timezone) - 23 * HOUR;
     const rows = this.db.prepare(`
       SELECT CAST((created_at - ?) / 3600000 AS INTEGER) AS bucket,
              direction,
              SUM(CASE WHEN direction = 'in' AND is_self = 0 THEN 1 ELSE 0 END) AS inbound,
              SUM(CASE WHEN direction = 'out' THEN 1 ELSE 0 END) AS outbound
-      FROM messages WHERE account_id = ? AND created_at > ?
+      FROM messages WHERE account_id = ? AND created_at >= ? AND created_at <= ?
       GROUP BY bucket, direction
-    `).all(start, accountId, start) as { bucket: number; inbound: number; outbound: number }[];
-    const points: SeriesPoint[] = Array.from({ length: 24 }, (_, i) => ({ bucket: i, start: start + i * HOUR, inbound: 0, outbound: 0 }));
+    `).all(start, accountId, start, now) as { bucket: number; inbound: number; outbound: number }[];
+    const points: SeriesPoint[] = Array.from({ length: 24 }, (_, i) => {
+      const ts = start + i * HOUR;
+      return { bucket: i, start: ts, label: localHourLabel(ts, this.config.timezone), inbound: 0, outbound: 0 };
+    });
     for (const row of rows) {
       const index = Math.min(23, Math.max(0, Number(row.bucket)));
       points[index].inbound += Number(row.inbound ?? 0);

@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import type { Bridge } from '../bridge.js';
+import { badRequest } from '../domain/errors.js';
 import { parseBody, queryInt, queryString } from './helpers.js';
-import { agentChatSchema, agentSettingsSchema } from './schemas.js';
+import { agentChatSchema, agentConversationReplyBulkSchema, agentConversationReplySchema, agentSettingsSchema } from './schemas.js';
 
 /** 服务端 Agent API：对话、工具目录、会话/消息与运行记录（管理端认证）。 */
 export function registerAgentRoutes(app: FastifyInstance, bridge: Bridge): void {
@@ -28,6 +29,26 @@ export function registerAgentRoutes(app: FastifyInstance, bridge: Bridge): void 
       configured: bridge.agent.isConfigured(),
       provider: bridge.agent.providerInfo(),
     };
+  });
+
+  app.get('/api/agent/conversation-replies', async (request) => {
+    const query = request.query as Record<string, unknown>;
+    const accountId = queryString(query.accountId);
+    if (!accountId) throw badRequest('account_required', '请指定 accountId');
+    bridge.accounts.get(accountId);
+    return bridge.agent.listConversationReplySettings(accountId);
+  });
+
+  app.put('/api/agent/conversation-replies', async (request) => {
+    const body = parseBody(agentConversationReplySchema, request.body);
+    bridge.accounts.get(body.accountId);
+    return bridge.agent.setConversationReplyMode(body.accountId, body.conversationId, body.mode);
+  });
+
+  app.put('/api/agent/conversation-replies/bulk', async (request) => {
+    const body = parseBody(agentConversationReplyBulkSchema, request.body);
+    bridge.accounts.get(body.accountId);
+    return bridge.agent.setAllConversationReplyModes(body.accountId, body.mode);
   });
 
   app.post('/api/agent/chat', async (request) => {

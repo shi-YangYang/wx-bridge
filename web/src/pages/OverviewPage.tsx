@@ -63,7 +63,7 @@ function OverviewContent({ accountId }: { accountId: string }) {
   if (query.isLoading) return <LoadingBlock rows={8} />;
   if (query.error || !query.data) return <ErrorState error={query.error} onRetry={() => void query.refetch()} />;
 
-  const { account, connected, governor, stats, series, recentMessages, recentRiskEvents } = query.data;
+  const { account, governor, stats, series, recentMessages, recentRiskEvents } = query.data;
   const { usage, warmup } = governor;
   const riskText = account.status === 'risk_paused'
     ? `账号因「${RISK_TYPE_LABEL[account.riskReason ?? ''] ?? account.riskReason ?? '风控信号'}」暂停发送，${account.riskUntil ? `预计 ${formatShort(account.riskUntil)} 自动恢复（约 ${formatCountdown(account.riskUntil - Date.now())}后）。` : '等待人工处理。'}`
@@ -126,38 +126,28 @@ function OverviewContent({ accountId }: { accountId: string }) {
         ) : null}
 
         <div className="wb-stat-grid">
-          <div className="wb-card wb-stat">
+          <div className="wb-card wb-stat wb-stat-compact">
             <div className="wb-stat-label">
               <SendOutlined /> 今日发出
             </div>
             <AnimatedCount value={stats.todaySent} suffix="条" />
-            <div className="wb-stat-sub">
-              滚动 24 小时 · 其中主动消息 {usage.proactiveDay} / {usage.caps.proactiveDay}
-            </div>
           </div>
-          <div className="wb-card wb-stat">
+          <div className="wb-card wb-stat wb-stat-compact">
             <div className="wb-stat-label">
               <MessageOutlined /> 今日收到
             </div>
             <AnimatedCount value={stats.todayInbound} suffix="条" />
-            <div className="wb-stat-sub">滚动 24 小时 · 共 {stats.conversations} 个会话</div>
           </div>
-          <div className="wb-card wb-stat">
+          <div className="wb-card wb-stat wb-stat-compact">
             <div className="wb-stat-label">
               <ThunderboltOutlined /> 待发送队列
             </div>
             <AnimatedCount value={stats.pending} suffix="条" />
-            <div className="wb-stat-sub">
-              已拦截 {stats.guardBlocked24h} · 已过期 {stats.expired24h} · 失败 {stats.failed24h}
-            </div>
           </div>
-          <div className="wb-card wb-stat">
+          <div className="wb-card wb-stat wb-stat-compact">
             <div className="wb-stat-label">账号状态</div>
             <div className="wb-stat-status">
               <StatusBadge status={account.status} size="md" />
-            </div>
-            <div className="wb-stat-sub">
-              {account.status === 'risk_paused' ? `连续风控 ${account.riskStrikes} 次` : `适配器${connected ? '已连接' : '未连接'} · ${ADAPTER_LABEL[account.adapter]}`}
             </div>
           </div>
         </div>

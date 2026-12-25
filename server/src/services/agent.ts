@@ -142,6 +142,22 @@ export interface AgentSettings {
   historyLimit: number;
 }
 
+export type ConversationReplyMode = 'inherit' | 'on' | 'off';
+
+export interface ConversationReplySetting {
+  conversationId: string;
+  name: string;
+  conversationType: ConversationType;
+  lastAt: number;
+  mode: ConversationReplyMode;
+  effective: boolean;
+}
+
+export interface ConversationReplySettings {
+  globalAutoReply: boolean;
+  items: ConversationReplySetting[];
+}
+
 export class AgentService {
   private readonly tools: AgentToolDefinition[];
   private readonly toolMap: Map<string, AgentToolDefinition>;
@@ -222,6 +238,112 @@ export class AgentService {
 
   setAutoReplyEnabled(enabled: boolean): boolean {
     return this.updateSettings({ autoReply: enabled }).autoReply;
+  }
+
+  private getConversationReplyOverride(accountId: string, conversationId: string): 'on' | 'off' | null {
+    const row = this.deps.db.prepare(
+      'SELECT mode FROM agent_reply_overrides WHERE account_id = ? AND conversation_id = ?',
+    ).get(accountId, conversationId) as { mode?: string } | undefined;
+    return row?.mode === 'on' || row?.mode === 'off' ? row.mode : null;
+  }
+
+  /** 某会话实际是否允许自动回复：单独设置优先，其次全局默认（Agent 与规则回退都使用该结果）。 */
+  isAutoReplyEnabledFor(accountId: string, conversationId: string): boolean {
+    const override = this.getConversationReplyOverride(accountId, conversationId);
+    if (override === 'on') return true;
+    if (override === 'off') return false;
+    return this.getAutoReplyEnabled();
+  }
+
+  listConversationReplySettings(accountId: string): ConversationReplySettings {
+    this.deps.accounts.get(accountId);
+    const globalAutoReply = this.getAutoReplyEnabled();
+    const contactRows = this.deps.db.prepare('SELECT id, name FROM contacts WHERE account_id = ?').all(accountId) as Array<{ id: string; name: string }>;
+    const contactNames = new Map(contactRows.map((row) => [row.id, row.name]));
+    const rows = this.deps.db.prepare(`
+      WITH ranked AS (
+        SELECT conversation_id, conversation_name, conversation_type, created_at,
+               ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY created_at DESC, id DESC) AS rn,
+               MAX(created_at) OVER (PARTITION BY conversation_id) AS last_at
+        FROM messages WHERE account_id = ?
+      )
+      SELECT r.conversation_id, r.conversation_name, r.conversation_type, r.last_at, o.mode
+      FROM ranked r
+      LEFT JOIN agent_reply_overrides o ON o.account_id = ? AND o.conversation_id = r.conversation_id
+      WHERE r.rn = 1
+      ORDER BY r.last_at DESC, r.conversation_id ASC
+      LIMIT 500
+    `).all(accountId, accountId) as Array<{
+      conversation_id: string; conversation_name?: string | null; conversation_type?: ConversationType;
+      last_at?: number | null; mode?: string | null;
+    }>;
+    const items: ConversationReplySetting[] = rows.map((row) => {
+      const mode: ConversationReplyMode = row.mode === 'on' || row.mode === 'off' ? row.mode : 'inherit';
+      const conversationId = row.conversation_id;
+      const name = row.conversation_name
+        || contactNames.get(conversationId)
+        || (conversationId === 'filehelper' ? '文件传输助手' : conversationId);
+      return {
+        conversationId,
+        name,
+        conversationType: row.conversation_type === 'group' ? 'group' : 'private',
+        lastAt: Number(row.last_at ?? 0),
+        mode,
+        effective: mode === 'on' ? true : mode === 'off' ? false : globalAutoReply,
+      };
+    });
+    return { globalAutoReply, items };
+  }
+
+  setConversationReplyMode(accountId: string, conversationId: string, mode: ConversationReplyMode): {
+    accountId: string; conversationId: string; mode: ConversationReplyMode; effective: boolean; globalAutoReply: boolean;
+  } {
+    this.deps.accounts.get(accountId);
+    const id = conversationId.trim();
+    if (!id) throw unprocessable('invalid_conversation', 'conversationId 不能为空');
+    if (mode === 'inherit') {
+      this.deps.db.prepare('DELETE FROM agent_reply_overrides WHERE account_id = ? AND conversation_id = ?').run(accountId, id);
+    } else {
+      this.deps.db.prepare(`
+        INSERT INTO agent_reply_overrides (account_id, conversation_id, mode, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(account_id, conversation_id) DO UPDATE SET mode = excluded.mode, updated_at = excluded.updated_at
+      `).run(accountId, id, mode, this.deps.clock.now());
+    }
+    const globalAutoReply = this.getAutoReplyEnabled();
+    const effective = mode === 'on' ? true : mode === 'off' ? false : globalAutoReply;
+    this.deps.events.emit('agent', { action: 'reply_policy', accountId, conversationId: id, mode, effective });
+    return { accountId, conversationId: id, mode, effective, globalAutoReply };
+  }
+
+  setAllConversationReplyModes(accountId: string, mode: ConversationReplyMode): ConversationReplySettings {
+    this.deps.accounts.get(accountId);
+    const now = this.deps.clock.now();
+    this.deps.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (mode === 'inherit') {
+        this.deps.db.prepare('DELETE FROM agent_reply_overrides WHERE account_id = ?').run(accountId);
+      } else {
+        const ids = this.deps.db.prepare(`
+          SELECT DISTINCT conversation_id FROM messages WHERE account_id = ?
+          UNION
+          SELECT conversation_id FROM agent_reply_overrides WHERE account_id = ?
+        `).all(accountId, accountId) as Array<{ conversation_id: string }>;
+        const upsert = this.deps.db.prepare(`
+          INSERT INTO agent_reply_overrides (account_id, conversation_id, mode, updated_at)
+          VALUES (?, ?, ?, ?)
+          ON CONFLICT(account_id, conversation_id) DO UPDATE SET mode = excluded.mode, updated_at = excluded.updated_at
+        `);
+        for (const row of ids) upsert.run(accountId, row.conversation_id, mode, now);
+      }
+      this.deps.db.exec('COMMIT');
+    } catch (error) {
+      this.deps.db.exec('ROLLBACK');
+      throw error;
+    }
+    const settings = this.listConversationReplySettings(accountId);
+    this.deps.events.emit('agent', { action: 'reply_policy_bulk', accountId, mode });
+    return settings;
   }
 
   providerInfo(): { name: string; model: string; baseUrl: string | null } {
@@ -476,8 +598,8 @@ export class AgentService {
    */
   acceptInbound(account: Account, message: Message): boolean {
     if (!this.isAvailable()) return false;
-    if (!this.getAutoReplyEnabled()) return false;
     if (!account.enabled || account.status !== 'online') return false;
+    if (!this.isAutoReplyEnabledFor(account.id, message.conversationId)) return false;
     if (message.isSelf) return false;
     const mediaPlaceholders: Record<string, string> = {
       image: '[图片]',

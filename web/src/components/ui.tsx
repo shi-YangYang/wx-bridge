@@ -200,52 +200,69 @@ export function LoadingBlock({ rows = 5 }: { rows?: number }) {
 }
 
 export function ActivityChart({ series }: { series: SeriesPoint[] }) {
-  const peak = series.reduce((max, point) => Math.max(max, point.inbound + point.outbound), 0);
-  const max = Math.max(1, peak);
-  const yTicks = [max, Math.ceil(max / 2), 0];
+  const peak = series.reduce((max, point) => Math.max(max, point.inbound, point.outbound), 0);
+  const step = Math.max(1, Math.ceil(peak / 2));
+  const max = step * 2;
+  const yTicks = [max, step, 0];
   const hasData = peak > 0;
+  const inboundTotal = series.reduce((sum, point) => sum + point.inbound, 0);
+  const outboundTotal = series.reduce((sum, point) => sum + point.outbound, 0);
+  const labelIndexes = new Set([0, 3, 6, 9, 12, 15, 18, 23]);
+  const labelOf = (point: SeriesPoint) => {
+    if (point.label) return point.label;
+    const date = new Date(point.start);
+    return `${String(date.getHours()).padStart(2, '0')}:00`;
+  };
   return (
-    <div>
-      <div className="wb-chart" role="img" aria-label="过去 24 小时收发消息数量">
-        <div className="wb-chart-y">
-          {yTicks.map((tick, index) => (
-            <span key={index}>{tick}</span>
-          ))}
+    <div className="wb-activity-wrap">
+      <div className="wb-activity-chart" role="img" aria-label="过去 24 个自然小时收到与发出消息数量对比图">
+        <div className="wb-activity-y" aria-hidden="true">
+          {yTicks.map((tick) => <span key={tick}>{tick}</span>)}
         </div>
-        <div className="wb-chart-plot">
-          {series.map((point, index) => {
-            const total = point.inbound + point.outbound;
-            const outH = (point.outbound / max) * 100;
-            const inH = (point.inbound / max) * 100;
-            const showLabel = index === 0 || index === 6 || index === 12 || index === 18;
-            return (
-              <div
-                key={point.bucket}
-                className="wb-chart-col"
-                title={`${formatShort(point.start)} 前后：收到 ${point.inbound} 条，发出 ${point.outbound} 条`}
-              >
-                <div className="wb-chart-stack" style={{ height: '100%', justifyContent: 'flex-end' }}>
-                  {total > 0 ? (
-                    <>
-                      {point.outbound > 0 ? <div className="wb-chart-bar wb-chart-out" style={{ height: `${Math.max(outH, 3)}%` }} /> : null}
-                      {point.inbound > 0 ? <div className="wb-chart-bar wb-chart-in" style={{ height: `${Math.max(inH, 3)}%` }} /> : null}
-                    </>
-                  ) : null}
-                </div>
-                {showLabel ? (
-                  <span className="wb-chart-x" style={{ left: index === 0 ? 0 : '50%', transform: index === 0 ? 'none' : 'translateX(-50%)' }}>
-                    {(() => {
-                      const d = new Date(point.start);
-                      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-                    })()}
-                  </span>
-                ) : null}
-              </div>
-            );
-          })}
+        <div className="wb-activity-scroll">
+          <div className="wb-activity-inner">
+            <div className="wb-activity-bars">
+              {series.map((point, index) => {
+                const title = `${labelOf(point)}：收到 ${point.inbound} 条 · 发出 ${point.outbound} 条`;
+                const inHeight = point.inbound > 0 ? Math.max(4, (point.inbound / max) * 100) : 0;
+                const outHeight = point.outbound > 0 ? Math.max(4, (point.outbound / max) * 100) : 0;
+                return (
+                  <div
+                    className={`wb-activity-slot${index === series.length - 1 ? ' current' : ''}`}
+                    key={point.bucket}
+                    title={title}
+                    aria-label={title}
+                  >
+                    <div className="wb-activity-pair">
+                      <div className="wb-activity-track">
+                        <div className="wb-activity-fill in" style={{ height: `${inHeight}%` }} />
+                      </div>
+                      <div className="wb-activity-track">
+                        <div className="wb-activity-fill out" style={{ height: `${outHeight}%` }} />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+              {!hasData ? <div className="wb-activity-empty">过去 24 小时暂无消息</div> : null}
+            </div>
+            <div className="wb-activity-axis" aria-hidden="true">
+              {series.map((point, index) => (
+                <span
+                  key={point.bucket}
+                  className={`wb-activity-axis-label${index === 0 ? ' edge-start' : ''}${index === series.length - 1 ? ' edge-end' : ''}`}
+                >
+                  {labelIndexes.has(index) ? <span>{labelOf(point)}</span> : null}
+                </span>
+              ))}
+            </div>
+          </div>
         </div>
       </div>
-      {!hasData ? <div className="wb-muted" style={{ fontSize: 13.5, textAlign: 'center', marginTop: 2 }}>过去 24 小时暂无消息</div> : null}
+      <div className="wb-activity-footer">
+        <span>共收到 <strong>{inboundTotal}</strong> 条 · 发出 <strong>{outboundTotal}</strong> 条</span>
+        <span className="wb-activity-note">每根柱子代表 1 小时 · 左收到 / 右发出</span>
+      </div>
     </div>
   );
 }
@@ -254,12 +271,12 @@ export function ActivityLegend() {
   return (
     <div className="wb-legend">
       <span>
-        <i style={{ background: '#0c8a57' }} />
-        发出
+        <i style={{ background: '#9ed9bd' }} />
+        收到
       </span>
       <span>
-        <i style={{ background: '#b8e3d0' }} />
-        收到
+        <i style={{ background: '#0c8a57' }} />
+        发出
       </span>
     </div>
   );

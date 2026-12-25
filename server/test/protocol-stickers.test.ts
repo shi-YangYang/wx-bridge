@@ -99,15 +99,22 @@ test('表情包与扩展协议：sticker 入站/预览、列表/预览/发送、
       externalId: 'sc_history_1',
       meta: { chatHistory: { title: '群聊记录', items: [{ kind: 'text', senderName: '阿明', text: '你好' }, { kind: 'image', senderName: '小红', text: '[图片]' }], truncated: false } },
     });
+    sidecar.emit('message', {
+      conversationId: 'wxid_sticker_in', conversationName: '表情好友', conversationType: 'private',
+      senderId: 'system', senderName: '系统', kind: 'system', content: '你已添加了测试好友，以上是打招呼的消息。',
+      externalId: 'sc_system_1',
+    });
     let quoteRow: ReturnType<typeof ctx.bridge.messages.list>[number] | undefined;
     let fileRow: ReturnType<typeof ctx.bridge.messages.list>[number] | undefined;
     let historyRow: ReturnType<typeof ctx.bridge.messages.list>[number] | undefined;
+    let systemRow: ReturnType<typeof ctx.bridge.messages.list>[number] | undefined;
     await waitFor(() => {
       const listMessages = ctx.bridge.messages.list({ accountId, conversationId: 'wxid_sticker_in', limit: 20 });
       quoteRow = listMessages.find((message) => message.externalId === 'sc_quote_1');
       fileRow = listMessages.find((message) => message.externalId === 'sc_file_1');
       historyRow = listMessages.find((message) => message.externalId === 'sc_history_1');
-      return Boolean(quoteRow && fileRow && historyRow);
+      systemRow = listMessages.find((message) => message.externalId === 'sc_system_1');
+      return Boolean(quoteRow && fileRow && historyRow && systemRow);
     });
     assert.equal(quoteRow!.kind, 'text');
     assert.equal(quoteRow!.role, 'user');
@@ -115,6 +122,9 @@ test('表情包与扩展协议：sticker 入站/预览、列表/预览/发送、
     assert.equal(fileRow!.kind, 'file');
     assert.equal(historyRow!.kind, 'chat_history');
     assert.deepEqual(historyRow!.meta.chatHistory, { title: '群聊记录', items: [{ kind: 'text', senderName: '阿明', text: '你好' }, { kind: 'image', senderName: '小红', text: '[图片]' }], truncated: false });
+    assert.equal(systemRow!.kind, 'system');
+    assert.equal(systemRow!.content, '你已添加了测试好友，以上是打招呼的消息。');
+    assert.equal(systemRow!.role, 'user');
     const fileDownload = await ctx.api('GET', `/api/messages/${fileRow!.id}/media`);
     assert.equal(fileDownload.statusCode, 200, fileDownload.body);
     assert.equal(fileDownload.headers['content-type'], 'application/pdf');

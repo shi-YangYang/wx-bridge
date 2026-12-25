@@ -37,7 +37,7 @@ wx-bridge 是一个单进程、自托管的 Node.js 服务，前端为同源托�
                        └──────────────────────────┘
 ```
 
-`server/src/db/` 使用 Node 24 内置 `node:sqlite`（`DatabaseSync`，WAL，外键开启）；迁移为 `PRAGMA user_version` 驱动的有序 SQL 列表（`migrations.ts`），每个迁移在事务中执行。数据库文件默认 `data/wx-bridge.sqlite`（CLI 管理时为 `~/.local/share/wx-bridge/core/wx-bridge.sqlite`）。当前 schema 版本 13（v2 新增 `rule_once` 表与 `webhook_deliveries.next_attempt_at` 持久化重试计划；v3 新增以 `(account_id, wxid)` 为主键的 `users` 用户目录、旧消息回填与消息插入触发器；v4 新增 `users` 的 `note/tags_json/profile_json` 与 `user_memories` 用户记忆表；v5 新增 `onebot_entities` OneBot v11 数字 ID 映射表；v6 新增 `agent_sessions`、`agent_messages`、`agent_runs`；v7 重建 `outbox`，扩展 `kind` 为 `text/image/file` 并增加 `media_path`；v8 为 `messages` 增加 `media_path` 供出站图片预览；v9 扩展 `outbox.kind` 支持 `voice/video`；v10 为 `agent_runs` 增加 `attachment_message_ids` 保存运行附件 ID 以支持多轮图片上下文；v11 合并历史出站消息与自身回声重复并回填 external_id；v12 重建 outbox 扩展 `kind=sticker` 并保留外键级联删除；v13 为 `messages` 增加 `role`（user/agent/system，按历史 outbox `meta.agent` 回填 Agent 消息）与 `meta_json` 结构元数据）。
+`server/src/db/` 使用 Node 24 内置 `node:sqlite`（`DatabaseSync`，WAL，外键开启）；迁移为 `PRAGMA user_version` 驱动的有序 SQL 列表（`migrations.ts`），每个迁移在事务中执行。数据库文件默认 `data/wx-bridge.sqlite`（CLI 管理时为 `~/.local/share/wx-bridge/core/wx-bridge.sqlite`）。当前 schema 版本 14（v2 新增 `rule_once` 表与 `webhook_deliveries.next_attempt_at` 持久化重试计划；v3 新增以 `(account_id, wxid)` 为主键的 `users` 用户目录、旧消息回填与消息插入触发器；v4 新增 `users` 的 `note/tags_json/profile_json` 与 `user_memories` 用户记忆表；v5 新增 `onebot_entities` OneBot v11 数字 ID 映射表；v6 新增 `agent_sessions`、`agent_messages`、`agent_runs`；v7 重建 `outbox`，扩展 `kind` 为 `text/image/file` 并增加 `media_path`；v8 为 `messages` 增加 `media_path` 供出站图片预览；v9 扩展 `outbox.kind` 支持 `voice/video`；v10 为 `agent_runs` 增加 `attachment_message_ids` 保存运行附件 ID 以支持多轮图片上下文；v11 合并历史出站消息与自身回声重复并回填 external_id；v12 重建 outbox 扩展 `kind=sticker` 并保留外键级联删除；v13 为 `messages` 增加 `role`（user/agent/system，按历史 outbox `meta.agent` 回填 Agent 消息）与 `meta_json` 结构元数据；v14 新增 `agent_reply_overrides` 保存按会话/群聊的自动回复覆盖，随账号外键级联删除）。
 
 ## 2. 关键数据流
 
@@ -132,7 +132,8 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 | `agent_sessions` | 每个 `(account_id, conversation_id)` 一个服务端 Agent 会话 | 主键 `id`；唯一 `(account_id, conversation_id)`；账号级联删除 |
 | `agent_messages` | Agent 会话消息（user/assistant/tool 与 tool_calls） | 主键 `id`；`(session_id, created_at)`；会话级联删除 |
 | `agent_runs` | 每次 Agent 运行（输入、状态、回复、错误、步数、outbox、投递错误） | 主键 `id`；`(session_id, created_at)`、`(status, created_at)`；会话级联删除 |
-| `messages` | 已发生的入站/出站消息（出站仅成功发送时写入；v8 起出站媒体记录 `media_path`；v13 起 `role` 区分 user/agent/system、`meta_json` 保存引用/文件/聊天记录结构） | 唯一 `(account_id, external_id)` 部分索引；`(account_id, conversation_id, created_at)`；`created_at` |
+| `messages` | 已发生的入站/出站消息（出站仅成功发送时写入；v8 起出站媒体记录 `media_path`；v13 起 `role` 区分 user/agent/system、`meta_json` 保存引用/文件/聊天记录结构；`kind` 另含 `chat_history`、`system`） | 唯一 `(account_id, external_id)` 部分索引；`(account_id, conversation_id, created_at)`；`created_at` |
+| `agent_reply_overrides` | 按 `(account_id, conversation_id)` 保存自动回复覆盖 `mode=on/off`（v14）；无记录继承全局默认；外键级联随账号删除 | 主键 `(account_id, conversation_id)`；`account_id` 索引并级联删除 |
 | `rules` | 自动回复规则 | 主键 `id` |
 | `rule_hits` | 规则命中历史（冷却/日上限/一次性判定依据） | `(rule_id, conversation_id, hit_at)`、`(rule_id, hit_at)`，规则级联删除 |
 | `rule_once` | 一次性规则（`oncePerConversation`）的永久命中标记，与滚动清理的 `rule_hits` 分离 | 主键 `(rule_id, conversation_id)`，`rule_id` 级联删除；删除账号时清理该账号会话的记录 |
@@ -217,12 +218,13 @@ OneBot 事件由 `EventBus` 的入站 `message` 事件转换（`message.private`
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /api/agent/tools` | Agent 启用状态、全局 `autoReply`、provider/model 与工具定义 |
-| `GET /api/agent/settings`、`PUT /api/agent/settings`（`{autoReply?, systemPrompt?, temperature?, maxSteps?, historyLimit?}`） | 读取/更新 Agent 设置（SQLite `settings` 的 `agent.auto_reply` / `agent.system_prompt` / `agent.temperature` / `agent.max_steps` / `agent.history_limit`）；自动回复关闭后 Agent 与规则均不自动回复，其他参数在下次运行生效 |
+| `GET /api/agent/settings`、`PUT /api/agent/settings`（`{autoReply?, systemPrompt?, temperature?, maxSteps?, historyLimit?}`） | 读取/更新 Agent 设置（SQLite `settings` 的 `agent.auto_reply` / `agent.system_prompt` / `agent.temperature` / `agent.max_steps` / `agent.history_limit`）；`autoReply` 为全局默认（仅影响 inherit 会话），参数在下次运行生效 |
+| `GET /api/agent/conversation-replies?accountId=`、`PUT /api/agent/conversation-replies`、`PUT /api/agent/conversation-replies/bulk` | 按会话回复策略：读取 `mode/effective`、设置单会话 `inherit/on/off`、批量全部开启/关闭/跟随全局；覆盖优先于全局默认，Agent 与规则共享判定 |
 | `POST /api/agent/chat` | 同步运行一次 Agent；可传 `deliver` 决定是否将最终回复入队 |
 | `GET /api/agent/sessions`、`GET /api/agent/sessions/:id/messages`、`POST /api/agent/sessions/:id/reset` | 会话列表、消息历史与删除重置 |
-| `GET /api/agent/runs?accountId=&sessionId=&limit=`、`GET /api/agent/runs/:id` | 最近运行列表与单次运行状态/投递信息（控制台「消息」页 Agent 详情抽屉使用） |
+| `GET /api/agent/runs?accountId=&sessionId=&limit=`、`GET /api/agent/runs/:id` | 最近运行列表与单次运行状态/投递信息（管理 API/自动化使用；控制台的 Agent 详情/工具区域已按需求移除） |
 
-入站优先级为：内置命令 → AgentService（全局自动回复开启且 provider 可用时，默认接受所有私聊与群聊，群聊无需 @，消息内的 @机器人昵称会被剥离）→ RuleService（仅在 Agent 不可用且全局自动回复开启时兜底；关闭全局自动回复后两者都不自动回复）。Agent 接受文本与图片/文件/语音/视频入站；图片经 sidecar `/media` 下载后以 `image_url` 内容块直接送入配置的多模态模型（无需独立视觉模型开关），非图片附件保存到 `inbox/` 并把路径说明写入提示；会话历史不保存图片二进制，但在同会话后续纯文本轮次自动重放最近最多 4 张历史图片，
+入站优先级为：内置命令 → 会话回复策略（单会话 on/off 优先于全局默认）→ AgentService（策略允许且 provider 可用时接受所有允许的私聊与群聊，群聊无需 @，消息内的 @机器人昵称会被剥离）→ RuleService（仅在策略允许且 Agent 不可用时兜底）。策略不允许的会话只处理命令，不触发 Agent 或规则。Agent 接受文本与图片/文件/语音/视频入站；图片经 sidecar `/media` 下载后以 `image_url` 内容块直接送入配置的多模态模型（无需独立视觉模型开关），非图片附件保存到 `inbox/` 并把路径说明写入提示；会话历史不保存图片二进制，但在同会话后续纯文本轮次自动重放最近最多 4 张历史图片，
 同一 `(accountId, conversationId)` 串行运行；最终回复（Markdown→微信纯文本、按 `content.maxChars` 分段）与 `wx_send_message`/`wx_send_image`/`wx_send_file`/`wx_send_voice`/`wx_send_video` 工具都调用
 `OutboxService.enqueue(source=api)`，不新增发送旁路；媒体 caption 会被拆为独立文本 outbox 项并经过同一 Governor。工具注册表位于 `server/src/agent/`，包含 DSH 风格
 `read/write/edit/apply_patch/glob/grep/web_fetch`、可选 `bash` 和 wx-bridge 的 `wx_*` 工具（含 `wx_send_image`/`wx_send_file`/`wx_send_voice`/`wx_send_video`/`wx_get_media`）；默认不启用 `bash`。`wx_get_media` 通过 SidecarAdapter 的可选 `fetchMedia` 调用侧车 `POST /media`，把附件写入 Agent 工作目录 `inbox/`。媒体消息仍由 `SendScheduler`/`SendGovernor` 统一限流、风控与记录。
@@ -236,7 +238,8 @@ OneBot 事件由 `EventBus` 的入站 `message` 事件转换（`message.private`
 - **新传输**：实现 Sidecar Protocol v1 的 sidecar 即可，无需修改核心。若需要新的入站事件类型或消息种类，在协议中扩展字段并同步 `SidecarAdapter` 与 `MessageKind`。
 - **新规则能力**：`RuleService` 的 `matchesText / scopeApplies / renderReply` 均为纯函数，可独立扩展匹配器或模板变量并补单测。
 - **新策略维度**：`evaluateSend` 为纯函数；新增判定时同步扩展 `PolicyContext`、`buildWindowCounts`、`InsightsService` 与测试。
-- **统一消息时间线**：`/messages` 左侧一份微信会话列表，右侧单一时间线同时展示真实消息、排队中的 outbox 与 Agent 回复，不再有聊天/Agent 页签；出站消息按 `role=agent` 显示 Agent 标签。时间线渲染引用块（`meta.quote`）、文件下载卡片（`kind=file`，`meta.file` 缓存名称）、合并聊天记录卡片（`kind=chat_history`，`meta.chatHistory`）、表情包与图片/视频；旧数据中可下载的未知附件回退尝试内联预览。页头仅保留 `Agent 设置` 入口，独立页面 `/agent-settings`（同时挂在设置侧栏）集中放置全局自动回复开关、自定义系统提示词与模型参数（temperature、最大工具步数、历史条数）、运行记录与工具目录；消息输入区支持图片/文件上传并经 `/api/media` → `/api/messages/send` → outbox 外发，展示原始文件名；发送队列页签对单次队列快照做本地筛选，切换不触发网络请求或加载态；旧 `/agent`、`/rules` 重定向 `/messages`；共享逻辑在 `components/ui.tsx`、`components/AgentViews.tsx` 与 `state/AppState.tsx`。
+- **统一消息时间线**：`/messages` 左侧一份微信会话列表，右侧单一时间线同时展示真实消息、排队中的 outbox 与 Agent 回复，不再有聊天/Agent 页签；出站消息按 `role=agent` 显示 Agent 标签。时间线将微信文本表情短码渲染为内联彩色 emoji，并将 `system` 及历史 `other` 通知显示为居中系统提示或原文；时间线渲染引用块（`meta.quote`）、文件下载卡片（`kind=file`，`meta.file` 缓存名称）、合并聊天记录卡片（`kind=chat_history`，`meta.chatHistory`）、表情包与图片/视频；旧数据中可下载的未知附件回退尝试内联预览。页头仅保留 `Agent 设置` 入口，独立页面 `/agent-settings`（同时挂在设置侧栏）集中放置全局默认自动回复开关、自定义系统提示词与模型参数（temperature、最大工具步数、历史条数），原运行记录与工具目录区域已删除；新增 `/reply-settings`「回复管理」页（同样挂在设置侧栏），以表格列出会话与群聊，支持逐行「跟随全局/开启/关闭」、生效状态、搜索及一键全部开启/关闭/跟随全局；消息输入区支持图片/文件上传并经 `/api/media` → `/api/messages/send` → outbox 外发，展示原始文件名；发送队列页签对单次队列快照做本地筛选，切换不触发网络请求或加载态；旧 `/agent`、`/rules` 重定向 `/messages`；共享逻辑在 `components/ui.tsx`、`components/AgentViews.tsx` 与 `state/AppState.tsx`。
+- **概览与图表**：顶部四个指标卡移除全部副文案；24 小时节奏图由滑动堆叠条改为 24 个本地自然整点桶（`series24h` 带 `HH:00` 标签）的收到/发出并列柱状图，含纵轴刻度、底部总计与逐小时提示。
 
 ## 8. 已知设计取舍
 

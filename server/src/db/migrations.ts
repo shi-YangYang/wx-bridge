@@ -462,4 +462,15 @@ export const MIGRATIONS: string[] = [
     WHERE message_id IS NOT NULL AND json_extract(meta_json, '$.agent') IS NOT NULL
   );
   `,
+  `
+  -- v14：按会话/群聊单独覆盖自动回复策略（on/off；无记录继承全局默认），随账号级联删除。
+  CREATE TABLE agent_reply_overrides (
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    conversation_id TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('on', 'off')),
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (account_id, conversation_id)
+  );
+  CREATE INDEX idx_agent_reply_overrides_account ON agent_reply_overrides(account_id);
+  `,
 ];

@@ -11,6 +11,7 @@ import {
   SafetyCertificateOutlined,
   SendOutlined,
   SettingOutlined,
+  TableOutlined,
 } from '@ant-design/icons';
 import { api } from '@/lib/api';
 import { STATUS_META } from '@/lib/format';
@@ -24,6 +25,7 @@ import { OutboxPage } from '@/pages/OutboxPage';
 import { RiskPage } from '@/pages/RiskPage';
 import { AccountsPage } from '@/pages/AccountsPage';
 import { AgentSettingsPage } from '@/pages/AgentSettingsPage';
+import { ReplySettingsPage } from '@/pages/ReplySettingsPage';
 
 const NAV_ITEMS = [
   { to: '/', label: '概览', icon: <DashboardOutlined />, end: true },
@@ -34,6 +36,7 @@ const NAV_ITEMS = [
 const SETTINGS_ITEMS = [
   { to: '/accounts', label: '账号', icon: <RobotOutlined /> },
   { to: '/agent-settings', label: 'Agent 设置', icon: <ControlOutlined /> },
+  { to: '/reply-settings', label: '回复管理', icon: <TableOutlined /> },
   { to: '/risk', label: '风控中心', icon: <SafetyCertificateOutlined /> },
 ];
 
@@ -162,6 +165,7 @@ function Shell() {
             <Route path="/rules" element={<Navigate to="/messages" replace />} />
             <Route path="/agent" element={<Navigate to="/messages" replace />} />
             <Route path="/agent-settings" element={<AgentSettingsPage />} />
+            <Route path="/reply-settings" element={<ReplySettingsPage />} />
             <Route path="/outbox" element={<OutboxPage />} />
             <Route path="/risk" element={<RiskPage />} />
             <Route path="/accounts" element={<AccountsPage />} />

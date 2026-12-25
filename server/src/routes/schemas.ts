@@ -131,6 +131,17 @@ export const memoryCreateSchema = z.object({
   source: z.enum(['command', 'api', 'cli', 'system']).optional().default('api'),
 });
 
+export const agentConversationReplySchema = z.object({
+  accountId: z.string().trim().min(1).max(80),
+  conversationId: z.string().trim().min(1).max(128),
+  mode: z.enum(['inherit', 'on', 'off']),
+}).strict();
+
+export const agentConversationReplyBulkSchema = z.object({
+  accountId: z.string().trim().min(1).max(80),
+  mode: z.enum(['inherit', 'on', 'off']),
+}).strict();
+
 export const agentChatSchema = z.object({
   accountId: z.string().trim().min(1).optional(),
   conversationId: z.string().trim().min(1).max(200),

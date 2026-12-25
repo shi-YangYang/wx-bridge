@@ -62,7 +62,7 @@ export interface AccountView extends Account {
   connected: boolean;
 }
 
-export type MessageKind = 'text' | 'image' | 'file' | 'voice' | 'video' | 'sticker' | 'chat_history' | 'other';
+export type MessageKind = 'text' | 'image' | 'file' | 'voice' | 'video' | 'sticker' | 'chat_history' | 'system' | 'other';
 export type MessageRole = 'user' | 'agent' | 'system';
 
 export interface Message {
@@ -180,6 +180,22 @@ export interface AgentSettingsResponse {
   provider: AgentProviderInfo;
 }
 
+export type ConversationReplyMode = 'inherit' | 'on' | 'off';
+
+export interface ConversationReplySetting {
+  conversationId: string;
+  name: string;
+  conversationType: 'private' | 'group';
+  lastAt: number;
+  mode: ConversationReplyMode;
+  effective: boolean;
+}
+
+export interface ConversationReplySettings {
+  globalAutoReply: boolean;
+  items: ConversationReplySetting[];
+}
+
 export interface AgentSession {
   id: string;
   accountId: string;
@@ -284,6 +300,7 @@ export interface RiskEvent {
 export interface SeriesPoint {
   bucket: number;
   start: number;
+  label?: string;
   inbound: number;
   outbound: number;
 }

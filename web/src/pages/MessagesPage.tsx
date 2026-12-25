@@ -10,6 +10,7 @@ import { useAppState } from '@/state/AppState';
 import { EmptyState, ErrorState, EntityAvatar, NoAccountState, PageHeader } from '@/components/ui';
 import { ChatComposer } from '@/components/ChatComposer';
 import { VideoPlayer } from '@/components/VideoPlayer';
+import { WeChatEmojiText } from '@/components/WeChatEmoji';
 
 const KIND_LABEL: Record<string, string> = {
   image: '图片',
@@ -18,6 +19,7 @@ const KIND_LABEL: Record<string, string> = {
   video: '视频',
   sticker: '表情',
   chat_history: '聊天记录',
+  system: '系统消息',
   other: '其他消息',
   text: '',
 };
@@ -121,7 +123,7 @@ function QuoteBlock({ quote }: { quote: QuoteInfo }) {
   return (
     <div className="wb-quote-block">
       {quote.senderName ? <div className="wb-quote-sender">{quote.senderName}</div> : null}
-      <div className="wb-quote-text">{quote.text || '[引用消息]'}</div>
+      <div className="wb-quote-text"><WeChatEmojiText text={quote.text || '[引用消息]'} /></div>
     </div>
   );
 }
@@ -152,13 +154,13 @@ function ChatHistoryCard({ history, content }: { history: ChatHistoryInfo | null
           {items.slice(0, 6).map((item, index) => (
             <div className="wb-history-row" key={`${index}-${item.senderName ?? ''}`}>
               <span className="wb-history-sender">{item.senderName || '成员'}</span>
-              <span className="wb-history-snippet">{truncate(item.text || historyItemFallback(item.kind), 80)}</span>
+              <span className="wb-history-snippet"><WeChatEmojiText text={truncate(item.text || historyItemFallback(item.kind), 80)} /></span>
             </div>
           ))}
         </div>
       ) : (
         <div className="wb-history-empty">
-          {content && content !== `[聊天记录] ${rawTitle}` ? truncate(content, 160) : '包含多条聊天记录，请在微信客户端查看完整内容'}
+          {content && content !== `[聊天记录] ${rawTitle}` ? <WeChatEmojiText text={truncate(content, 160)} /> : '包含多条聊天记录，请在微信客户端查看完整内容'}
         </div>
       )}
       {items.length > 6 || history?.truncated ? <div className="wb-history-more">仅展示部分内容</div> : null}
@@ -189,6 +191,14 @@ function dayLabel(ts: number): string {
   if (diffDays === 1) return '昨天';
   if (date.getFullYear() === now.getFullYear()) return `${date.getMonth() + 1}月${date.getDate()}日`;
   return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
+}
+
+const SYSTEM_NOTICE_PATTERN = /(你已添加了|以上是打招呼|你已通过|你已开启|你已关闭|撤回了一条消息|对方已(?:通过|开启|关闭|拒绝|撤回)|你已成功|当前版本暂不支持|此消息已撤回)/;
+
+function isSystemNoticeMessage(item: Message): boolean {
+  const trimmed = item.content.trim();
+  if (item.kind === 'system') return true;
+  return item.kind === 'other' && trimmed !== '' && SYSTEM_NOTICE_PATTERN.test(trimmed);
 }
 
 export function MessagesPage() {
@@ -458,7 +468,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                       </span>
                       <span className="wb-conv-last" style={{ display: 'block' }}>
                         {item.lastMessage.direction === 'out' ? '我：' : ''}
-                        {truncate(item.lastMessage.content || `[${KIND_LABEL[item.lastMessage.kind] || '消息'}]`, 30)}
+                        <WeChatEmojiText text={truncate(item.lastMessage.content || (item.lastMessage.kind === 'other' ? '[表情]' : `[${KIND_LABEL[item.lastMessage.kind] || '消息'}]`), 30)} />
                       </span>
                     </span>
                   </button>
@@ -512,7 +522,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                         return (
                           <div className="wb-bubble-row out pending" key={`pending-${row.item.id}`}>
                             <div className="wb-bubble-wrap">
-                              <div className="wb-bubble">{row.item.content}</div>
+                              <div className="wb-bubble"><WeChatEmojiText text={row.item.content} /></div>
                               <div className="wb-bubble-meta">
                                 <Tag color="gold" bordered={false} style={{ marginInlineEnd: 0 }}>
                                   {row.item.status === 'sending' ? '发送中' : '排队中'}
@@ -525,6 +535,14 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                         );
                       }
                       const item = row.message;
+                      if (isSystemNoticeMessage(item)) {
+                        return (
+                          <div className="wb-system-row" key={item.id}>
+                            <div className="wb-system-text"><WeChatEmojiText text={item.content.trim() || '系统消息'} /></div>
+                            <div className="wb-system-meta">{formatClock(item.createdAt)}</div>
+                          </div>
+                        );
+                      }
                       const outgoing = item.direction === 'out' || item.isSelf;
                       const isGroupInbound = !outgoing && currentConversation.conversationType === 'group';
                       const trimmed = item.content.trim();
@@ -542,7 +560,9 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                       const hasStickerPreview = item.kind === 'sticker' && Boolean(item.externalId || item.mediaPath);
                       const hasMediaPreview = hasImagePreview || hasVideoPreview || hasStickerPreview || hasUnknownMedia;
                       const mediaCaption = hasMediaPreview && item.kind !== 'sticker' && item.kind !== 'other' && !/^\[(图片|视频)\](?:\s|$)/.test(trimmed) ? item.content : '';
-                      const body = item.kind === 'text' ? item.content : `[${KIND_LABEL[item.kind] ?? '消息'}]`;
+                      const body = legacyQuoteText || item.kind === 'text' || item.kind === 'other'
+                        ? item.content
+                        : `[${KIND_LABEL[item.kind] ?? '消息'}]`;
                       return (
                         <div className={`wb-bubble-row ${outgoing ? 'out' : 'in'}${isGroupInbound ? ' has-sender' : ''}`} key={item.id}>
                           {outgoing ? (
@@ -560,7 +580,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                               ) : hasMediaPreview ? (
                                 <>
                                   {hasImagePreview ? <MessageImage message={item} /> : <VideoPlayer src={`/api/messages/${encodeURIComponent(item.id)}/media`} />}
-                                  {mediaCaption ? <div className="wb-media-caption">{mediaCaption}</div> : null}
+                                  {mediaCaption ? <div className="wb-media-caption"><WeChatEmojiText text={mediaCaption} /></div> : null}
                                 </>
                               ) : isFile ? (
                                 <FileCard message={item} />
@@ -569,7 +589,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                               ) : (
                                 <>
                                   {quote ? <QuoteBlock quote={quote} /> : null}
-                                  <div>{legacyQuoteText ? item.content : body}</div>
+                                  <div><WeChatEmojiText text={body} /></div>
                                 </>
                               )}
                             </div>

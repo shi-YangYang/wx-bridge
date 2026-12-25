@@ -175,7 +175,8 @@ export class AccountRuntime {
     } catch (error) {
       this.logger.warn({ err: error, accountId }, 'command handling failed');
     }
-    if (!commandHandled && this.agent.getAutoReplyEnabled()) {
+    // 回复策略：单会话覆盖优先于全局默认；关闭的会话仍接收命令但不自动回复。
+    if (!commandHandled && this.agent.isAutoReplyEnabledFor(account.id, result.message.conversationId)) {
       let agentAccepted = false;
       try {
         agentAccepted = this.agent.acceptInbound(account, result.message);

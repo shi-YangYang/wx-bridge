@@ -275,7 +275,7 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 ```bash
 npm run test:cli     # 13 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置、fake 核心发送、db path、users、onebot、agent、图片/语音/视频发送、help/version）
 cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py   # 18 项 sidecar 测试
-npm test             # 91 项服务端测试（apply_patch、wx 工具、Agent 全媒体入站/历史图片/多模态、消息自身回声乱序去重、本机多账号扫码登录编排、视频 Range 预览、Agent 全局自动回复开关与全聊天默认接入、表情包 sticker 入站/外发与协议工具、引用/文件/合并聊天记录映射与文件下载、Agent role 标记、引用/提及、会话状态/群成员/撤回、runs API、文本格式化/分段、媒体与 caption 独立入队、哈希/签名守卫、Base64 上传、sidecar 媒体请求、OneBot 混排/多图/语音/视频/文件段/远程 URL SSRF 防护、v6→v13 迁移、仅名称本地多账号建号、独立 wx alias/端口/sidecar 扫码登录、视频预览与 Range、稳定 requestId 重试测试）
+npm test             # 94 项服务端测试（apply_patch、wx 工具、Agent 全媒体入站/历史图片/多模态、消息自身回声乱序去重、本机多账号扫码登录编排、视频 Range 预览、Agent 全局自动回复开关与全聊天默认接入、表情包 sticker 入站/外发与协议工具、引用/文件/合并聊天记录映射与文件下载、Agent role 标记、按会话回复策略（单会话覆盖/批量/规则回退）、引用/提及、会话状态/群成员/撤回、系统通知与自然小时概览序列、runs API、文本格式化/分段、媒体与 caption 独立入队、哈希/签名守卫、Base64 上传、sidecar 媒体请求、OneBot 混排/多图/语音/视频/文件段/远程 URL SSRF 防护、v6→v13 迁移、仅名称本地多账号建号、独立 wx alias/端口/sidecar 扫码登录、视频预览与 Range、稳定 requestId 重试测试）
 npm run typecheck
 ```
 

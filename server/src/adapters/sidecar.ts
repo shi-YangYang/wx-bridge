@@ -67,7 +67,7 @@ const RISK_TYPES: readonly RiskSignalType[] = [
   'session_expired',
   'other',
 ];
-const MESSAGE_KINDS: readonly MessageKind[] = ['text', 'image', 'file', 'voice', 'video', 'sticker', 'chat_history', 'other'];
+const MESSAGE_KINDS: readonly MessageKind[] = ['text', 'image', 'file', 'voice', 'video', 'sticker', 'chat_history', 'system', 'other'];
 
 function toInbound(payload: unknown): InboundMessage | null {
   if (!payload || typeof payload !== 'object') return null;

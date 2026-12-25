@@ -267,6 +267,19 @@ class ConversionTest(unittest.TestCase):
         self.assertEqual(history["meta"]["chatHistory"]["items"][1]["text"], "[图片]")
         self.assertEqual(history["meta"]["chatHistory"]["items"][2]["text"], "资料.pdf")
 
+        notice = sc.convert_message({
+            "id": "sys1", "threadId": "wxid_friend", "senderId": "system", "direction": "incoming",
+            "type": 10000, "body": "你已添加了阿明，以上是打招呼的消息。", "createdAt": "2026-12-25T10:45:00.000Z",
+        })
+        self.assertEqual(notice["kind"], "system")
+        self.assertEqual(notice["content"], "你已添加了阿明，以上是打招呼的消息。")
+        recall = sc.convert_message({
+            "id": "sys2", "threadId": "room@chatroom", "senderId": "system", "direction": "incoming",
+            "type": 10000, "body": None, "recall": {"replacementText": "阿明撤回了一条消息"},
+        })
+        self.assertEqual(recall["kind"], "system")
+        self.assertEqual(recall["content"], "阿明撤回了一条消息")
+
     def test_classify_error(self):
         self.assertEqual(sc.classify_error("rate_limited", "操作频繁"), "risk")
         self.assertEqual(sc.classify_error("", "请完成验证"), "risk")
