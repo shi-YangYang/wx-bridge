@@ -18,6 +18,24 @@ const KIND_LABEL: Record<string, string> = {
   text: '',
 };
 
+function MessageImage({ message }: { message: Message }) {
+  const [failed, setFailed] = useState(false);
+  if (!message.externalId) return <div>[图片]</div>;
+  if (failed) return <div>[图片]</div>;
+  const url = `/api/messages/${encodeURIComponent(message.id)}/media`;
+  return (
+    <a href={url} target="_blank" rel="noreferrer" title="查看原图" style={{ display: 'block', lineHeight: 0 }}>
+      <img
+        src={url}
+        alt="图片消息"
+        loading="lazy"
+        style={{ maxWidth: '100%', maxHeight: 260, borderRadius: 10, display: 'block' }}
+        onError={() => setFailed(true)}
+      />
+    </a>
+  );
+}
+
 type ChatRow =
   | { type: 'day'; label: string; key: string }
   | { type: 'message'; message: Message }
@@ -289,7 +307,10 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                           )}
                           <div className="wb-bubble-wrap">
                             {isGroupInbound ? <div className="wb-sender">{item.senderName || item.senderId}</div> : null}
-                            <div className="wb-bubble">{body}</div>
+                            <div className="wb-bubble">
+                              {item.kind === 'image' && item.externalId ? <MessageImage message={item} /> : <div>{body}</div>}
+                              {item.kind === 'image' && item.externalId && item.content ? <div style={{ marginTop: 4 }}>{item.content}</div> : null}
+                            </div>
                             <div className="wb-bubble-meta">
                               <span>{formatClock(item.createdAt)}</span>
                               {item.kind !== 'text' ? <span className="wb-kind-chip">{KIND_LABEL[item.kind] ?? '消息'}</span> : null}

@@ -18,7 +18,7 @@
 | 离线/重连/重启恢复、风控熔断、会话失效 | **未执行** | 自动化测试覆盖核心逻辑；真实微信环境未主动触发 |
 | CLI 持久化配置与登录态（`wx-bridge down` → `up`） | **已通过** | 数据迁移到 CLI 的 XDG 私有目录后，执行 `down` 停止三层本地服务，再执行 `up` 约 2.1 秒恢复在线，未重新扫码；`status` 显示核心/原生协议/sidecar/微信账号均在线 |
 | CLI 真实发送（`wx-bridge send`） | **已通过** | 11:37:20 通过 CLI 入队并发往文件传输助手，outbox `status=sent, reason=proactive, attempts=1`；`wx-bridge messages` 显示发出记录与协议端回声；`chats`、`rules`、`logs` 命令均可用 |
-| CLI 真实图片发送、上传 API 与 v7 媒体链路 | **已通过（协议端成功，未人工确认手机显示）** | 14:00 左右用 69 字节 PNG 执行 `wx-bridge send filehelper --image <tmp.png> --text 'wx-bridge 图片测试'`：CLI 复制到私有 `media/`，核心迁移到 `schema_version=7`，`POST /api/v1/messages` 入队 `kind=image`，sidecar 调用 `wx messages send --image` 成功；outbox `status=sent, decision=send, reason=proactive, attempts=1`，`messages` 出现 `direction=out, kind=image`。随后实测 `POST /api/media`（Base64）返回 201 并将图片写入 `media/uploads/`，再以返回的 `mediaPath` 调用 `POST /api/messages/send` 返回 202，最终 outbox 同为 `sent/proactive/attempts=1`。caption 仅作为 outbox/messages 的 `content` 记录，不单独发送文本 |
+| CLI 真实图片发送、上传 API 与 v7 媒体链路 | **已通过（协议端成功，未人工确认手机显示）** | 14:00 左右用 69 字节 PNG 执行 `wx-bridge send filehelper --image <tmp.png> --text 'wx-bridge 图片测试'`：CLI 复制到私有 `media/`，核心迁移到 `schema_version=7`，`POST /api/v1/messages` 入队 `kind=image`，sidecar 调用 `wx messages send --image` 成功；outbox `status=sent, decision=send, reason=proactive, attempts=1`，`messages` 出现 `direction=out, kind=image`。随后实测 `POST /api/media`（Base64）返回 201 并将图片写入 `media/uploads/`，再以返回的 `mediaPath` 调用 `POST /api/messages/send` 返回 202，最终 outbox 同为 `sent/proactive/attempts=1`。另外直接调用 sidecar `POST /media` 与核心 `GET /api/messages/:id/media` 下载自有图片回声，均返回 200、`contentType=image/png`、72 字节合法 PNG（Agent 触发 `wx_get_media` 的真实链路未执行，由假 sidecar 测试覆盖）。caption 仅作为 outbox/messages 的 `content` 记录，不单独发送文本 |
 | 自有 SQLite `users` 用户目录 | **已通过** | 迁移 v3 已在真实核心库执行（当时 `schema_version=3`，现为 7）；从现有消息回填并按 `(account_id, wxid)` 归并身份；`wx-bridge users` 与 `db info` 可用；昵称改名/同名不拆分 wxid |
 | 用户画像与记忆（v4） | **迁移已实测，API/命令由自动化覆盖** | 真实核心库已执行 v4 迁移（`schema_version=4`）；CLI `users profile` 可读真实用户画像；画像/记忆 API（备注、标签、扩展属性、key upsert、删除）与用户隔离由服务端测试覆盖，真实微信内的命令触发待验收 |
 | 命令系统（`/help`、`/whoami`、`/profile`、`/bio`、`/remember`、`/memories`、`/forget`） | **自动化已通过；真实微信命令待验收** | 通过 dev inbound 集成测试覆盖：命令优先于规则、未识别命令回落规则、群聊需 @、隐私命令仅私聊且群内拒绝、按 wxid 隔离记忆、回复经 outbox；真实微信账号尚未发送斜杠命令 |
@@ -180,7 +180,7 @@ curl -X POST http://127.0.0.1:8789/api/v1/messages \
 - 断开 daemon / sidecar / 核心后的离线、重连、重启恢复真机验证。
 - 主动风控/验证码/会话失效场景；真实设备上不应主动触发。
 - Agent 通过真实 LLM 调用 `wx_send_image`/`wx_send_file` 的端到端链路（目前由 mock provider 自动化测试与 CLI 真实图片发送覆盖）；语音/视频外发、音频/视频媒体发送未开放。
-- Agent 入站图片/文件/语音的下载、视觉理解与回复（当前入站只处理文本；真实图片仅通过 CLI 外发验证）。
+- 真实微信触发 Agent `wx_get_media` 下载附件；入站图片的视觉理解与自动回复（入站仍只在文本上触发；附件下载由假 sidecar 自动化测试与 sidecar `POST /media` 真实下载自有图片回声覆盖）。
 - 媒体 caption 作为独立文本发送的真实设备验证（当前设计不单独发送，仅记录）。
 - Agent WeChat 在 Linux/Windows 平台的运行验证；本轮仅在 macOS arm64 实测。
 

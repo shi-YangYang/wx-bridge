@@ -283,6 +283,12 @@ test('Agent wx_get_media：经 sidecar 下载非文本附件到 inbox，并可�
       return Boolean(inbound);
     });
     assert.ok(inbound);
+    const preview = await ctx.api('GET', `/api/messages/${inbound.id}/media`);
+    assert.equal(preview.statusCode, 200, preview.body);
+    assert.equal(preview.headers['content-type'], 'image/png');
+    assert.equal(Buffer.from(preview.rawPayload).subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), true);
+    const textPreview = await ctx.api('GET', '/api/messages/not-a-message/media');
+    assert.equal(textPreview.statusCode, 404);
     const fetched = await ctx.api('POST', '/api/agent/chat', {
       accountId: account.id,
       conversationId: 'wxid_media_in',

@@ -182,7 +182,7 @@ npm run cli -- send wxid_friend --file ./report.pdf
 
 CLI 会把本地文件复制到 `<coreDataDir>/media/`（0600）再交给核心校验；Agent 的 `wx_send_image`/`wx_send_file` 只能读取自己的 Agent 工作目录。远程 API 调用方（没有服务端本地路径访问权）可以先调用管理 API `POST /api/media`，请求体 `{fileName, kind: "image"|"file", contentBase64}`（支持 `data:...;base64,` 前缀），返回 `{media: {mediaPath, name, size, sha256}}`，再用返回的 `mediaPath` 调用 `/api/messages/send` 或 `/api/v1/messages`。上传写入 `<mediaDir>/uploads/`（0600），同样受扩展名/大小校验；控制台发送队列页的“发送图片/文件”弹窗即使用该上传流程。队列中的图片可用管理端 `GET /api/outbox/:id/media` 预览（按 outbox 记录读取并重新校验目录/格式/大小，不暴露任意路径读取）。
 
-**入站附件下载**：sidecar 新增 `POST /media`（`{conversationId, messageId, maxBytes}` → `{media:{contentBase64, contentType, size, sha256, filename}}`）；核心 SidecarAdapter 下载后由 `wx_get_media` 校验图片魔数、写入 `<workspace>/inbox/<message_id>.<ext>`（0600）并返回相对路径。`wx_get_messages` 返回 `message_id` 供其使用；`wx_get_media` 仅支持 sidecar 账号，且需要消息已有上游 `externalId`。这是附件搬运/转发能力，**不是视觉理解**；Agent 入站仍只在文本消息上触发。
+**入站附件下载**：sidecar 新增 `POST /media`（`{conversationId, messageId, maxBytes}` → `{media:{contentBase64, contentType, size, sha256, filename}}`）；核心 SidecarAdapter 下载后由 `wx_get_media` 校验图片魔数、写入 `<workspace>/inbox/<message_id>.<ext>`（0600）并返回相对路径。`wx_get_messages` 返回 `message_id` 供其使用；`wx_get_media` 仅支持 sidecar 账号，且需要消息已有上游 `externalId`。管理端 `GET /api/messages/:id/media` 也复用侧车 `/media` 按需返回入站图片，供控制台消息页预览（不落盘）。这是附件搬运/转发能力，**不是视觉理解**；Agent 入站仍只在文本消息上触发。
 
 **尚未支持的媒体能力**：Agent 入站图片不会自动触发 Agent、不送入视觉模型（可手动调用 `wx_get_media` 下载后再用 `wx_send_image`/`wx_send_file` 转发）；OneBot 入站仍不提供附件下载，OneBot 文件/语音/视频段外发未开放；媒体 caption 不作为独立文本消息发送；音频/视频外发未开放。
 

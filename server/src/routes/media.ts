@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import type { Bridge } from '../bridge.js';
-import { notFound } from '../domain/errors.js';
+import { notFound, unprocessable } from '../domain/errors.js';
+import { AdapterSendError } from '../domain/types.js';
 import { resolveSendableMedia, storeUploadedMedia } from '../services/media.js';
 import { parseBody } from './helpers.js';
 import { mediaUploadSchema } from './schemas.js';
@@ -38,5 +39,32 @@ export function registerMediaRoutes(app: FastifyInstance, bridge: Bridge): void 
     reply.header('Cache-Control', 'private, max-age=60');
     reply.type(imageMime[path.extname(media.name).toLowerCase()] ?? 'application/octet-stream');
     return reply.send(fs.createReadStream(media.path));
+  });
+
+  /** 管理端入站图片预览：经 sidecar 按需下载并返回；不落地保存原始附件。 */
+  app.get('/api/messages/:id/media', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const message = bridge.messages.findById(id);
+    if (!message || message.kind !== 'image' || !message.externalId) {
+      throw notFound('message_media_not_found', '该消息没有可预览的图片附件');
+    }
+    const account = bridge.accounts.get(message.accountId);
+    const adapter = bridge.adapters.get(account.adapter);
+    if (typeof adapter.fetchMedia !== 'function') {
+      throw unprocessable('media_download_unsupported', '当前适配器不支持媒体下载');
+    }
+    try {
+      const downloaded = await adapter.fetchMedia(account, {
+        conversationId: message.conversationId,
+        messageId: message.externalId,
+        maxBytes: bridge.config.mediaMaxBytes,
+      });
+      reply.header('Cache-Control', 'private, max-age=60');
+      reply.type(downloaded.contentType);
+      return reply.send(downloaded.bytes);
+    } catch (error) {
+      if (error instanceof AdapterSendError) throw unprocessable('media_download_failed', error.message);
+      throw error;
+    }
   });
 }

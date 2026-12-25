@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
+import path from 'node:path';
 import { test } from 'node:test';
 import WebSocket, { WebSocketServer } from 'ws';
 import { createMockAccount, createTestApp, waitFor } from './helpers.js';
@@ -140,6 +142,18 @@ test('OneBot v11 HTTP API：鉴权、身份、列表、发送动作、消息段�
     const cqImageRow = ctx.bridge.db.prepare('SELECT kind FROM outbox WHERE rowid = ?')
       .get(cqImage.json().data.message_id) as { kind: string };
     assert.equal(cqImageRow.kind, 'image');
+    mkdirSync(ctx.config.mediaDir, { recursive: true });
+    const localImage = path.join(ctx.config.mediaDir, 'onebot-local.png');
+    writeFileSync(localImage, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x6c, 0x6f, 0x63, 0x61, 0x6c]));
+    const localSend = await call('send_private_msg', {
+      user_id: friendId,
+      message: [{ type: 'image', data: { file: localImage } }],
+    });
+    assert.equal(localSend.json().status, 'ok', localSend.body);
+    const localRow = ctx.bridge.db.prepare('SELECT kind, media_path FROM outbox WHERE rowid = ?')
+      .get(localSend.json().data.message_id) as { kind: string; media_path: string };
+    assert.equal(localRow.kind, 'image');
+    assert.equal(localRow.media_path, realpathSync(localImage));
     assert.equal((await call('can_send_image')).json().data.yes, true);
     const mixed = await call('send_private_msg', {
       user_id: friendId,
