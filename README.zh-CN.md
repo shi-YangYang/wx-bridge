@@ -21,7 +21,7 @@ wx-bridge（微信桥）是一个自托管的个人微信机器人桥接服务�
 - **Sidecar（`sidecars/`）** — 微信传输适配器。`sidecars/agent_wechat/` 是仅用 Python 标准库实现的 sidecar，对接固定版本、MIT 开源的 Agent WeChat `wx` v4.15.0 原生协议 daemon；核心通过 Sidecar Protocol v1（HTTP + SSE）与它通信，核心自身不实现任何微信协议。
 - **脚本（`scripts/`）** — 演示环境与 Sidecar Protocol 冒烟脚本。
 
-> **使用前须知**：当前为 v0.1.0。自动化测试覆盖核心（82 项）、CLI（13 项）与原生 sidecar（15 项）。2026-12-25 已在 macOS arm64 上验证原生 Agent WeChat 链路：扫码登录、账号上线、经 outbox → Governor → sidecar → 微信的受治理主动发送、回声入库、真实私聊入站触发自动回复、CLI 发送、CLI `down → up` 无需重新扫码，真实核心上的 OneBot v11 只读 HTTP/WebSocket 调用（`get_version_info`、`get_login_info`、`get_status`、列表查询、lifecycle/heartbeat），CLI 向文件传输助手真实发送图片/文件，媒体 caption 作为独立文本经队列发送，真实 OpenCode Go 多模态 Agent 调用（`deepseek-v4.1-flash`，文本、图片与多轮追问均成功：第二轮纯文本追问时自动重放此前绿色图片并回答“绿色”，投递到文件传输助手），真实公网远程媒体下载（SSRF 防护，PNG），以及真实核心 `/api/agent/tools` 状态（注册 18 个工具）。**尚未在真实微信账号验证**：群聊 @ 提及/命令触发、离线/重连/风控熔断/会话失效演练、聊天内斜杠命令（仅自动化覆盖）、OneBot 动作触发的真实联系人外发，以及另一真实微信账号入站消息触发 Agent 回复。真实 LLM 凭证仅从本机用户配置读取用于实测，未写入仓库。完整状态、步骤与记录模板见 [docs/real-device-test.md](docs/real-device-test.md)。防封策略是经验规则，**不保证账号不被限制或封禁**，详见 [docs/anti-ban.md](docs/anti-ban.md)。
+> **使用前须知**：当前为 v0.1.0。自动化测试覆盖核心（84 项）、CLI（13 项）与原生 sidecar（15 项）。2026-12-25 已在 macOS arm64 上验证原生 Agent WeChat 链路：扫码登录、账号上线、经 outbox → Governor → sidecar → 微信的受治理主动发送、回声入库、真实私聊入站触发自动回复、CLI 发送、CLI `down → up` 无需重新扫码，真实核心上的 OneBot v11 只读 HTTP/WebSocket 调用（`get_version_info`、`get_login_info`、`get_status`、列表查询、lifecycle/heartbeat），CLI 向文件传输助手真实发送图片/文件，媒体 caption 作为独立文本经队列发送，真实 OpenCode Go 多模态 Agent 调用（`deepseek-v4.1-flash`，文本、图片与多轮追问均成功：第二轮纯文本追问时自动重放此前绿色图片并回答“绿色”，投递到文件传输助手），真实公网远程媒体下载（SSRF 防护，PNG），以及真实核心 `/api/agent/tools` 状态（注册 18 个工具）。**尚未在真实微信账号验证**：群聊 @ 提及/命令触发、离线/重连/风控熔断/会话失效演练、聊天内斜杠命令（仅自动化覆盖）、OneBot 动作触发的真实联系人外发，以及另一真实微信账号入站消息触发 Agent 回复。真实 LLM 凭证仅从本机用户配置读取用于实测，未写入仓库。完整状态、步骤与记录模板见 [docs/real-device-test.md](docs/real-device-test.md)。防封策略是经验规则，**不保证账号不被限制或封禁**，详见 [docs/anti-ban.md](docs/anti-ban.md)。
 
 ## 功能
 
@@ -203,7 +203,7 @@ npm run smoke:sidecar  # Sidecar Protocol 冒烟脚本
 cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py  # 原生 sidecar 单测（14 项）
 ```
 
-当前自动化基线：服务端 82 项 + CLI 13 项 + sidecar 15 项测试，`npm run typecheck` 与 `npm run build` 通过。真实微信检查单独记录在 [docs/real-device-test.md](docs/real-device-test.md)；自动化覆盖不等同于真实设备验证。
+当前自动化基线：服务端 84 项 + CLI 13 项 + sidecar 15 项测试，`npm run typecheck` 与 `npm run build` 通过。真实微信检查单独记录在 [docs/real-device-test.md](docs/real-device-test.md)；自动化覆盖不等同于真实设备验证。
 
 默认开发分支为 `dev`，`main` 为主分支，远端为 `origin`。本地提交信息使用 `<type>: <中文说明>`，未授权不 push。
 

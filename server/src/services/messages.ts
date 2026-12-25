@@ -48,6 +48,9 @@ export interface ListUsersOptions {
   limit?: number;
 }
 
+/** 微信自身回声可能晚到/秒级取整；用于与已发送记录匹配并去重的时间窗口。 */
+const ECHO_MATCH_WINDOW_MS = 30_000;
+
 /** 入站/出站消息的唯一写入方，负责 externalId 去重与联系人缓存更新。 */
 export class MessageService {
   constructor(
@@ -77,6 +80,30 @@ export class MessageService {
     if (typeof inbound.timestamp === 'number' && Number.isFinite(inbound.timestamp) && inbound.timestamp > 0) {
       // 不使用未来时间，避免打乱排序与回复窗口判断
       createdAt = Math.min(Math.round(inbound.timestamp), now);
+    }
+
+    // 自己发送的微信回声可能与刚写入的出站记录并发/乱序到达：
+    // 若存在时间窗口内匹配、尚无 externalId 的出站记录，则把回声的 externalId 合并到出站记录，而不是重复入库。
+    if (isSelf && externalId) {
+      const matched = this.db.prepare(`
+        SELECT * FROM messages
+        WHERE account_id = ? AND conversation_id = ? AND direction = 'out' AND is_self = 1
+          AND external_id IS NULL AND kind = ? AND (kind <> 'text' OR content = ?)
+          AND ABS(created_at - ?) <= ?
+        ORDER BY ABS(created_at - ?), rowid DESC LIMIT 1
+      `).get(accountId, conversationId, kind, content, createdAt, ECHO_MATCH_WINDOW_MS, createdAt) as Row | undefined;
+      if (matched) {
+        this.db.prepare(`
+          UPDATE messages
+          SET external_id = ?, sender_id = ?, sender_name = COALESCE(?, sender_name),
+              conversation_name = COALESCE(conversation_name, ?)
+          WHERE id = ?
+        `).run(externalId, senderId, inbound.senderName ?? null, inbound.conversationName ?? null, String(matched.id));
+        const merged = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(String(matched.id)) as Row;
+        const message = mapMessage(merged);
+        this.events.emit('message', { message });
+        return { message, duplicate: true };
+      }
     }
 
     const id = newId('msg');
@@ -149,10 +176,31 @@ export class MessageService {
     timestamp?: number;
   }): Message {
     const now = input.timestamp ?? this.clock.now();
-    const id = newId('msg');
     const senderId = account.wxid ?? 'self';
     const senderName = account.nickname ?? account.name;
     const kind: MessageKind = input.kind ?? 'text';
+    // 若微信回声先于调度器写入出站记录到达，则直接接管该回声记录，避免同一消息出现入站/出站两条。
+    const existingEcho = this.db.prepare(`
+      SELECT * FROM messages
+      WHERE account_id = ? AND conversation_id = ? AND direction = 'in' AND is_self = 1
+        AND external_id IS NOT NULL AND kind = ? AND (kind <> 'text' OR content = ?)
+        AND ABS(created_at - ?) <= ?
+      ORDER BY ABS(created_at - ?), rowid DESC LIMIT 1
+    `).get(account.id, input.conversationId, kind, input.content, now, ECHO_MATCH_WINDOW_MS, now) as Row | undefined;
+    if (existingEcho) {
+      this.db.prepare(`
+        UPDATE messages
+        SET direction = 'out', conversation_type = ?, conversation_name = COALESCE(?, conversation_name),
+            sender_id = ?, sender_name = ?, kind = ?, content = ?, media_path = COALESCE(?, media_path),
+            is_self = 1, created_at = ?
+        WHERE id = ?
+      `).run(input.conversationType, input.conversationName ?? null, senderId, senderName, kind, input.content, input.mediaPath ?? null, now, String(existingEcho.id));
+      const adopted = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(String(existingEcho.id)) as Row;
+      const message = mapMessage(adopted);
+      this.events.emit('message', { message });
+      return message;
+    }
+    const id = newId('msg');
     this.db.prepare(`
       INSERT INTO messages (id, account_id, conversation_id, conversation_name, conversation_type, sender_id, sender_name,
                             direction, kind, content, media_path, external_id, is_self, created_at)

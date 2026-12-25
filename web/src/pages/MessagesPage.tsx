@@ -103,6 +103,19 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
   });
 
   const messages = messagesQuery.data?.messages ?? [];
+  const visibleMessages = useMemo(() => {
+    const outbound = messages.filter((item) => item.direction === 'out' && item.isSelf);
+    return messages.filter((item) => {
+      if (!item.isSelf || item.direction === 'out') return true;
+      // 兼容历史数据：自己发的回声若已有匹配的出站记录，仅显示出站气泡，避免同一消息左右各出现一次。
+      return !outbound.some(
+        (sent) =>
+          sent.kind === item.kind &&
+          (item.kind !== 'text' || sent.content === item.content) &&
+          Math.abs(sent.createdAt - item.createdAt) <= 30_000,
+      );
+    });
+  }, [messages]);
   const pending = useMemo(
     () =>
       (outboxQuery.data?.items ?? [])
@@ -148,7 +161,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
   const rows = useMemo<ChatRow[]>(() => {
     const result: ChatRow[] = [];
     let lastDay = '';
-    for (const message of messages) {
+    for (const message of visibleMessages) {
       const label = dayLabel(message.createdAt);
       if (label !== lastDay) {
         result.push({ type: 'day', label, key: `day-${message.id}` });
@@ -158,7 +171,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
     }
     for (const item of pending) result.push({ type: 'pending', item });
     return result;
-  }, [messages, pending]);
+  }, [visibleMessages, pending]);
 
   if (conversationsQuery.isLoading) {
     return (
@@ -308,7 +321,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                         );
                       }
                       const item = row.message;
-                      const outgoing = item.direction === 'out';
+                      const outgoing = item.direction === 'out' || item.isSelf;
                       const isGroupInbound = !outgoing && currentConversation.conversationType === 'group';
                       const body = item.kind === 'text' ? item.content : `[${KIND_LABEL[item.kind] ?? '消息'}]`;
                       const hasImagePreview = item.kind === 'image' && Boolean(item.externalId || item.mediaPath);

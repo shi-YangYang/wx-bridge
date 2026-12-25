@@ -37,7 +37,7 @@ wx-bridge 是一个单进程、自托管的 Node.js 服务，前端为同源托�
                        └──────────────────────────┘
 ```
 
-`server/src/db/` 使用 Node 24 内置 `node:sqlite`（`DatabaseSync`，WAL，外键开启）；迁移为 `PRAGMA user_version` 驱动的有序 SQL 列表（`migrations.ts`），每个迁移在事务中执行。数据库文件默认 `data/wx-bridge.sqlite`（CLI 管理时为 `~/.local/share/wx-bridge/core/wx-bridge.sqlite`）。当前 schema 版本 10（v2 新增 `rule_once` 表与 `webhook_deliveries.next_attempt_at` 持久化重试计划；v3 新增以 `(account_id, wxid)` 为主键的 `users` 用户目录、旧消息回填与消息插入触发器；v4 新增 `users` 的 `note/tags_json/profile_json` 与 `user_memories` 用户记忆表；v5 新增 `onebot_entities` OneBot v11 数字 ID 映射表；v6 新增 `agent_sessions`、`agent_messages`、`agent_runs`；v7 重建 `outbox`，扩展 `kind` 为 `text/image/file` 并增加 `media_path`；v8 为 `messages` 增加 `media_path` 供出站图片预览；v9 扩展 `outbox.kind` 支持 `voice/video`；v10 为 `agent_runs` 增加 `attachment_message_ids` 保存运行附件 ID 以支持多轮图片上下文）。
+`server/src/db/` 使用 Node 24 内置 `node:sqlite`（`DatabaseSync`，WAL，外键开启）；迁移为 `PRAGMA user_version` 驱动的有序 SQL 列表（`migrations.ts`），每个迁移在事务中执行。数据库文件默认 `data/wx-bridge.sqlite`（CLI 管理时为 `~/.local/share/wx-bridge/core/wx-bridge.sqlite`）。当前 schema 版本 11（v2 新增 `rule_once` 表与 `webhook_deliveries.next_attempt_at` 持久化重试计划；v3 新增以 `(account_id, wxid)` 为主键的 `users` 用户目录、旧消息回填与消息插入触发器；v4 新增 `users` 的 `note/tags_json/profile_json` 与 `user_memories` 用户记忆表；v5 新增 `onebot_entities` OneBot v11 数字 ID 映射表；v6 新增 `agent_sessions`、`agent_messages`、`agent_runs`；v7 重建 `outbox`，扩展 `kind` 为 `text/image/file` 并增加 `media_path`；v8 为 `messages` 增加 `media_path` 供出站图片预览；v9 扩展 `outbox.kind` 支持 `voice/video`；v10 为 `agent_runs` 增加 `attachment_message_ids` 保存运行附件 ID 以支持多轮图片上下文；v11 合并历史出站消息与自身回声重复并回填 external_id）。
 
 ## 2. 关键数据流
 

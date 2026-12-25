@@ -214,7 +214,7 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 启用了外键与 `busy_timeout=5000`）；Agent WeChat 自己的 profile/数据库只作为协议端数据，
 不用于我们的业务查询或用户识别。
 
-- schema 由 `PRAGMA user_version` 驱动迁移，当前版本为 **10**；
+- schema 由 `PRAGMA user_version` 驱动迁移，当前版本为 **11**；
 - 核心表：`accounts`、`users`、`contacts`、`messages`、`rules`、`rule_hits`、`rule_once`、
   `user_memories`、`onebot_entities`、`agent_sessions`、`agent_messages`、`agent_runs`、`outbox`、`api_tokens`、`webhooks`、`webhook_deliveries`、`risk_events`、`settings`；
 - `users` 是自有用户目录，主键 `(account_id, wxid)`：`nickname` 是可变的显示缓存，
@@ -228,6 +228,7 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 - 迁移 v8 为 `messages` 增加 `media_path`，记录已发送媒体供控制台消息页预览；
 - 迁移 v9 扩展 `outbox.kind` 支持 `voice / video`（OneBot record/video 段）；
 - 迁移 v10 为 `agent_runs` 增加 `attachment_message_ids`，保存运行附件消息 ID，支持多轮图片上下文重放；
+- 迁移 v11 合并历史重复的自身回声与出站消息，回填 external_id 并重算用户消息数；
 - `wx-bridge users` 查看用户目录，`wx-bridge db info` 查看 schema 版本与表行数，
   `wx-bridge db path` 打印数据库文件路径；备份时请同时保留 `-wal`/`-shm` 文件。
 
@@ -274,7 +275,7 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 ```bash
 npm run test:cli     # 13 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置、fake 核心发送、db path、users、onebot、agent、图片/语音/视频发送、help/version）
 cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py   # 15 项 sidecar 测试
-npm test             # 82 项服务端测试（apply_patch、wx 工具、Agent 全媒体入站/历史图片/多模态、runs API、文本格式化/分段、媒体与 caption 独立入队、哈希/签名守卫、Base64 上传、sidecar 媒体请求、OneBot 混排/多图/语音/视频/文件段/远程 URL SSRF 防护、v6→v10 迁移与稳定 requestId 重试测试）
+npm test             # 84 项服务端测试（apply_patch、wx 工具、Agent 全媒体入站/历史图片/多模态、消息自身回声乱序去重、runs API、文本格式化/分段、媒体与 caption 独立入队、哈希/签名守卫、Base64 上传、sidecar 媒体请求、OneBot 混排/多图/语音/视频/文件段/远程 URL SSRF 防护、v6→v11 迁移与稳定 requestId 重试测试）
 npm run typecheck
 ```
 

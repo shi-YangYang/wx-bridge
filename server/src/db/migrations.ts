@@ -389,4 +389,26 @@ export const MIGRATIONS: string[] = [
   -- v10：Agent 运行记录持久化本次附件消息 ID，供多轮图片上下文重放。
   ALTER TABLE agent_runs ADD COLUMN attachment_message_ids TEXT;
   `,
+  `
+  -- v11：合并历史重复的出站消息与自身回声（秒级时间戳误差窗口 30 秒；文本需内容一致，媒体按 kind 匹配）
+  CREATE TEMP TABLE echo_links AS
+  SELECT out_id, echo_id, external_id FROM (
+    SELECT o.id AS out_id, e.id AS echo_id, e.external_id AS external_id,
+           ROW_NUMBER() OVER (PARTITION BY o.id ORDER BY ABS(e.created_at - o.created_at), e.id) AS rn_o,
+           ROW_NUMBER() OVER (PARTITION BY e.id ORDER BY ABS(e.created_at - o.created_at), o.id) AS rn_e
+    FROM messages o
+    JOIN messages e ON e.account_id = o.account_id
+      AND e.conversation_id = o.conversation_id
+      AND e.direction = 'in' AND e.is_self = 1 AND e.external_id IS NOT NULL
+      AND e.kind = o.kind
+      AND (o.kind <> 'text' OR e.content = o.content)
+      AND ABS(e.created_at - o.created_at) <= 30000
+    WHERE o.direction = 'out' AND o.external_id IS NULL
+  ) WHERE rn_o = 1 AND rn_e = 1;
+  DELETE FROM messages WHERE id IN (SELECT echo_id FROM echo_links);
+  UPDATE messages SET external_id = (SELECT external_id FROM echo_links WHERE echo_links.out_id = messages.id)
+  WHERE id IN (SELECT out_id FROM echo_links);
+  UPDATE users SET message_count = (SELECT COUNT(*) FROM messages m WHERE m.account_id = users.account_id AND m.sender_id = users.wxid);
+  DROP TABLE echo_links;
+  `,
 ];
