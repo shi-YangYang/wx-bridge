@@ -97,7 +97,7 @@ curl -s -X POST http://127.0.0.1:8789/api/agent/chat \
 | `GET /api/agent/runs?accountId=&sessionId=&limit=` | 最近运行列表（默认 30，最多 200），按时间倒序，可按账号/会话过滤 |
 | `GET /api/agent/runs/:id` | 单次运行状态（queued/running/completed/failed）、回复、步数、outboxId、deliveryError |
 
-微信入站触发的运行是异步的：`messages.ingest` 后调用 `AgentService.acceptInbound` 入队，同一 `(accountId, conversationId)` 串行执行；不同会话可并行。入站与手动运行记录可用 `/api/agent/runs`、`/api/agent/sessions`、`/api/agent/runs/:id` 查看；控制台 Agent 页的“详情”抽屉展示运行记录（状态/输入/结果/投递错误）与工具列表。进程重启时，仍为 `queued/running` 的记录会被标记为失败（`进程重启，运行中断`）。
+微信入站触发的运行是异步的：`messages.ingest` 后调用 `AgentService.acceptInbound` 入队，同一 `(accountId, conversationId)` 串行执行；不同会话可并行。入站与手动运行记录可用 `/api/agent/runs`、`/api/agent/sessions`、`/api/agent/runs/:id` 查看；控制台的「消息」页内每个聊天可切换「聊天 / Agent」视图；页头的“Agent 详情”抽屉展示运行记录（状态/输入/结果/投递错误）与工具列表。进程重启时，仍为 `queued/running` 的记录会被标记为失败（`进程重启，运行中断`）。
 
 ## 4. 会话与数据表
 

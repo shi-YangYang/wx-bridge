@@ -2757,3 +2757,53 @@ kbd,
     display: none;
   }
 }
+
+/* ---------- 消息与 Agent 合并工作区 ---------- */
+.wb-chat-head-info {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-chat-view-switch {
+  flex-shrink: 0;
+  margin-left: auto;
+  background: #eef4f0;
+}
+
+.wb-chat-view-switch .ant-segmented-item {
+  min-width: 62px;
+  color: var(--wb-ink-2);
+  font-size: 13px;
+}
+
+.wb-chat-view-switch .ant-segmented-item-selected {
+  color: var(--wb-ink);
+  font-weight: 600;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(15, 45, 35, 0.08);
+}
+
+.wb-agent-view-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--wb-line);
+  background: #fbfdfc;
+}
+
+.wb-agent-view-bar .wb-agent-status-inline {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-size: 12.5px;
+}
+
+.wb-agent-view-bar .ant-btn {
+  font-size: 12.5px;
+}

@@ -218,7 +218,7 @@ OneBot 事件由 `EventBus` 的入站 `message` 事件转换（`message.private`
 | `GET /api/agent/settings`、`PUT /api/agent/settings`（`{autoReply}`） | 读取/切换全局自动回复开关（SQLite `settings.agent.auto_reply`，默认开启）；关闭后 Agent 与规则均不自动回复 |
 | `POST /api/agent/chat` | 同步运行一次 Agent；可传 `deliver` 决定是否将最终回复入队 |
 | `GET /api/agent/sessions`、`GET /api/agent/sessions/:id/messages`、`POST /api/agent/sessions/:id/reset` | 会话列表、消息历史与删除重置 |
-| `GET /api/agent/runs?accountId=&sessionId=&limit=`、`GET /api/agent/runs/:id` | 最近运行列表与单次运行状态/投递信息（控制台 Agent 页“最近运行”使用） |
+| `GET /api/agent/runs?accountId=&sessionId=&limit=`、`GET /api/agent/runs/:id` | 最近运行列表与单次运行状态/投递信息（控制台「消息」页 Agent 详情抽屉使用） |
 
 入站优先级为：内置命令 → AgentService（全局自动回复开启且 provider 可用时，默认接受所有私聊与群聊，群聊无需 @，消息内的 @机器人昵称会被剥离）→ RuleService（仅在 Agent 不可用且全局自动回复开启时兜底；关闭全局自动回复后两者都不自动回复）。Agent 接受文本与图片/文件/语音/视频入站；图片经 sidecar `/media` 下载后以 `image_url` 内容块直接送入配置的多模态模型（无需独立视觉模型开关），非图片附件保存到 `inbox/` 并把路径说明写入提示；会话历史不保存图片二进制，但在同会话后续纯文本轮次自动重放最近最多 4 张历史图片，
 同一 `(accountId, conversationId)` 串行运行；最终回复（Markdown→微信纯文本、按 `content.maxChars` 分段）与 `wx_send_message`/`wx_send_image`/`wx_send_file`/`wx_send_voice`/`wx_send_video` 工具都调用
@@ -234,7 +234,7 @@ OneBot 事件由 `EventBus` 的入站 `message` 事件转换（`message.private`
 - **新传输**：实现 Sidecar Protocol v1 的 sidecar 即可，无需修改核心。若需要新的入站事件类型或消息种类，在协议中扩展字段并同步 `SidecarAdapter` 与 `MessageKind`。
 - **新规则能力**：`RuleService` 的 `matchesText / scopeApplies / renderReply` 均为纯函数，可独立扩展匹配器或模板变量并补单测。
 - **新策略维度**：`evaluateSend` 为纯函数；新增判定时同步扩展 `PolicyContext`、`buildWindowCounts`、`InsightsService` 与测试。
-- **插件化前端**：页面按路由拆分（新增 `/agent` 页面展示 Provider/工具目录、会话轨迹、重置与测试运行，直接走 `/api/agent/*` 管理 API）；共享逻辑在 `components/ui.tsx` 与 `state/AppState.tsx`。
+- **统一消息工作区**：`/messages` 左侧为一份微信会话列表，右侧聊天头部提供「聊天 / Agent」视图切换；「聊天」展示真实微信消息与视频播放器，「Agent」复用 `components/AgentViews.tsx` 展示会话轨迹、工具执行记录、控制台测试对话与清除记录；页头保留唯一「自动回复」按钮与「Agent 详情」抽屉（运行记录、工具目录）；旧 `/agent`、`/rules` 路由重定向到 `/messages`；共享逻辑在 `components/ui.tsx` 与 `state/AppState.tsx`。
 
 ## 8. 已知设计取舍
 
