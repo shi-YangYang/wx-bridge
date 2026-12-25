@@ -13,8 +13,8 @@
 | **wx-bridge → outbox → Governor → sidecar → 真实微信** 主动发送 | **已通过** | `POST /api/v1/messages` 返回 202；队列记录状态变为 `sent`（`decision=send, attempts=1`）；真实账号的「文件传输助手」收到消息；wx-bridge 消息表同时出现 `out` 记录 |
 | 真实发送回声经 SSE 回流入库 | **已通过** | sidecar 从 `wx messages watch` 读取 `message.committed`，经 `wx messages get` 取完整消息并发布 SSE；wx-bridge 消息表出现方向为 `in`、`isSelf=true` 的回声记录，同一 `externalId` 可用于去重 |
 | 手机同一账号向「文件传输助手」发送消息 | **已执行，符合预期不触发规则** | 用户从手机向文件传输助手发送 `ping`；Agent WeChat 记录为 `direction=outgoing, senderId=当前账号`，sidecar 映射为 `isSelf=true`；wx-bridge 入库为 `direction=in, isSelf=true`（手机→iPad 的回声），未触发规则/未生成回复 |
-| **另一微信账号发来的真实入站私聊消息触发自动回复** | **待执行（需要第二个微信账号）** | 规则 `ping` → `pong from wx-bridge 原生协议（{{time}}）`、scope=`private` 已创建；需用另一个微信账号给当前账号发私聊 `ping`。文件传输助手是当前账号的自聊，其消息按设计属于 `isSelf=true`，不能用于验证入站自动回复 |
-| 真实群聊消息与 @ 提及 | **未执行** | 仅完成 `mentions.self` 映射与 `@昵称` 补全的单元测试；需要测试群再验证 |
+| **另一微信账号发来的真实入站私聊消息触发自动回复** | **已通过** | 2026-12-25 11:23:25，另一个微信账号向当前账号私聊发送 `ping`；wx-bridge 实时入库 `direction=in, isSelf=false, kind=text`；规则「原生协议 ping」命中，生成 outbox `source=rule, reason=reply`；约 2.9 秒后经 Governor/sidecar 真实发送，队列 `status=sent, attempts=1`；回复内容 `pong from wx-bridge 原生协议（11:23）` 入库为 `out` 并收到协议端回声 |
+| 真实群聊消息与 @ 提及 | **@ 触发未执行；非 @ 抑制已观察到** | 测试期间真实群聊收到未 @ 机器人的图片与文本消息，均已入库（`conversationType=group`），未生成群回复；群聊 `mentions.self` → `@昵称` 补全仍仅有单元测试覆盖，需用测试群验证 @ 触发 |
 | 离线/重连/重启恢复、风控熔断、会话失效 | **未执行** | 自动化测试覆盖核心逻辑；真实微信环境未主动触发 |
 | Windows wxauto 真机 | **未执行** | 旧的 Windows 适配器保留；本次不依赖它 |
 | 服务端自动化测试 | **已通过（基线）** | 46 项服务端测试（见根目录 README；本轮仅新增 Python sidecar 测试，服务端 TypeScript 未改动） |
@@ -127,7 +127,13 @@ curl -X POST http://127.0.0.1:8789/api/v1/messages \
 - [x] 同一次发送的 `message.committed` 回声经 sidecar 的 SSE `message` 事件回流，
   wx-bridge 消息表出现 `direction=in, isSelf=true` 的回声；`externalId` 非空。
 
-### E. 真实入站自动回复（待执行）
+### E. 真实入站自动回复（已通过）
+
+**本轮实测（2026-12-25 11:23）**：另一个微信账号向当前账号私聊发送 `ping`。wx-bridge 消息表
+实时出现 `direction=in, isSelf=false, content=ping`；同一时间段 outbox 新增一条
+`source=rule, reason=reply, status=sent, attempts=1` 记录，内容为
+`pong from wx-bridge 原生协议（11:23）`；从入站记录到真实发送完成约 2.9 秒；协议端回声
+`direction=in, isSelf=true` 与 wx-bridge 的 `out` 记录同时存在，`conversationId` 指向发起私聊的会话。
 
 > **注意：不能用文件传输助手验收入站规则。** 文件传输助手里的消息都是当前账号自己发出的
 > （即使是在另一台手机上操作），Agent WeChat 上报为 `direction=outgoing`，sidecar 按 Sidecar
@@ -143,9 +149,9 @@ curl -X POST http://127.0.0.1:8789/api/v1/messages \
    outbox 生成一条 `source=rule, reason=reply` 记录；Governor 拟人延迟后经 sidecar 真实发送；
    发来 `ping` 的私聊会话收到 `pong from wx-bridge 原生协议（HH:mm）`；消息表出现对应 `out` 记录。
 
-- [ ] 入站 `ping` 实时到达核心（SSE）。
-- [ ] 自动回复规则命中并入队。
-- [ ] 经 Governor 的回复真实送达发来 `ping` 的私聊。
+- [x] 入站 `ping` 实时到达核心（SSE）。
+- [x] 自动回复规则命中并入队（`source=rule, reason=reply`）。
+- [x] 经 Governor 的回复真实送达发来 `ping` 的私聊（`status=sent, attempts=1`，协议端有回声）。
 
 ### F. 尚未执行的项目
 
@@ -177,7 +183,7 @@ python wxauto_sidecar.py --wxauto-module wxautox --chats "文件传输助手,测
 
 ## 4. 判定标准与清理
 
-- 对真实账号做验收至少应完成 A–E；本轮 A–D 已通过，E 待用户发送 `ping` 后验收。
+- 对真实账号做验收至少应完成 A–E；本轮 A–E 已通过（其中 A–D 为主动发送与回声链路，E 为另一微信账号入站触发自动回复）。
 - 群聊、离线重连、风控等未验证项应保留为已知限制，不要写成已通过。
 - 测试结束：停用测试账号、停止 sidecar 和 daemon；测试数据仅保留在仓库外私有目录，
   不在提交中保留任何 token、数据库、登录二维码或真实聊天内容。
