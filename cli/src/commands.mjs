@@ -1,0 +1,648 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { CLI_VERSION, loadConfig, readSecret, saveConfig } from './config.mjs';
+import { startLoginPage } from './login-page.mjs';
+import {
+  adminApi,
+  getAuthStatus,
+  isOnlineStatus,
+  pingAgent,
+  pingCore,
+  readLogTail,
+  sidecarHealth,
+  sleep,
+  waitFor,
+  wxArgs,
+  wxJson,
+} from './runtime.mjs';
+import { ensureAgent, ensureCore, ensureSidecar, stopAll } from './services.mjs';
+
+const BOOLEAN_FLAGS = new Set([
+  'json',
+  'no-wait',
+  'force-qr',
+  'follow',
+  'no-qr',
+  'no-saved',
+  'help',
+  'version',
+]);
+
+export function parseArgv(argv) {
+  const positionals = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--') {
+      positionals.push(...argv.slice(i + 1));
+      break;
+    }
+    if (arg === '-h') {
+      flags.help = true;
+      continue;
+    }
+    if (arg.startsWith('--')) {
+      let key = arg.slice(2);
+      let value;
+      const eq = key.indexOf('=');
+      if (eq >= 0) {
+        value = key.slice(eq + 1);
+        key = key.slice(0, eq);
+      } else if (BOOLEAN_FLAGS.has(key)) {
+        value = true;
+      } else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) {
+        value = argv[++i];
+      } else {
+        value = true;
+      }
+      flags[key] = value;
+      continue;
+    }
+    positionals.push(arg);
+  }
+  return { positionals, flags };
+}
+
+function out(text = '') {
+  process.stdout.write(`${text}\n`);
+}
+
+function formatTime(ms) {
+  if (!ms) return '-';
+  try {
+    return new Date(ms).toLocaleString('zh-CN', { hour12: false });
+  } catch {
+    return String(ms);
+  }
+}
+
+function truncate(text, length = 320) {
+  const normalized = String(text ?? '').replace(/\s+/g, ' ');
+  return normalized.length > length ? `${normalized.slice(0, length)}…` : normalized;
+}
+
+function accountDisplayName(account) {
+  return account?.nickname || account?.name || account?.id || '(未知)';
+}
+
+async function findBridgeAccount(config) {
+  if (!(await pingCore(config))) return null;
+  try {
+    const { json } = await adminApi(config, '/api/accounts');
+    const accounts = json?.accounts || [];
+    return (
+      accounts.find((account) => account.adapter === 'sidecar' && account.adapterConfig?.baseUrl === config.sidecar.url) ||
+      accounts.find((account) => account.name === config.account.name) ||
+      accounts[0] ||
+      null
+    );
+  } catch {
+    return null;
+  }
+}
+
+async function ensureAgentSlot(config) {
+  let result = await wxJson(config, ['accounts', 'list'], { account: false, timeoutMs: 10000 });
+  if (result.code !== 0 || !result.json) {
+    throw new Error(`读取 Agent WeChat 账号列表失败：${(result.stderr || result.stdout || '').trim().slice(-400)}`);
+  }
+  let accounts = result.json.items || [];
+  let account = accounts.find((item) => item.alias === config.agent.account || item.id === config.agent.account);
+  if (!account && accounts.length > 0) {
+    account = accounts[0];
+    config.agent.account = account.alias || account.id;
+    saveConfig(config);
+  }
+  if (!account) {
+    const created = await wxJson(config, ['accounts', 'create', '--alias', config.agent.account], {
+      account: false,
+      timeoutMs: 10000,
+    });
+    if (created.code !== 0) {
+      throw new Error(`创建 Agent WeChat 账号槽位失败：${(created.stderr || created.stdout || '').trim().slice(-400)}`);
+    }
+    result = await wxJson(config, ['accounts', 'list'], { account: false, timeoutMs: 10000 });
+    accounts = result.json?.items || [];
+    account = accounts.find((item) => item.alias === config.agent.account || item.id === config.agent.account) || accounts[0];
+  }
+  if (!account) throw new Error('Agent WeChat 账号槽位创建后仍未找到');
+  return account;
+}
+
+async function waitForAuth(config, timeoutMs = 15000) {
+  try {
+    return await waitFor(
+      async () => {
+        const status = await getAuthStatus(config);
+        return isOnlineStatus(status) ? status : false;
+      },
+      { timeoutMs, intervalMs: 500, label: '等待微信登录完成' },
+    );
+  } catch {
+    return null;
+  }
+}
+
+async function ensureBridgeAccount(config) {
+  const { json } = await adminApi(config, '/api/accounts');
+  const accounts = json?.accounts || [];
+  let account = accounts.find(
+    (item) =>
+      item.adapter === 'sidecar' &&
+      (item.adapterConfig?.baseUrl === config.sidecar.url || item.name === config.account.name),
+  );
+  const apiKey = readSecret(config.sidecar.apiKeyFile);
+  if (!account) {
+    const warmupDays = Number(config.account.warmupDays ?? 3);
+    const body = {
+      name: config.account.name,
+      adapter: 'sidecar',
+      adapterConfig: { baseUrl: config.sidecar.url, apiKey },
+      profile: config.account.profile || 'balanced',
+    };
+    if (Number.isFinite(warmupDays) && warmupDays > 0) body.warmupStartedAt = Date.now() - warmupDays * 86_400_000;
+    const created = await adminApi(config, '/api/accounts', { method: 'POST', body, timeoutMs: 10000 });
+    account = created.json.account;
+  } else if (account.adapterConfig?.baseUrl !== config.sidecar.url || account.adapterConfig?.apiKey !== apiKey) {
+    const updated = await adminApi(config, `/api/accounts/${encodeURIComponent(account.id)}`, {
+      method: 'PATCH',
+      body: { adapterConfig: { baseUrl: config.sidecar.url, apiKey } },
+      timeoutMs: 10000,
+    });
+    account = updated.json.account;
+  }
+  await waitFor(
+    async () => {
+      const current = await adminApi(config, `/api/accounts/${encodeURIComponent(account.id)}`);
+      const latest = current.json.account;
+      if (latest.status === 'online' && latest.connected) {
+        account = latest;
+        return true;
+      }
+      return false;
+    },
+    { timeoutMs: 20000, intervalMs: 400, label: '等待 wx-bridge 账号上线' },
+  );
+  return account;
+}
+
+function tag(started) {
+  return started ? '已启动' : '已在运行';
+}
+
+function printStatus({ coreOk, agentOk, online, status, sidecarOk, account }) {
+  out(`wx-bridge CLI ${CLI_VERSION}`);
+  out(`核心服务   ${coreOk ? '在线' : '离线'}`);
+  out(`原生协议   ${agentOk ? (online ? '在线' : '未登录') : '离线'}${status?.ownUsername ? `  ${status.ownUsername}` : ''}`);
+  out(`Sidecar    ${sidecarOk ? '在线' : '离线'}`);
+  if (account) {
+    out(
+      `微信账号   ${account.status === 'online' && account.connected ? '在线' : account.status || '未接入'}` +
+        `  ${account.nickname || account.name || ''}${account.wxid ? ` (${account.wxid})` : ''}`,
+    );
+  } else {
+    out('微信账号   未接入');
+  }
+}
+
+async function qrLogin(config, flags) {
+  const loginDir = config.login.dir;
+  fs.mkdirSync(loginDir, { recursive: true, mode: 0o700 });
+  for (const name of fs.readdirSync(loginDir)) {
+    if (/^qr.*\.png$/i.test(name)) {
+      try {
+        fs.unlinkSync(path.join(loginDir, name));
+      } catch {
+        // 忽略
+      }
+    }
+  }
+  const pagePort = flags['page-port'] ? Number(flags['page-port']) : config.login.port;
+  const page = await startLoginPage({
+    host: config.login.host,
+    port: pagePort,
+    loginDir,
+    getStatus: () => getAuthStatus(config),
+  });
+  out('');
+  out('需要手机微信扫码登录：');
+  out(`  登录页：${page.url}  （本次登录期间可刷新/保存书签，登录结束自动关闭）`);
+  out(`  二维码图片：${path.join(loginDir, 'qr.png')}（失效后自动刷新为 qr-1.png 等）`);
+  out('确认登录后本机将保存设备信任，之后 `wx-bridge up` 不需要重复扫码。');
+  out('');
+  const timeoutSeconds = Math.min(900, Math.max(30, Number(flags.timeout || 900)));
+  const child = spawn(
+    config.wxBin,
+    wxArgs(config, [
+      'auth',
+      'login',
+      '--strategy',
+      'qr',
+      '--force-qr',
+      '--qr-refresh',
+      'auto',
+      '--max-refreshes',
+      '3',
+      '--timeout',
+      String(timeoutSeconds),
+      '--qr-output',
+      path.join(loginDir, 'qr.png'),
+    ]),
+    { stdio: ['ignore', 'pipe', 'pipe'], env: process.env },
+  );
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (chunk) => {
+    stdout += chunk.toString();
+  });
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk.toString();
+  });
+  let interrupted = false;
+  const onSigint = () => {
+    interrupted = true;
+    try {
+      child.kill('SIGINT');
+    } catch {
+      // 忽略
+    }
+  };
+  process.once('SIGINT', onSigint);
+  try {
+    const result = await new Promise((resolve) => {
+      let settled = false;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const timer = setTimeout(
+        () => {
+          try {
+            child.kill('SIGTERM');
+          } catch {
+            // 忽略
+          }
+          finish({ timeout: true });
+        },
+        (timeoutSeconds + 15) * 1000,
+      );
+      child.on('error', (error) => finish({ code: null, error }));
+      child.on('close', (code) => finish({ code }));
+    });
+    if (interrupted) throw new Error('已取消扫码登录');
+    if (result.timeout) throw new Error('扫码登录超时');
+    if (result.error) throw new Error(`无法启动 wx auth login：${result.error.message}`);
+    if (result.code !== 0) {
+      const detail = (stderr || stdout || '').trim().slice(-500);
+      throw new Error(`扫码登录未成功（exit ${result.code}）${detail ? `：${detail}` : ''}`);
+    }
+  } finally {
+    process.off('SIGINT', onSigint);
+    await page.close();
+  }
+  const status = await waitForAuth(config, 20000);
+  if (!status) throw new Error('扫码流程已结束，但 Agent WeChat 账号仍未在线');
+  return status;
+}
+
+async function cmdLogin(config, flags) {
+  await ensureAgent(config);
+  await ensureAgentSlot(config);
+  let status = await getAuthStatus(config);
+  if (!isOnlineStatus(status) && !flags['force-qr'] && !flags['no-saved']) {
+    out('尝试恢复已保存的设备登录状态…');
+    const result = await wxJson(config, ['auth', 'login', '--strategy', 'saved-device', '--no-qr', '--timeout', '45'], {
+      timeoutMs: 55_000,
+    });
+    if (result.code === 0) status = await waitForAuth(config, 15000);
+  }
+  if (!isOnlineStatus(status)) {
+    status = await qrLogin(config, flags);
+  }
+  out(`微信已在线：${status.ownUsername || '(已认证)'}`);
+  await ensureSidecar(config);
+  await ensureCore(config);
+  const account = await ensureBridgeAccount(config);
+  out('');
+  out('登录完成：');
+  out(`  wx-bridge 核心：${config.core.url}`);
+  out(`  微信账号：${accountDisplayName(account)}${account.wxid ? ` (${account.wxid})` : ''}`);
+  out(`  sidecar：${config.sidecar.url}`);
+  out(`  登录状态已保存在：${config.agent.dataDir}（下次 wx-bridge up 自动复用）`);
+  return 0;
+}
+
+async function cmdUp(config) {
+  const agentStart = await ensureAgent(config);
+  await ensureAgentSlot(config);
+  let status = await getAuthStatus(config);
+  if (!isOnlineStatus(status)) {
+    // Agent WeChat daemon 启动后会异步恢复已保存设备会话；给它一个短暂窗口。
+    status = await waitForAuth(config, agentStart.started ? 15000 : 4000);
+    if (!status) status = await getAuthStatus(config);
+  }
+  await ensureSidecar(config);
+  await ensureCore(config);
+  let account = null;
+  if (isOnlineStatus(status)) {
+    account = await ensureBridgeAccount(config);
+  } else {
+    out('微信当前未登录：请运行 `wx-bridge login` 扫码（保存的登录态失效时才会需要扫码）。');
+  }
+  out('');
+  printStatus({
+    coreOk: await pingCore(config),
+    agentOk: await pingAgent(config),
+    online: isOnlineStatus(status),
+    status,
+    sidecarOk: (await sidecarHealth(config)).ok,
+    account,
+  });
+  return isOnlineStatus(status) ? 0 : 1;
+}
+
+async function cmdStatus(config) {
+  const coreOk = await pingCore(config);
+  const agentOk = await pingAgent(config);
+  let status = null;
+  let online = false;
+  if (agentOk) {
+    try {
+      status = await getAuthStatus(config);
+      online = isOnlineStatus(status);
+    } catch {
+      // 未登录或账号槽位尚未创建
+    }
+  }
+  const sidecarOk = (await sidecarHealth(config)).ok;
+  const account = await findBridgeAccount(config);
+  const accountOk = Boolean(account && account.status === 'online' && account.connected);
+  printStatus({ coreOk, agentOk, online, status, sidecarOk, account });
+  if (!coreOk || !agentOk || !online || !sidecarOk) {
+    out('提示：`wx-bridge up` 启动本地服务；`wx-bridge login` 扫码登录（已有登录态时会自动复用）。');
+    return 1;
+  }
+  return accountOk ? 0 : 1;
+}
+
+async function cmdDown(config) {
+  const results = await stopAll(config);
+  for (const result of results) {
+    out(`${result.label}：${result.stopped ? '已停止' : result.stale ? '进程已不存在（已清理 pid）' : '未运行'}`);
+  }
+  return 0;
+}
+
+async function cmdSend(config, positionals, flags) {
+  const to = positionals[1];
+  let text = flags.text !== undefined && flags.text !== true ? String(flags.text) : positionals.slice(2).join(' ');
+  if (!to || !text) {
+    throw new Error('用法：wx-bridge send <conversationId> <文本> [--no-wait] [--timeout 30] [--idempotency-key KEY]');
+  }
+  if (!(await pingCore(config))) throw new Error('wx-bridge 核心未运行，请先运行 `wx-bridge up`。');
+  const account = await findBridgeAccount(config);
+  if (!account) throw new Error('没有找到已接入的微信账号，请先运行 `wx-bridge up` 或 `wx-bridge login`。');
+  const idempotencyKey =
+    flags['idempotency-key'] && flags['idempotency-key'] !== true
+      ? String(flags['idempotency-key'])
+      : `cli_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  const created = await adminApi(config, '/api/v1/messages', {
+    method: 'POST',
+    body: { accountId: account.id, conversationId: to, text },
+    headers: { 'idempotency-key': idempotencyKey },
+    timeoutMs: 10000,
+  });
+  let item = created.json.outbox;
+  out(`已入队：${item.id}（${item.status}）`);
+  if (flags['no-wait']) return 0;
+  const waitSeconds = Math.max(1, Number(flags.timeout || 30));
+  const terminal = new Set(['sent', 'failed', 'cancelled', 'blocked', 'expired']);
+  const deadline = Date.now() + waitSeconds * 1000;
+  while (Date.now() < deadline && !terminal.has(item.status)) {
+    await sleep(400);
+    const latest = await adminApi(config, `/api/v1/outbox/${encodeURIComponent(item.id)}`);
+    item = latest.json.outbox;
+  }
+  out(
+    `状态：${item.status}` +
+      (item.reason ? ` · ${item.reason}` : '') +
+      (item.lastError ? ` · ${item.lastError}` : '') +
+      (item.attempts !== undefined ? ` · attempts=${item.attempts}` : ''),
+  );
+  if (flags.json) out(JSON.stringify({ outbox: item }, null, 2));
+  if (item.status === 'sent') return 0;
+  return item.status === 'pending' || item.status === 'sending' ? 0 : 1;
+}
+
+async function cmdMessages(config, flags) {
+  if (!(await pingCore(config))) throw new Error('wx-bridge 核心未运行，请先运行 `wx-bridge up`。');
+  const query = new URLSearchParams();
+  query.set('limit', String(Math.min(300, Math.max(1, Number(flags.limit || 20)))));
+  if (flags.to && flags.to !== true) query.set('conversationId', String(flags.to));
+  const { json } = await adminApi(config, `/api/v1/messages?${query.toString()}`);
+  const messages = json?.messages || [];
+  if (flags.json) {
+    out(JSON.stringify(messages, null, 2));
+    return 0;
+  }
+  if (messages.length === 0) {
+    out('没有消息');
+    return 0;
+  }
+  for (const message of [...messages].reverse()) {
+    const arrow = message.direction === 'out' ? '→ 发出' : '← 收到';
+    const self = message.isSelf ? ' [self]' : '';
+    const peer = message.conversationName || message.conversationId;
+    const sender = message.senderName || message.senderId || '?';
+    out(
+      `${formatTime(message.createdAt)}  ${arrow}  ${peer}  ${sender}${self}  [${message.kind}]${message.content ? `  ${truncate(message.content)}` : ''}`,
+    );
+  }
+  return 0;
+}
+
+async function cmdChats(config, flags) {
+  const result = await wxJson(config, ['chats', 'list', '--limit', String(Math.min(300, Math.max(1, Number(flags.limit || 100))))], {
+    timeoutMs: 15000,
+  });
+  if (result.code !== 0 || !result.json) {
+    throw new Error(`查询会话失败：${(result.stderr || result.stdout || '').trim().slice(-400)}`);
+  }
+  const items = result.json.items || [];
+  if (flags.json) {
+    out(JSON.stringify(items, null, 2));
+    return 0;
+  }
+  for (const item of items) {
+    const last = item.lastMessage?.text ? `  | ${truncate(item.lastMessage.text, 80)}` : '';
+    out(`${item.id}  [${item.kind || 'chat'}]  ${item.displayName || item.name || item.id}${last}`);
+  }
+  if (items.length === 0) out('暂无会话（收到或发送第一条消息后会出现）');
+  return 0;
+}
+
+async function cmdRules(config, positionals, flags) {
+  if (!(await pingCore(config))) throw new Error('wx-bridge 核心未运行，请先运行 `wx-bridge up`。');
+  const action = positionals[1] || 'list';
+  if (action === 'list') {
+    const { json } = await adminApi(config, '/api/rules');
+    const rules = json.rules || [];
+    if (flags.json) {
+      out(JSON.stringify(rules, null, 2));
+      return 0;
+    }
+    for (const rule of rules) {
+      out(
+        `${rule.id}  ${rule.enabled ? '启用' : '停用'}  [${rule.scope || 'all'}]  ${rule.matchType}:${rule.pattern || ''}  →  ${truncate(rule.replyText, 120)}  (${rule.name})`,
+      );
+    }
+    if (rules.length === 0) out('还没有自动回复规则；用 `wx-bridge rules add <名称> <关键词> <回复文本>` 创建。');
+    return 0;
+  }
+  if (action === 'add' || action === 'create') {
+    const name = positionals[2];
+    const pattern = positionals[3];
+    const replyText = positionals.slice(4).join(' ') || (flags.reply && flags.reply !== true ? String(flags.reply) : '');
+    if (!name || !pattern || !replyText) {
+      throw new Error('用法：wx-bridge rules add <名称> <关键词或正则> <回复文本> [--match exact|contains|prefix|regex|any] [--scope all|private|group] [--cooldown 0] [--max-per-day 0]');
+    }
+    const body = {
+      name,
+      enabled: true,
+      priority: Number(flags.priority ?? 10),
+      matchType: flags.match || 'exact',
+      pattern,
+      scope: flags.scope || 'all',
+      replyText,
+      cooldownSec: Number(flags.cooldown ?? 0),
+      maxPerDay: Number(flags['max-per-day'] ?? 0),
+      oncePerConversation: Boolean(flags.once === true || flags.once === 'true'),
+    };
+    const { json } = await adminApi(config, '/api/rules', { method: 'POST', body });
+    out(`已创建规则：${json.rule.id}（${json.rule.name}）`);
+    if (flags.json) out(JSON.stringify(json.rule, null, 2));
+    return 0;
+  }
+  if (action === 'remove' || action === 'rm' || action === 'delete') {
+    const id = positionals[2];
+    if (!id) throw new Error('用法：wx-bridge rules remove <ruleId>');
+    await adminApi(config, `/api/rules/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    out(`已删除规则：${id}`);
+    return 0;
+  }
+  throw new Error(`未知 rules 子命令：${action}（可用 list / add / remove）`);
+}
+
+async function cmdLogs(config, positionals, flags) {
+  const services = {
+    agent: config.agent.logFile,
+    daemon: config.agent.logFile,
+    sidecar: config.sidecar.logFile,
+    core: config.core.logFile,
+    server: config.core.logFile,
+  };
+  const name = positionals[1] || 'sidecar';
+  const file = services[name];
+  if (!file) throw new Error(`未知日志服务：${name}（可用 agent / sidecar / core）`);
+  const lines = Math.min(2000, Math.max(1, Number(flags.lines || 80)));
+  if (!fs.existsSync(file)) {
+    out('暂无日志文件');
+    return 0;
+  }
+  if (flags.follow) {
+    const child = spawn('tail', ['-n', String(lines), '-f', file], { stdio: 'inherit' });
+    return await new Promise((resolve) => {
+      const stop = () => {
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          // 忽略
+        }
+      };
+      process.once('SIGINT', stop);
+      process.once('SIGTERM', stop);
+      child.on('close', (code) => {
+        process.off('SIGINT', stop);
+        process.off('SIGTERM', stop);
+        resolve(code === 0 ? 0 : 0);
+      });
+    });
+  }
+  const tail = readLogTail(file, lines);
+  out(tail || '（日志为空）');
+  return 0;
+}
+
+function printHelp() {
+  out(`wx-bridge CLI ${CLI_VERSION} — 原生微信个人机器人桥
+
+用法：wx-bridge <命令> [选项]
+
+核心命令：
+  login                 扫码登录（已有设备信任时自动复用），并初始化 sidecar + 核心 + 账号
+  up                    启动本地原生协议 daemon / sidecar / 核心，不需要重新扫码
+  status                查看核心、原生协议、sidecar 与微信账号在线状态
+  down                  停止由 CLI 启动的 sidecar / 核心 / daemon
+  send <会话ID> <文本>  经 outbox + Governor 发送文本并等待结果
+  messages              查看消息（--to <会话ID> --limit <数量> --json）
+  chats                 查看 Agent WeChat 会话与名称
+  rules [list|add|remove]
+                        查看 / 创建 / 删除自动回复规则
+  logs [agent|sidecar|core] [--lines 80] [--follow]
+                        查看本地服务日志
+  version               显示版本
+  help                  显示本帮助
+
+示例：
+  wx-bridge login
+  wx-bridge status
+  wx-bridge chats
+  wx-bridge rules add ping ping "pong from wx-bridge（{{time}}）" --scope private
+  wx-bridge send filehelper "你好，这是 CLI 发出的消息"
+  wx-bridge messages --to filehelper --limit 10
+  wx-bridge logs sidecar --follow
+  wx-bridge down
+
+登录态与配置保存在 XDG 目录（默认 ~/.config/wx-bridge 与 ~/.local/share/wx-bridge），
+token/密钥文件权限为 600，不写入仓库。修改路径可用 XDG_* 或 WX_BRIDGE_CLI_* 环境变量。`);
+  return 0;
+}
+
+export async function run(argv) {
+  const { positionals, flags } = parseArgv(argv);
+  const command = positionals[0] || (flags.help ? 'help' : 'help');
+  if (flags.version || command === 'version') {
+    out(`wx-bridge ${CLI_VERSION}`);
+    return 0;
+  }
+  if (command === 'help' || flags.help) return printHelp();
+  const { config } = loadConfig({ create: true });
+  switch (command) {
+    case 'login':
+      return cmdLogin(config, flags);
+    case 'up':
+    case 'start':
+      return cmdUp(config);
+    case 'status':
+      return cmdStatus(config);
+    case 'down':
+    case 'stop':
+      return cmdDown(config);
+    case 'send':
+      return cmdSend(config, positionals, flags);
+    case 'messages':
+    case 'msgs':
+      return cmdMessages(config, flags);
+    case 'chats':
+      return cmdChats(config, flags);
+    case 'rules':
+      return cmdRules(config, positionals, flags);
+    case 'logs':
+      return cmdLogs(config, positionals, flags);
+    default:
+      throw new Error(`未知命令：${command}\n运行 wx-bridge help 查看可用命令。`);
+  }
+}

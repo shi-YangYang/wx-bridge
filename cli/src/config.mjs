@@ -1,0 +1,183 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+export const CLI_VERSION = '0.1.0';
+
+function envValue(env, key, fallback) {
+  const value = env[key];
+  return value === undefined || value === '' ? fallback : value;
+}
+
+function positivePort(env, key, fallback) {
+  const raw = envValue(env, key, String(fallback));
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`${key} 必须是 1-65535 的端口`);
+  return port;
+}
+
+export function resolvePaths(env = process.env, home = os.homedir()) {
+  const xdgConfig = envValue(env, 'XDG_CONFIG_HOME', path.join(home, '.config'));
+  const xdgData = envValue(env, 'XDG_DATA_HOME', path.join(home, '.local', 'share'));
+  const xdgState = envValue(env, 'XDG_STATE_HOME', path.join(home, '.local', 'state'));
+  const configDir = envValue(env, 'WX_BRIDGE_CLI_CONFIG_DIR', path.join(xdgConfig, 'wx-bridge'));
+  const dataDir = envValue(env, 'WX_BRIDGE_CLI_DATA_DIR', path.join(xdgData, 'wx-bridge'));
+  const stateDir = envValue(env, 'WX_BRIDGE_CLI_STATE_DIR', path.join(xdgState, 'wx-bridge'));
+  return {
+    home,
+    configDir,
+    dataDir,
+    stateDir,
+    configFile: path.join(configDir, 'config.json'),
+    secretsDir: path.join(configDir, 'secrets'),
+    logsDir: path.join(stateDir, 'logs'),
+    runDir: path.join(stateDir, 'run'),
+    loginDir: path.join(stateDir, 'login'),
+    agentDataDir: path.join(dataDir, 'agent-wechat', 'data'),
+    coreDataDir: path.join(dataDir, 'core'),
+    wxBin: envValue(env, 'WX_BRIDGE_WX_BIN', path.join(dataDir, 'agent-wechat', 'wx')),
+  };
+}
+
+export function defaultConfig(paths, env = process.env) {
+  const agentPort = positivePort(env, 'WX_BRIDGE_AGENT_PORT', 18990);
+  const sidecarPort = positivePort(env, 'WX_BRIDGE_SIDECAR_PORT', 18991);
+  const corePort = positivePort(env, 'WX_BRIDGE_CORE_PORT', 8789);
+  const loginPort = positivePort(env, 'WX_BRIDGE_LOGIN_PORT', 18992);
+  const wxBin = envValue(env, 'WX_BRIDGE_WX_BIN', paths.wxBin);
+  return {
+    version: 1,
+    wxBin,
+    agent: {
+      host: '127.0.0.1',
+      port: agentPort,
+      url: `http://127.0.0.1:${agentPort}`,
+      account: 'wxbridge',
+      dataDir: paths.agentDataDir,
+      tokenFile: path.join(paths.secretsDir, 'agent.token'),
+      pidFile: path.join(paths.runDir, 'agent-wechat.pid'),
+      logFile: path.join(paths.logsDir, 'agent-wechat.log'),
+    },
+    sidecar: {
+      host: '127.0.0.1',
+      port: sidecarPort,
+      url: `http://127.0.0.1:${sidecarPort}`,
+      apiKeyFile: path.join(paths.secretsDir, 'sidecar.key'),
+      cursorFile: path.join(paths.agentDataDir, 'sidecar-cursor'),
+      pidFile: path.join(paths.runDir, 'sidecar.pid'),
+      logFile: path.join(paths.logsDir, 'sidecar.log'),
+    },
+    core: {
+      host: '127.0.0.1',
+      port: corePort,
+      url: `http://127.0.0.1:${corePort}`,
+      dataDir: paths.coreDataDir,
+      adminTokenFile: path.join(paths.secretsDir, 'admin.token'),
+      pidFile: path.join(paths.runDir, 'core.pid'),
+      logFile: path.join(paths.logsDir, 'core.log'),
+    },
+    login: {
+      host: '127.0.0.1',
+      port: loginPort,
+      dir: paths.loginDir,
+    },
+    account: {
+      name: '原生微信小桥',
+      profile: 'balanced',
+      warmupDays: 3,
+    },
+  };
+}
+
+export function writePrivateFile(file, content) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, content, { mode: 0o600 });
+  try {
+    fs.chmodSync(file, 0o600);
+  } catch {
+    // 某些文件系统不支持 chmod；不阻断使用
+  }
+}
+
+export function ensureDir(dir, mode = 0o700) {
+  fs.mkdirSync(dir, { recursive: true, mode });
+}
+
+function randomToken(prefix, bytes = 24) {
+  return `${prefix}_${crypto.randomBytes(bytes).toString('base64url')}`;
+}
+
+export function readSecret(file) {
+  return fs.readFileSync(file, 'utf8').trim();
+}
+
+export function ensureSecrets(config) {
+  const files = {
+    agentToken: { file: config.agent.tokenFile, prefix: 'aw' },
+    adminToken: { file: config.core.adminTokenFile, prefix: 'br' },
+    sidecarKey: { file: config.sidecar.apiKeyFile, prefix: 'sc' },
+  };
+  const out = {};
+  for (const [name, spec] of Object.entries(files)) {
+    if (!fs.existsSync(spec.file)) writePrivateFile(spec.file, randomToken(spec.prefix));
+    out[name] = readSecret(spec.file);
+  }
+  return out;
+}
+
+export function saveConfig(config, paths = resolvePaths()) {
+  ensureDir(paths.configDir);
+  writePrivateFile(paths.configFile, `${JSON.stringify(config, null, 2)}\n`);
+}
+
+/**
+ * 加载/创建 CLI 配置与私有目录。默认首次调用会写入私有 config.json 与三个随机 token/key。
+ * 测试可通过 XDG_* 或 WX_BRIDGE_CLI_* 指向临时目录。
+ */
+export function loadConfig({ env = process.env, create = true, home = os.homedir() } = {}) {
+  const paths = resolvePaths(env, home);
+  let config;
+  if (fs.existsSync(paths.configFile)) {
+    try {
+      config = JSON.parse(fs.readFileSync(paths.configFile, 'utf8'));
+    } catch (error) {
+      throw new Error(`CLI 配置文件损坏：${paths.configFile}（${error.message}）`);
+    }
+  } else {
+    config = defaultConfig(paths, env);
+    if (create) saveConfig(config, paths);
+  }
+  if (env.WX_BRIDGE_WX_BIN) config.wxBin = env.WX_BRIDGE_WX_BIN;
+  if (env.WX_BRIDGE_AGENT_PORT) {
+    config.agent.port = positivePort(env, 'WX_BRIDGE_AGENT_PORT', config.agent.port);
+    config.agent.url = `http://127.0.0.1:${config.agent.port}`;
+  }
+  if (env.WX_BRIDGE_SIDECAR_PORT) {
+    config.sidecar.port = positivePort(env, 'WX_BRIDGE_SIDECAR_PORT', config.sidecar.port);
+    config.sidecar.url = `http://127.0.0.1:${config.sidecar.port}`;
+  }
+  if (env.WX_BRIDGE_CORE_PORT) {
+    config.core.port = positivePort(env, 'WX_BRIDGE_CORE_PORT', config.core.port);
+    config.core.url = `http://127.0.0.1:${config.core.port}`;
+  }
+  if (env.WX_BRIDGE_LOGIN_PORT) config.login.port = positivePort(env, 'WX_BRIDGE_LOGIN_PORT', config.login.port);
+  let secrets = null;
+  if (create) {
+    ensureDir(paths.configDir);
+    ensureDir(paths.dataDir);
+    ensureDir(paths.stateDir);
+    for (const dir of [
+      paths.secretsDir,
+      paths.logsDir,
+      paths.runDir,
+      paths.loginDir,
+      paths.agentDataDir,
+      paths.coreDataDir,
+    ]) {
+      ensureDir(dir);
+    }
+    secrets = ensureSecrets(config);
+  }
+  return { config, paths, secrets };
+}

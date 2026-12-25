@@ -9,16 +9,20 @@
     "node": ">=24.0.0"
   },
   "workspaces": [
+    "cli",
     "server",
     "web"
   ],
   "scripts": {
+    "cli": "node cli/bin/wx-bridge.mjs",
     "dev": "concurrently -k -n server,web -c green,cyan \"npm run dev -w server\" \"npm run dev -w web\"",
     "dev:server": "npm run dev -w server",
     "dev:web": "npm run dev -w web",
     "build": "npm run build -w web && npm run build -w server",
     "start": "node server/dist/index.js",
     "test": "npm test -w server",
+    "test:cli": "npm test -w cli",
+    "test:all": "npm test && npm run test:cli",
     "typecheck": "npm run typecheck -w server && npm run typecheck -w web",
     "demo": "node scripts/demo.mjs",
     "smoke:sidecar": "node scripts/smoke-sidecar.mjs"

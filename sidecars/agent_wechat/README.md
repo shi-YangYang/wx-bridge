@@ -10,6 +10,9 @@
 其协议代码与发布二进制版权归原作者（Nick Yu and contributors），本项目只做适配和固定版本集成。
 请自行确认使用场景与微信平台规则。
 
+> 日常使用推荐直接运行 `npm run cli -- login` / `npm run cli -- up`，由 [wx-bridge CLI](../../cli/README.md)
+> 自动管理 daemon、sidecar、核心、账号与持久登录态；本文下面保留手动启动/排障步骤。
+
 ## 固定版本
 
 | 项目 | 值 |
@@ -152,6 +155,7 @@ curl -X POST http://127.0.0.1:8787/api/accounts \
 | `--cursor-file` | `AGENT_WECHAT_CURSOR_FILE` | `~/.cache/wx-bridge-agent-wechat/cursor` | `wx messages watch` 游标，重连后从上次位置续读 |
 | `--port` | — | `8791` | Sidecar Protocol HTTP 端口（只监听 `--host`，默认 `127.0.0.1`） |
 | `--api-key` | — | 空 | 与 wx-bridge `adapterConfig.apiKey` 一致；留空仅适合本机测试 |
+| `--api-key-file` | — | 空 | 从私有文件读取 API Key（优先于 `--api-key`，CLI 自动使用此项避免密钥出现在进程命令行） |
 | `--poll-interval` | — | `4.0` | 账号在线状态轮询间隔（秒） |
 | `--command-timeout` | — | `15.0` | 单次 `wx` CLI 超时（秒） |
 

@@ -1,0 +1,132 @@
+# wx-bridge CLI
+
+`wx-bridge` 是 wx-bridge 的终端主入口：用一个命令完成扫码登录、保存登录态、启动本地原生协议栈、发消息、看消息、管理自动回复规则和查看日志。
+
+核心服务（Fastify + SQLite，负责 outbox、SendGovernor、规则与消息存储）继续作为本地后台引擎运行；默认不需要打开浏览器控制台。所有**外发**仍必须经过 outbox → Governor → sidecar → Agent WeChat 原生协议。
+
+```text
+wx-bridge CLI
+  ├─ 管理 HTTP API ──▶ wx-bridge core (127.0.0.1:8789)  ← outbox / Governor / SQLite
+  ├─ /health + /api/* ─▶ agent_wechat_sidecar.py (127.0.0.1:18991)
+  └─ wx CLI ─────────▶ Agent WeChat `wx serve` (127.0.0.1:18990) ──▶ 微信
+```
+
+## 快速开始
+
+环境要求：Node.js ≥ 24、Python 3.9+；如果没有安装 Agent WeChat，先运行仓库的安装/校验脚本。
+
+```bash
+npm install
+npm run build
+bash scripts/install-agent-wechat.sh     # 已安装可跳过；固定 v4.15.0 并校验 SHA-256
+
+# 首次登录（终端里会打印本机登录页 URL 与二维码图片路径）
+npm run cli -- login
+
+# 查看状态
+npm run cli -- status
+```
+
+`npm run cli -- <命令>` 等价于 `node cli/bin/wx-bridge.mjs <命令>`；执行 `npm install` 后也可以使用 `npx wx-bridge <命令>`（workspace bin 链接）。
+
+### 登录与“保存”
+
+`wx-bridge login` 的行为：
+
+1. 需要时启动 Agent WeChat 原生协议 daemon；
+2. 先尝试用已保存的设备登录状态恢复（`saved-device`，不要求扫码）；
+3. 如果没有可用登录态，则启动一次性本机登录页并打印 URL，调用 `wx auth login --strategy qr` 展示二维码：
+   - 登录页只监听 `127.0.0.1`，本次扫码期间可刷新/收藏书签；
+   - 二维码 PNG 保存到配置的登录目录（默认 `~/.local/state/wx-bridge/login/qr.png`，自动刷新时生成 `qr-1.png` 等）；
+   - 手机确认后，Agent WeChat 会把设备信任与账号数据保存到 `~/.local/share/wx-bridge/agent-wechat/data`；
+4. 启动 sidecar 与核心服务（若尚未运行）；
+5. 自动创建或更新 wx-bridge 的 sidecar 账号，等待上线。
+
+之后直接运行：
+
+```bash
+npm run cli -- up      # 启动全部本地服务，复用已保存登录态，不重新扫码
+npm run cli -- status
+npm run cli -- down    # 停止由 CLI 启动的服务
+```
+
+已在本机验证：执行 `down` 后再次 `up` 约 2 秒内自动恢复微信在线，没有重新扫码。只有微信使设备登录失效、或显式传 `--force-qr` 时才需要再次扫码。
+
+## 命令
+
+| 命令 | 说明 |
+| --- | --- |
+| `wx-bridge login [--force-qr] [--timeout 900]` | 恢复或扫码登录，并确保 sidecar、核心、账号在线；`--force-qr` 强制重新扫码。 |
+| `wx-bridge up` / `start` | 启动 Agent WeChat daemon、sidecar、核心，并创建/更新 sidecar 账号（不重新扫码）。 |
+| `wx-bridge status` | 检查核心、原生协议、sidecar 与微信账号的在线状态；全部正常退出码 0。 |
+| `wx-bridge down` / `stop` | 停止由 CLI 启动的 sidecar、核心、daemon（清理 pid 文件）。 |
+| `wx-bridge send <会话ID> <文本...>` | 经 Bot API 入队，轮询 outbox 到终态并打印结果；支持 `--no-wait`、`--timeout <秒>`、`--idempotency-key <key>`。 |
+| `wx-bridge messages [--to <会话ID>] [--limit 20] [--json]` | 查看消息记录（时间、方向、会话、发送者、isSelf、类型、内容）。 |
+| `wx-bridge chats [--limit 100] [--json]` | 通过 Agent WeChat 查询会话与显示名称（群聊名称会解析为真实群名）。 |
+| `wx-bridge rules [list]` | 查看自动回复规则。 |
+| `wx-bridge rules list` | 列出规则。 |
+| `wx-bridge rules add <名称> <关键词或正则> <回复文本> [--match exact\|contains\|prefix\|regex\|any] [--scope all\|private\|group] [--cooldown 0] [--max-per-day 0] [--priority 10]` | 创建规则，例如 `rules add ping ping "pong（{{time}}）" --scope private`。 |
+| `wx-bridge rules remove <ruleId>` | 删除规则。 |
+| `wx-bridge logs [agent\|sidecar\|core] [--lines 80] [--follow]` | 查看本地服务日志；`agent` 与 `daemon` 等价。 |
+| `wx-bridge version` / `wx-bridge help` | 版本与帮助。 |
+
+示例：
+
+```bash
+npm run cli -- chats
+npm run cli -- send filehelper "你好，这是 CLI 发出的消息"
+npm run cli -- messages --to filehelper --limit 5
+npm run cli -- rules add ping ping "pong from wx-bridge（{{time}}）" --scope private
+npm run cli -- logs sidecar --follow
+```
+
+`send` 的实际发送时间由 wx-bridge 的 Governor 决定（拟人延迟、配额、免打扰时段、重复/群发守卫等）；默认最多等待 30 秒，可用 `--no-wait` 只入队不等待。
+
+## 配置、数据与登录保存位置
+
+默认遵循 XDG 目录，全部位于仓库之外：
+
+| 用途 | 默认路径 | 权限 |
+| --- | --- | --- |
+| CLI 配置 | `~/.config/wx-bridge/config.json` | 600 |
+| API/密钥 | `~/.config/wx-bridge/secrets/{agent.token,admin.token,sidecar.key}` | 600 |
+| Agent WeChat 登录数据（设备信任、账号） | `~/.local/share/wx-bridge/agent-wechat/data` | 700 |
+| Agent WeChat `wx` 可执行文件 | `~/.local/share/wx-bridge/agent-wechat/wx` | 755 |
+| wx-bridge 核心数据库（消息、规则、队列） | `~/.local/share/wx-bridge/core` | 700 |
+| pid 文件 | `~/.local/state/wx-bridge/run` | 700 |
+| 日志 | `~/.local/state/wx-bridge/logs/{agent-wechat.log,sidecar.log,core.log}` | — |
+| 登录页二维码 | `~/.local/state/wx-bridge/login/qr*.png` | 仅登录期间生成/展示 |
+
+可用环境变量覆盖：
+
+- 目录：`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_STATE_HOME`，或单独指定 `WX_BRIDGE_CLI_CONFIG_DIR`、`WX_BRIDGE_CLI_DATA_DIR`、`WX_BRIDGE_CLI_STATE_DIR`；
+- 可执行文件：`WX_BRIDGE_WX_BIN`、`WX_BRIDGE_PYTHON`；
+- 端口：`WX_BRIDGE_AGENT_PORT`（默认 18990）、`WX_BRIDGE_SIDECAR_PORT`（默认 18991）、`WX_BRIDGE_CORE_PORT`（默认 8789）、`WX_BRIDGE_LOGIN_PORT`（默认 18992）。
+
+安全说明：
+
+- CLI 生成的 token / API Key 只保存在 600 权限的私有文件里，不打印、不写入仓库；
+- sidecar 通过 `--api-key-file` 读取密钥，避免密钥出现在进程命令行；
+- Agent WeChat daemon token 传给 `wx` CLI 的参数是私密 token 文件路径；
+- 不把 `~/.config/wx-bridge`、`~/.local/share/wx-bridge` 或日志目录复制进仓库。
+- 不要手动移动 Agent WeChat 的登录数据目录：其 `registry.sqlite` 的 `accounts.profile_path` 与
+  `account_settings.keys_file` 记录绝对路径。如需迁移旧目录，请先停止 daemon，再同步更新这两个路径字段
+  并把目录权限保持为 700；否则 daemon 会提示 `worker pass stopped: No such file or directory`。
+
+## 启动/停止行为的边界
+
+- `up` / `login` 会检查已有服务：端口/健康检查已通过就直接复用；不是由当前 CLI 启动的进程不会被 `down` 擅自杀掉（没有对应 pid 文件时只报告未运行）。
+- `down` 按 `sidecar → 核心 → 原生协议 daemon` 顺序 SIGTERM，等待退出后清理 pid 文件；若进程不退出再 SIGKILL。
+- 停止/重启后再次 `up`，Agent WeChat 会根据保存的设备信任自动恢复登录；wx-bridge 核心继续使用原来的 SQLite 数据（规则、消息、outbox 状态保留）。
+- 默认单账号 `wxbridge`；多账号/多实例可通过不同 `WX_BRIDGE_CLI_CONFIG_DIR`、端口来隔离。
+
+## 测试
+
+```bash
+npm run test:cli     # 5 项 CLI 测试（参数解析、私有配置、fake 核心发送集成、help/version）
+cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py   # 13 项 sidecar 测试
+npm test             # 46 项服务端测试
+npm run typecheck
+```
+
+CLI 测试使用临时 XDG 目录和本地 fake 核心，不需要真实微信或 daemon。

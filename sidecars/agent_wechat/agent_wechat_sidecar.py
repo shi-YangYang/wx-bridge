@@ -787,6 +787,7 @@ def parse_args(argv=None):
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8791)
     parser.add_argument("--api-key", default="", help="与 wx-bridge 账号 adapterConfig.apiKey 保持一致；留空表示不鉴权")
+    parser.add_argument("--api-key-file", default="", help="从权限为私有的文件读取 API Key；优先于 --api-key，避免命令行泄露")
     parser.add_argument("--poll-interval", type=float, default=4.0, help="账号在线状态轮询间隔（秒）")
     parser.add_argument("--command-timeout", type=float, default=15.0, help="单次 wx CLI 命令超时（秒）")
     return parser.parse_args(argv)
@@ -794,6 +795,17 @@ def parse_args(argv=None):
 
 def main(argv=None) -> int:
     args = parse_args(argv)
+    api_key = args.api_key
+    if args.api_key_file:
+        try:
+            with open(args.api_key_file, "r", encoding="utf-8") as fh:
+                api_key = fh.read().strip()
+        except OSError as exc:
+            stderr_log("error: 无法读取 --api-key-file：{}".format(exc))
+            return 2
+        if not api_key:
+            stderr_log("error: --api-key-file 为空")
+            return 2
     cursor = args.cursor_file
     if cursor:
         directory = os.path.dirname(os.path.abspath(cursor))
@@ -812,7 +824,7 @@ def main(argv=None) -> int:
         poll_interval=args.poll_interval,
         command_timeout=args.command_timeout,
     )
-    app = SidecarApp(driver, api_key=args.api_key, host=args.host, port=args.port)
+    app = SidecarApp(driver, api_key=api_key, host=args.host, port=args.port)
     try:
         app.serve_forever()
     except KeyboardInterrupt:

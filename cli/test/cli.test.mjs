@@ -1,0 +1,177 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { loadConfig, saveConfig, readSecret } from '../src/config.mjs';
+import { parseArgv } from '../src/commands.mjs';
+import { parseJsonOutput } from '../src/runtime.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const cliBin = path.resolve(here, '..', 'bin', 'wx-bridge.mjs');
+
+function tempEnv() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wx-bridge-cli-test-'));
+  return {
+    root,
+    env: {
+      WX_BRIDGE_CLI_CONFIG_DIR: path.join(root, 'config'),
+      WX_BRIDGE_CLI_DATA_DIR: path.join(root, 'data'),
+      WX_BRIDGE_CLI_STATE_DIR: path.join(root, 'state'),
+    },
+  };
+}
+
+test('parseArgv：命令、位置参数、布尔开关与带值选项', () => {
+  const { positionals, flags } = parseArgv([
+    'send',
+    'filehelper',
+    'hello',
+    'world',
+    '--no-wait',
+    '--timeout',
+    '5',
+    '--idempotency-key=abc',
+  ]);
+  assert.deepEqual(positionals, ['send', 'filehelper', 'hello', 'world']);
+  assert.equal(flags['no-wait'], true);
+  assert.equal(flags.timeout, '5');
+  assert.equal(flags['idempotency-key'], 'abc');
+});
+
+test('parseJsonOutput：忽略尾部回执提示行', () => {
+  const value = parseJsonOutput('{"id":"m1","state":"accepted"}\nSubmission receipt: /tmp/x\n');
+  assert.equal(value.id, 'm1');
+  assert.equal(value.state, 'accepted');
+});
+
+test('loadConfig：在私有目录创建配置和 600 secret，重复加载保持原值', () => {
+  const { env, root } = tempEnv();
+  const first = loadConfig({ env, home: root, create: true });
+  assert.equal(fs.existsSync(first.paths.configFile), true);
+  assert.equal(fs.statSync(first.paths.configFile).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(first.config.agent.tokenFile).mode & 0o777, 0o600);
+  assert.ok(first.secrets.agentToken.startsWith('aw_'));
+  assert.ok(first.secrets.adminToken.startsWith('br_'));
+  assert.ok(first.secrets.sidecarKey.startsWith('sc_'));
+  assert.equal(first.config.wxBin, path.join(first.paths.dataDir, 'agent-wechat', 'wx'));
+  assert.equal(first.config.sidecar.url, 'http://127.0.0.1:18991');
+  const second = loadConfig({ env, home: root, create: true });
+  assert.equal(second.secrets.agentToken, first.secrets.agentToken);
+  assert.equal(second.secrets.adminToken, first.secrets.adminToken);
+  assert.equal(second.secrets.sidecarKey, first.secrets.sidecarKey);
+});
+
+function startFakeCore(config, adminToken) {
+  const calls = [];
+  const server = http.createServer((request, response) => {
+    const chunks = [];
+    request.on('data', (chunk) => chunks.push(chunk));
+    request.on('end', () => {
+      const bodyText = Buffer.concat(chunks).toString();
+      let body = null;
+      try {
+        body = bodyText ? JSON.parse(bodyText) : null;
+      } catch {
+        body = null;
+      }
+      calls.push({ method: request.method, url: request.url, headers: request.headers, body });
+      const send = (status, payload) => {
+        const text = JSON.stringify(payload);
+        response.writeHead(status, { 'content-type': 'application/json' });
+        response.end(text);
+      };
+      if (request.method === 'GET' && request.url === '/healthz') {
+        send(200, { ok: true });
+        return;
+      }
+      if (request.headers.authorization !== `Bearer ${adminToken}`) {
+        send(401, { error: { code: 'unauthorized', message: 'bad token' } });
+        return;
+      }
+      if (request.method === 'GET' && request.url === '/api/accounts') {
+        send(200, {
+          accounts: [
+            {
+              id: 'acc_test',
+              name: '测试账号',
+              adapter: 'sidecar',
+              adapterConfig: { baseUrl: config.sidecar.url },
+              status: 'online',
+              connected: true,
+            },
+          ],
+        });
+        return;
+      }
+      if (request.method === 'POST' && request.url === '/api/v1/messages') {
+        send(202, { outbox: { id: 'out_test', status: 'pending', decision: null, reason: null, attempts: 0 } });
+        return;
+      }
+      if (request.method === 'GET' && request.url === '/api/v1/outbox/out_test') {
+        send(200, { outbox: { id: 'out_test', status: 'sent', decision: 'send', reason: 'proactive', attempts: 1 } });
+        return;
+      }
+      send(404, { error: { code: 'not_found', message: 'not found' } });
+    });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port, calls }));
+  });
+}
+
+function runCliAsync(args, env) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [cliBin, ...args], { env });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString();
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString();
+    });
+    child.on('close', (status) => resolve({ status, stdout, stderr }));
+    child.on('error', (error) => resolve({ status: null, stdout, stderr: error.message }));
+  });
+}
+
+test('CLI send：经管理 API 入队并轮询到 sent，透传 idempotency key 与文本', async () => {
+  const { env, root } = tempEnv();
+  const loaded = loadConfig({ env, home: root, create: true });
+  const fake = await startFakeCore(loaded.config, loaded.secrets.adminToken);
+  loaded.config.core.url = `http://127.0.0.1:${fake.port}`;
+  loaded.config.core.port = fake.port;
+  saveConfig(loaded.config, loaded.paths);
+  try {
+    const result = await runCliAsync(
+      ['send', 'filehelper', 'hello', '--timeout', '5', '--idempotency-key', 'cli-test-key'],
+      { ...process.env, ...env },
+    );
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.match(result.stdout, /已入队：out_test/);
+    assert.match(result.stdout, /状态：sent/);
+    const post = fake.calls.find((call) => call.method === 'POST');
+    assert.ok(post, 'should POST /api/v1/messages');
+    assert.equal(post.headers['idempotency-key'], 'cli-test-key');
+    assert.deepEqual(post.body, { accountId: 'acc_test', conversationId: 'filehelper', text: 'hello' });
+    assert.equal(readSecret(loaded.config.core.adminTokenFile), loaded.secrets.adminToken);
+  } finally {
+    await new Promise((resolve) => fake.server.close(resolve));
+  }
+});
+
+test('CLI help/version 可离线运行', () => {
+  const { env, root } = tempEnv();
+  const envWithTemp = { ...process.env, ...env };
+  const help = spawnSync(process.execPath, [cliBin, 'help'], { env: envWithTemp, encoding: 'utf8', timeout: 10000 });
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /wx-bridge CLI/);
+  assert.match(help.stdout, /login/);
+  const version = spawnSync(process.execPath, [cliBin, 'version'], { env: envWithTemp, encoding: 'utf8', timeout: 10000 });
+  assert.equal(version.status, 0);
+  assert.match(version.stdout, /wx-bridge 0\.1\.0/);
+});
