@@ -285,6 +285,27 @@ export class AgentService {
     }));
   }
 
+  listRuns(options: { accountId?: string; sessionId?: string; limit?: number } = {}): AgentRunRecord[] {
+    const where: string[] = [];
+    const params: Array<string | number> = [];
+    if (options.accountId) {
+      this.deps.accounts.get(options.accountId);
+      where.push('account_id = ?');
+      params.push(options.accountId);
+    }
+    if (options.sessionId) {
+      where.push('session_id = ?');
+      params.push(options.sessionId);
+    }
+    const limit = Math.min(200, Math.max(1, options.limit ?? 30));
+    const rows = this.deps.db.prepare(`
+      SELECT * FROM agent_runs
+      ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+      ORDER BY created_at DESC, rowid DESC LIMIT ?
+    `).all(...params, limit) as Row[];
+    return rows.map((row) => this.mapRun(row));
+  }
+
   listSessionMessages(sessionId: string, limit = 100): Array<{
     id: string; role: 'user' | 'assistant' | 'tool'; content: string; toolCalls: ToolCall[];
     toolCallId: string | null; name: string | null; createdAt: number;

@@ -8,6 +8,7 @@ import { formatRelative, truncate } from '@/lib/format';
 import type {
   AgentChatResult,
   AgentMessage,
+  AgentRun,
   AgentSession,
   AgentToolInfo,
   AgentToolsResponse,
@@ -62,10 +63,16 @@ function AgentContent({ accountId }: { accountId: string | null }) {
     queryFn: () => api<{ messages: AgentMessage[] }>(`/api/agent/sessions/${encodeURIComponent(selectedSessionId!)}/messages?limit=200`),
     enabled: Boolean(selectedSessionId),
   });
+  const runsQuery = useQuery({
+    queryKey: ['agent', 'runs', accountId],
+    queryFn: () => api<{ runs: AgentRun[] }>(`/api/agent/runs?${accountId ? `accountId=${encodeURIComponent(accountId)}&` : ''}limit=20`),
+    enabled: Boolean(accountId),
+  });
 
   const refreshAgent = () => {
     void queryClient.invalidateQueries({ queryKey: ['agent', 'sessions'] });
     void queryClient.invalidateQueries({ queryKey: ['agent', 'messages'] });
+    void queryClient.invalidateQueries({ queryKey: ['agent', 'runs'] });
   };
   const chatMutation = useMutation({
     mutationFn: (payload: { conversationId: string; text: string; deliver: boolean; senderId?: string }) =>
@@ -348,6 +355,83 @@ function AgentContent({ accountId }: { accountId: string | null }) {
           scroll={{ x: 620 }}
         />
       </div>
+
+      {accountId ? (
+        <div className="wb-card wb-card-pad">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+            <strong>最近运行</strong>
+            <Button size="small" type="text" icon={<ReloadOutlined />} loading={runsQuery.isFetching} onClick={() => void runsQuery.refetch()}>
+              刷新
+            </Button>
+          </div>
+          {runsQuery.isLoading ? <LoadingBlock rows={3} /> : null}
+          {runsQuery.isError ? <ErrorState error={runsQuery.error} onRetry={() => void runsQuery.refetch()} /> : null}
+          {runsQuery.data ? (
+            <Table<AgentRun>
+              rowKey="id"
+              size="small"
+              pagination={false}
+              scroll={{ x: 820 }}
+              dataSource={runsQuery.data.runs}
+              locale={{ emptyText: '暂无 Agent 运行记录' }}
+              columns={[
+                {
+                  title: '时间',
+                  dataIndex: 'createdAt',
+                  width: 110,
+                  render: (value: number) => <span className="wb-muted">{formatRelative(value)}</span>,
+                },
+                {
+                  title: '状态',
+                  dataIndex: 'status',
+                  width: 96,
+                  render: (value: AgentRun['status']) => (
+                    <Tag
+                      color={value === 'completed' ? 'success' : value === 'failed' ? 'error' : value === 'running' ? 'processing' : 'default'}
+                      bordered={false}
+                      style={{ marginInlineEnd: 0 }}
+                    >
+                      {value}
+                    </Tag>
+                  ),
+                },
+                {
+                  title: '会话',
+                  dataIndex: 'conversationId',
+                  width: 170,
+                  render: (value: string, run) => (
+                    <div>
+                      <span className="wb-mono" style={{ wordBreak: 'break-all' }}>{value}</span>
+                      <div className="wb-muted" style={{ fontSize: 11 }}>{run.conversationType === 'group' ? '群聊' : '私聊'} · {run.steps} 步</div>
+                    </div>
+                  ),
+                },
+                {
+                  title: '输入 / 结果',
+                  key: 'summary',
+                  render: (_value, run) => (
+                    <div style={{ minWidth: 160 }}>
+                      <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{truncate(run.input, 120)}</div>
+                      <div className="wb-muted" style={{ fontSize: 12, marginTop: 2, wordBreak: 'break-word' }}>
+                        {run.error
+                          ? `错误：${truncate(run.error, 160)}`
+                          : run.deliveryError
+                            ? `回复入队失败：${truncate(run.deliveryError, 160)}`
+                            : run.reply
+                              ? truncate(run.reply, 160)
+                              : run.status === 'completed'
+                                ? '（空回复）'
+                                : run.status}
+                      </div>
+                      {run.outboxId ? <div className="wb-muted wb-mono" style={{ fontSize: 11 }}>outbox {run.outboxId}</div> : null}
+                    </div>
+                  ),
+                },
+              ]}
+            />
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }

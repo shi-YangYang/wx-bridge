@@ -195,6 +195,28 @@ export interface AgentChatResult {
   deliveryError?: string;
 }
 
+export interface AgentRun {
+  id: string;
+  sessionId: string;
+  accountId: string;
+  conversationId: string;
+  conversationType: 'private' | 'group';
+  senderId: string;
+  senderName: string | null;
+  input: string;
+  deliver: boolean;
+  messageId: string | null;
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  reply: string | null;
+  error: string | null;
+  outboxId: string | null;
+  deliveryError: string | null;
+  steps: number;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+}
+
 export interface ApiToken {
   id: string;
   name: string;

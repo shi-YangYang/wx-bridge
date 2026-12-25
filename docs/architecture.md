@@ -213,7 +213,7 @@ OneBot 事件由 `EventBus` 的入站 `message` 事件转换（`message.private`
 | `GET /api/agent/tools` | Agent 启用状态、provider/model 与工具定义 |
 | `POST /api/agent/chat` | 同步运行一次 Agent；可传 `deliver` 决定是否将最终回复入队 |
 | `GET /api/agent/sessions`、`GET /api/agent/sessions/:id/messages`、`POST /api/agent/sessions/:id/reset` | 会话列表、消息历史与删除重置 |
-| `GET /api/agent/runs/:id` | 单次运行状态与投递信息 |
+| `GET /api/agent/runs?accountId=&sessionId=&limit=`、`GET /api/agent/runs/:id` | 最近运行列表与单次运行状态/投递信息（控制台 Agent 页“最近运行”使用） |
 
 入站优先级为：内置命令 → AgentService → RuleService。Agent 在 provider 可用时只接受文本入站；群聊需 @，
 同一 `(accountId, conversationId)` 串行运行；最终回复（Markdown→微信纯文本、按 `content.maxChars` 分段）与 `wx_send_message`/`wx_send_image`/`wx_send_file` 工具都调用

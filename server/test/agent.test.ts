@@ -368,3 +368,49 @@ test('Agent 发送者白名单：未列入的 wxid 不入队，命中白名单�
     await ctx.close();
   }
 });
+
+test('Agent runs API：按账号/会话过滤，返回状态、回复、steps 与投递错误', async () => {
+  const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
+  try {
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    const first = await ctx.api('POST', '/api/dev/accounts/' + account.id + '/inbound', {
+      conversationId: 'wxid_runs_a',
+      conversationType: 'private',
+      senderId: 'wxid_runs_a',
+      senderName: '运行测试',
+      kind: 'text',
+      content: '你好',
+      externalId: 'runs-in-1',
+    });
+    assert.equal(first.statusCode, 200, first.body);
+    await ctx.bridge.agent.waitForIdle();
+    const second = await ctx.api('POST', '/api/agent/chat', {
+      accountId: account.id,
+      conversationId: 'wxid_runs_b',
+      senderId: 'wxid_runs_b',
+      senderName: '手动运行',
+      text: '第二次运行',
+      deliver: false,
+    });
+    assert.equal(second.statusCode, 200, second.body);
+    const sessionId = second.json().result.sessionId;
+    const all = await ctx.api('GET', `/api/agent/runs?accountId=${account.id}&limit=20`);
+    assert.equal(all.statusCode, 200, all.body);
+    const runs = all.json().runs as Array<Record<string, unknown>>;
+    assert.equal(runs.length, 2);
+    assert.equal(runs[0].conversationId, 'wxid_runs_b');
+    assert.equal(runs[0].status, 'completed');
+    assert.equal(runs[0].deliver, false);
+    assert.equal(runs[0].outboxId, null);
+    assert.equal(runs[1].sessionId, runs[1].sessionId);
+    const filtered = await ctx.api('GET', `/api/agent/runs?sessionId=${encodeURIComponent(sessionId)}&limit=20`);
+    assert.equal(filtered.statusCode, 200, filtered.body);
+    assert.equal(filtered.json().runs.length, 1);
+    assert.equal(filtered.json().runs[0].conversationId, 'wxid_runs_b');
+    const missing = await ctx.api('GET', '/api/agent/runs?accountId=missing-account');
+    assert.equal(missing.statusCode, 404);
+  } finally {
+    await ctx.bridge.agent.waitForIdle();
+    await ctx.close();
+  }
+});

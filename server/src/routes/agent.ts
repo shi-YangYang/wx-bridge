@@ -27,6 +27,19 @@ export function registerAgentRoutes(app: FastifyInstance, bridge: Bridge): void 
     };
   });
 
+  app.get('/api/agent/runs', async (request) => {
+    const query = request.query as Record<string, unknown>;
+    const accountId = queryString(query.accountId);
+    if (accountId) bridge.accounts.get(accountId);
+    return {
+      runs: bridge.agent.listRuns({
+        accountId,
+        sessionId: queryString(query.sessionId),
+        limit: queryInt(query.limit, 30, 1, 200),
+      }),
+    };
+  });
+
   app.get('/api/agent/sessions/:id/messages', async (request) => {
     const { id } = request.params as { id: string };
     const query = request.query as Record<string, unknown>;
