@@ -7,7 +7,7 @@ English | [简体中文](README.zh-CN.md)
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0c6f52.svg" alt="License: MIT"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Proprietary-0c6f52.svg" alt="License: wx-bridge Proprietary License"></a>
   <a href="package.json"><img src="https://img.shields.io/badge/node-%E2%89%A524-0c6f52.svg" alt="Node.js >= 24"></a>
   <a href="package.json"><img src="https://img.shields.io/badge/version-0.1.0-0c6f52.svg" alt="Version 0.1.0"></a>
 </p>
@@ -104,7 +104,7 @@ npm test             # server test suite (node:test + tsx, 46 tests)
 npm run typecheck    # server + web
 npm run build        # build web and server
 cd sidecars/wxauto && python3 -m unittest -v test_sidecar.py   # sidecar tests (9 tests)
-cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py  # native protocol sidecar tests (12 tests)
+cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py  # native protocol sidecar tests (13 tests)
 ```
 
 The spec-driven structure (`constitution/`, `specs/`, `.ai/`) is described in [AGENTS.md](AGENTS.md); the current spec lives at [`specs/spec-001-wx-bridge-core/`](specs/spec-001-wx-bridge-core/spec.md).
@@ -117,4 +117,8 @@ The spec-driven structure (`constitution/`, `specs/`, `.ai/`) is described in [A
 
 ## License
 
-[MIT](LICENSE)
+[wx-bridge Proprietary License](LICENSE) © 2026 小洋 / wx-bridge project. All rights reserved.
+
+Third-party components remain under their own licenses: the Agent WeChat daemon downloaded by
+[`scripts/install-agent-wechat.sh`](scripts/install-agent-wechat.sh) is MIT-licensed by its authors
+(see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)); npm dependencies retain their package licenses.

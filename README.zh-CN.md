@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0c6f52.svg" alt="License: MIT"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Proprietary-0c6f52.svg" alt="License: wx-bridge 自有许可"></a>
   <a href="package.json"><img src="https://img.shields.io/badge/node-%E2%89%A524-0c6f52.svg" alt="Node.js >= 24"></a>
   <a href="package.json"><img src="https://img.shields.io/badge/version-0.1.0-0c6f52.svg" alt="Version 0.1.0"></a>
 </p>
@@ -104,7 +104,7 @@ npm test             # 服务端自动化测试（node:test + tsx，46 项）
 npm run typecheck    # server + web 类型检查
 npm run build        # 构建 web 与 server
 cd sidecars/wxauto && python3 -m unittest -v test_sidecar.py   # sidecar 单测（9 项）
-cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py  # 原生协议 sidecar 单测（12 项）
+cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py  # 原生协议 sidecar 单测（13 项）
 ```
 
 规格驱动的项目结构（`constitution/`、`specs/`、`.ai/`）见仓库根目录 [AGENTS.md](AGENTS.md)；当前 Spec 为 [`specs/spec-001-wx-bridge-core/`](specs/spec-001-wx-bridge-core/spec.md)。
@@ -117,4 +117,8 @@ cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py  # 原生协�
 
 ## 许可证
 
-[MIT](LICENSE)
+[wx-bridge 自有许可协议](LICENSE) © 2026 小洋 / wx-bridge 项目。保留所有权利。
+
+第三方组件仍适用其各自许可：由 [`scripts/install-agent-wechat.sh`](scripts/install-agent-wechat.sh)
+下载的 Agent WeChat daemon 归其作者所有并采用 MIT 许可（见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）；
+npm 依赖保留各自包内的许可文件。

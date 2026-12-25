@@ -1,12 +1,14 @@
-# Agent WeChat 原生协议 sidecar（MIT）
+# Agent WeChat 原生协议 sidecar
 
 本目录是 wx-bridge 的第三个真实传输适配器，把
 [`thisnick/agent-wechat`](https://github.com/thisnick/agent-wechat) 的原生微信协议 CLI/daemon
 翻译成 [Sidecar Protocol v1](../../docs/sidecar-protocol.md)。协议实现不在 wx-bridge 核心内，
 也不依赖官方 ClawBot/iLink、付费协议云、Windows wxauto、DLL Hook 或 GUI 自动化。
 
-> Agent WeChat 是独立第三方 MIT 开源项目，不是腾讯官方产品；其协议代码与发布二进制版权归原作者，
-> 本项目只做适配和固定版本集成。请自行确认使用场景与微信平台规则。
+本目录内由 wx-bridge 编写的适配器、测试与文档适用仓库根目录的
+[wx-bridge 自有许可协议](../../LICENSE)；Agent WeChat 是独立第三方 MIT 开源项目，不是腾讯官方产品，
+其协议代码与发布二进制版权归原作者（Nick Yu and contributors），本项目只做适配和固定版本集成。
+请自行确认使用场景与微信平台规则。
 
 ## 固定版本
 
