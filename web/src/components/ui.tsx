@@ -8,7 +8,7 @@ import { errorMessage } from '@/lib/api';
 import { avatarColor, formatCountdown, formatPercent, formatShort, initialOf, RISK_TYPE_LABEL, STATUS_META } from '@/lib/format';
 import type { AccountStatus, RiskEvent, SeriesPoint } from '@/lib/types';
 
-export function PageHeader({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
+export function PageHeader({ title, description, actions }: { title: ReactNode; description?: ReactNode; actions?: ReactNode }) {
   return (
     <div className="wb-page-header">
       <div>

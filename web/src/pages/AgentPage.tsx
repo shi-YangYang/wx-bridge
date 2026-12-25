@@ -1,14 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, App, Button, Drawer, Input, Modal, Popconfirm, Spin, Switch, Tag, Tooltip } from 'antd';
+import { Alert, App, Button, Drawer, Modal, Popconfirm, Segmented, Spin, Switch, Tag, Tooltip } from 'antd';
 import {
   DeleteOutlined,
   HistoryOutlined,
-  InfoCircleOutlined,
   PlusOutlined,
-  ReloadOutlined,
-  SendOutlined,
-  ToolOutlined,
 } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import { formatClock, formatRelative, truncate } from '@/lib/format';
@@ -138,9 +134,8 @@ function AgentContent({ accountId }: { accountId: string | null }) {
   const [composerText, setComposerText] = useState('');
   const [deliver, setDeliver] = useState(false);
   const [newChatOpen, setNewChatOpen] = useState(false);
-  const [customConversationId, setCustomConversationId] = useState('');
-  const [toolsOpen, setToolsOpen] = useState(false);
-  const [runsOpen, setRunsOpen] = useState(false);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [detailTab, setDetailTab] = useState<'runs' | 'tools'>('runs');
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -238,13 +233,12 @@ function AgentContent({ accountId }: { accountId: string | null }) {
   };
 
   const openNewChat = () => {
-    setCustomConversationId('');
     setNewChatOpen(true);
   };
   const startConversation = (conversationId: string) => {
-    if (!conversationId.trim()) return;
+    if (!conversationId) return;
     setSelectedSessionId(null);
-    setNewConversationId(conversationId.trim());
+    setNewConversationId(conversationId);
     setComposerText('');
     setNewChatOpen(false);
   };
@@ -266,33 +260,28 @@ function AgentContent({ accountId }: { accountId: string | null }) {
   return (
     <>
       <PageHeader
-        title="Agent"
+        title={
+          <span className="wb-agent-heading">
+            Agent
+            <span className="wb-agent-status-inline">
+              <i className={`wb-live-dot ${canChat ? 'on' : ''}`} />
+              {toolsQuery.isLoading ? '连接中' : canChat ? '在线' : '未启用'}
+              {provider?.model ? <span className="wb-agent-model-inline">{provider.model}</span> : null}
+            </span>
+          </span>
+        }
         actions={
           <>
-            <Button icon={<ToolOutlined />} onClick={() => setToolsOpen(true)}>
-              工具 {tools.length ? `· ${tools.length}` : ''}
+            <Button icon={<HistoryOutlined />} onClick={() => setDetailOpen(true)}>详情</Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={openNewChat} disabled={!canChat}>
+              新对话
             </Button>
-            <Button icon={<HistoryOutlined />} onClick={() => setRunsOpen(true)}>
-              运行记录
-            </Button>
-            <Button icon={<ReloadOutlined />} loading={sessionsQuery.isFetching} onClick={() => { refreshAgent(); void toolsQuery.refetch(); }} aria-label="刷新" />
           </>
         }
       />
 
       <div className="wb-stack">
-        <div className="wb-agent-topbar">
-          <div className="wb-agent-state">
-            <span className={`wb-live-dot ${canChat ? 'on' : ''}`} />
-            <span className="wb-agent-state-title">{canChat ? 'Agent 在线' : 'Agent 未启用'}</span>
-            {provider?.model ? <span className="wb-agent-model">{provider.model}</span> : null}
-          </div>
-          <Button type="primary" icon={<PlusOutlined />} onClick={openNewChat} disabled={!canChat}>
-            新对话
-          </Button>
-        </div>
-
-        {!canChat ? (
+        {toolsQuery.isSuccess && !canChat ? (
           <Alert type="info" showIcon message="Agent 当前未启用，请先在服务端配置模型后重试。" />
         ) : null}
         {toolsQuery.isLoading ? <LoadingBlock rows={2} /> : null}
@@ -312,7 +301,7 @@ function AgentContent({ accountId }: { accountId: string | null }) {
               ) : sessions.length === 0 ? (
                 <div className="wb-agent-no-sessions">
                   <div>还没有对话</div>
-                  <Button type="link" onClick={openNewChat} disabled={!canChat}>开始新对话</Button>
+                  <div className="wb-agent-no-sessions-sub">点击右上角「新对话」开始</div>
                 </div>
               ) : (
                 sessions.map((session) => {
@@ -391,7 +380,7 @@ function AgentContent({ accountId }: { accountId: string | null }) {
                     <div className="wb-agent-hello">
                       <EntityAvatar name={activeName || activeConversationId} seed={activeConversationId} size={58} accountId={accountId} kind={contactKind} target={activeConversationId} />
                       <div className="wb-agent-hello-title">和 {activeName} 开始一段新对话</div>
-                      <div className="wb-agent-hello-sub">可以直接提问，也可以让 Agent 帮你查看或发送微信消息。</div>
+                      <div className="wb-agent-hello-sub">在下方输入消息开始聊天。</div>
                     </div>
                   ) : null}
                   {selectedSessionId && !messagesQuery.isLoading && displayItems.length === 0 ? (
@@ -467,9 +456,8 @@ function AgentContent({ accountId }: { accountId: string | null }) {
                     leftExtra={
                       <div className="wb-agent-deliver">
                         <Switch size="small" checked={deliver} onChange={setDeliver} disabled={!canChat || chatMutation.isPending} />
-                        <span>同步发送到微信</span>
-                        <Tooltip title="开启后，Agent 的回复会进入发送队列并按微信发送规则投递；关闭则只在控制台查看。">
-                          <InfoCircleOutlined className="wb-agent-info" />
+                        <Tooltip title="开启后，Agent 的回复会发送到微信；关闭则只在控制台查看。">
+                          <span className="wb-agent-deliver-label">同步发送到微信</span>
                         </Tooltip>
                       </div>
                     }
@@ -478,12 +466,8 @@ function AgentContent({ accountId }: { accountId: string | null }) {
               </>
             ) : (
               <div className="wb-agent-empty">
-                <div className="wb-agent-empty-icon"><SendOutlined /></div>
-                <div className="wb-agent-empty-title">想聊点什么？</div>
-                <div className="wb-agent-empty-sub">选择一个微信会话，让 Agent 帮你处理消息。</div>
-                <Button type="primary" icon={<PlusOutlined />} onClick={openNewChat} disabled={!canChat}>
-                  开始新对话
-                </Button>
+                <div className="wb-agent-empty-title">选择一个会话开始聊天</div>
+                <div className="wb-agent-empty-sub">点击右上角「新对话」选择微信会话。</div>
               </div>
             )}
           </section>
@@ -492,17 +476,17 @@ function AgentContent({ accountId }: { accountId: string | null }) {
 
       <Modal
         open={newChatOpen}
-        title="开始新对话"
+        title="选择会话"
         footer={null}
         onCancel={() => setNewChatOpen(false)}
         destroyOnHidden
-        width={520}
+        width={480}
       >
         <div className="wb-agent-picker">
           {conversationsQuery.isLoading ? (
             <div className="wb-center-pad"><Spin /></div>
           ) : conversations.length === 0 ? (
-            <div className="wb-agent-picker-empty">还没有微信会话，可以先在下面输入会话 ID。</div>
+            <div className="wb-agent-picker-empty">暂无微信会话，请先在微信中同步会话。</div>
           ) : (
             conversations.map((item) => (
               <button type="button" key={item.conversationId} className="wb-agent-picker-item" onClick={() => startConversation(item.conversationId)}>
@@ -514,64 +498,59 @@ function AgentContent({ accountId }: { accountId: string | null }) {
               </button>
             ))
           )}
-          <div className="wb-agent-picker-custom">
-            <Input
-              value={customConversationId}
-              onChange={(event) => setCustomConversationId(event.target.value)}
-              placeholder="或输入会话 ID（如 filehelper）"
-              onPressEnter={() => startConversation(customConversationId)}
-            />
-            <Button onClick={() => startConversation(customConversationId)} disabled={!customConversationId.trim()}>开始</Button>
-          </div>
         </div>
       </Modal>
 
-      <Drawer open={toolsOpen} onClose={() => setToolsOpen(false)} title={`Agent 工具（${tools.length}）`} width={540}>
-        {toolsQuery.isLoading ? <Spin /> : toolsQuery.isError ? <ErrorState error={toolsQuery.error} onRetry={() => void toolsQuery.refetch()} /> : (
-          <div className="wb-tool-list">
-            {tools.map((tool) => (
-              <div className="wb-tool-item" key={tool.name}>
-                <div className="wb-tool-item-head">
-                  <div>
-                    <div className="wb-tool-title">{TOOL_TITLES[tool.name] || tool.name}</div>
-                    <div className="wb-tool-code">{tool.name}</div>
-                  </div>
-                  <Tag bordered={false} color={tool.source === 'wx-bridge' ? 'cyan' : 'purple'}>{tool.source === 'wx-bridge' ? '微信能力' : '基础工具'}</Tag>
-                </div>
-                <div className="wb-tool-desc">{tool.description}</div>
-              </div>
-            ))}
-          </div>
-        )}
-      </Drawer>
-
-      <Drawer open={runsOpen} onClose={() => setRunsOpen(false)} title="运行记录" width={560}>
-        {runsQuery.isLoading ? <Spin /> : runsQuery.isError ? <ErrorState error={runsQuery.error} onRetry={() => void runsQuery.refetch()} /> : toolLogs.length === 0 ? (
-          <EmptyState title="暂无运行记录" description="发送消息后，这里会显示每次运行的结果。" />
-        ) : (
-          <div className="wb-run-list">
-            {toolLogs.map((run) => {
-              const status = RUN_STATUS[run.status];
-              const name = nameFor(run.conversationId, run.senderName);
-              return (
-                <div className="wb-run-item" key={run.id}>
-                  <div className="wb-run-head">
-                    <div className="wb-run-person">
-                      <EntityAvatar name={name} seed={run.conversationId} size={34} accountId={accountId} kind={run.conversationType === 'group' ? 'group' : 'contact'} target={run.conversationId} />
-                      <div>
-                        <div className="wb-run-name">{name}</div>
-                        <div className="wb-run-time">{formatRelative(run.createdAt)}</div>
+      <Drawer open={detailOpen} onClose={() => setDetailOpen(false)} title="Agent 详情" width={520}>
+        <Segmented
+          className="wb-agent-detail-tabs"
+          block
+          value={detailTab}
+          onChange={(value) => setDetailTab(value as 'runs' | 'tools')}
+          options={[
+            { label: '运行记录', value: 'runs' },
+            { label: `工具${tools.length ? ` · ${tools.length}` : ''}`, value: 'tools' },
+          ]}
+        />
+        {detailTab === 'runs' ? (
+          runsQuery.isLoading ? <Spin /> : runsQuery.isError ? <ErrorState error={runsQuery.error} onRetry={() => void runsQuery.refetch()} /> : toolLogs.length === 0 ? (
+            <EmptyState title="暂无运行记录" description="发送消息后，这里会显示每次运行的结果。" />
+          ) : (
+            <div className="wb-run-list">
+              {toolLogs.map((run) => {
+                const status = RUN_STATUS[run.status];
+                const name = nameFor(run.conversationId, run.senderName);
+                return (
+                  <div className="wb-run-item" key={run.id}>
+                    <div className="wb-run-head">
+                      <div className="wb-run-person">
+                        <EntityAvatar name={name} seed={run.conversationId} size={34} accountId={accountId} kind={run.conversationType === 'group' ? 'group' : 'contact'} target={run.conversationId} />
+                        <div>
+                          <div className="wb-run-name">{name}</div>
+                          <div className="wb-run-time">{formatRelative(run.createdAt)}</div>
+                        </div>
                       </div>
+                      <Tag color={status.color} bordered={false}>{status.label}</Tag>
                     </div>
-                    <Tag color={status.color} bordered={false}>{status.label}</Tag>
+                    <div className="wb-run-input">{truncate(run.input, 160)}</div>
+                    {run.reply ? <div className="wb-run-reply">{truncate(run.reply, 200)}</div> : null}
+                    {run.error || run.deliveryError ? <div className="wb-run-error">{truncate(run.error || run.deliveryError || '', 180)}</div> : null}
                   </div>
-                  <div className="wb-run-input">{truncate(run.input, 160)}</div>
-                  {run.reply ? <div className="wb-run-reply">{truncate(run.reply, 200)}</div> : null}
-                  {run.error || run.deliveryError ? <div className="wb-run-error">{truncate(run.error || run.deliveryError || '', 180)}</div> : null}
+                );
+              })}
+            </div>
+          )
+        ) : (
+          toolsQuery.isLoading ? <Spin /> : toolsQuery.isError ? <ErrorState error={toolsQuery.error} onRetry={() => void toolsQuery.refetch()} /> : (
+            <div className="wb-tool-list">
+              {tools.map((tool) => (
+                <div className="wb-tool-item" key={tool.name}>
+                  <div className="wb-tool-title">{TOOL_TITLES[tool.name] || tool.name}</div>
+                  <div className="wb-tool-desc">{tool.description}</div>
                 </div>
-              );
-            })}
-          </div>
+              ))}
+            </div>
+          )
         )}
       </Drawer>
     </>

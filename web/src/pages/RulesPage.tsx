@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Button, Form, Input, InputNumber, Modal, Popconfirm, Select, Switch, Table, Tag, Tooltip } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { PlusOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { ExperimentOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import { MATCH_TYPE_LABEL, SCOPE_LABEL, truncate } from '@/lib/format';
 import type { ConversationSummary, Rule, RuleInput, RuleMatchType, RuleScope } from '@/lib/types';
@@ -45,6 +45,7 @@ export function RulesPage() {
   const queryClient = useQueryClient();
   const { selectedId } = useAppState();
   const [modalOpen, setModalOpen] = useState(false);
+  const [tryOpen, setTryOpen] = useState(false);
   const [editing, setEditing] = useState<Rule | null>(null);
   const [tryText, setTryText] = useState('');
   const [tryScope, setTryScope] = useState<'private' | 'group'>('private');
@@ -62,7 +63,7 @@ export function RulesPage() {
     () =>
       (conversationsQuery.data?.conversations ?? []).map((item) => ({
         value: item.conversationId,
-        label: `${item.name} · ${item.conversationId}`,
+        label: item.name,
       })),
     [conversationsQuery.data],
   );
@@ -226,79 +227,18 @@ export function RulesPage() {
         title="自动回复"
         description="收到匹配的消息时自动回复。多个规则按优先级从小到大依次尝试，被冷却或上限节流的规则会跳过，由下一条可回复规则接替。"
         actions={
-          <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-            新建规则
-          </Button>
+          <>
+            <Button icon={<ExperimentOutlined />} onClick={() => setTryOpen(true)} disabled={!selectedId}>
+              试跑
+            </Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+              新建规则
+            </Button>
+          </>
         }
       />
 
       <div className="wb-stack">
-        <div className="wb-card wb-tryout">
-          <div className="wb-card-head" style={{ marginBottom: 10 }}>
-            <div>
-              <div className="wb-card-title">规则试跑</div>
-              <div className="wb-card-hint">
-                复用当前账号的昵称、时区与策略模拟线上匹配：群聊默认需输入含 @机器人昵称 的完整消息，{'{{account}}'} 等模板变量按真实账号渲染；不发送、不计入冷却与上限。
-              </div>
-            </div>
-          </div>
-          <div className="wb-tryout-row">
-            <Input
-              style={{ flex: '1 1 320px' }}
-              value={tryText}
-              onChange={(event) => {
-                setTryText(event.target.value);
-                setTryResult(null);
-              }}
-              placeholder="输入一条消息，例如：在吗 或 @小桥 在吗"
-              allowClear
-              onPressEnter={runTest}
-            />
-            <Select
-              value={tryScope}
-              onChange={(value) => {
-                setTryScope(value);
-                setTryConversationId(undefined);
-                setTryResult(null);
-              }}
-              style={{ width: 108 }}
-              options={[
-                { value: 'private', label: '私聊' },
-                { value: 'group', label: '群聊' },
-              ]}
-            />
-            <Select
-              value={tryConversationId}
-              onChange={(value) => {
-                setTryConversationId(value);
-                setTryResult(null);
-              }}
-              allowClear
-              showSearch
-              optionFilterProp="label"
-              placeholder="不限会话（可选）"
-              style={{ width: 208 }}
-              options={conversationOptions}
-              disabled={conversationOptions.length === 0}
-            />
-            <Button onClick={runTest} loading={testMutation.isPending} disabled={!tryText.trim() || !selectedId}>
-              测试匹配
-            </Button>
-          </div>
-          {tryResult ? (
-            <div className={`wb-tryout-result ${tryResult.matched ? 'hit' : ''}`}>
-              {tryResult.matched ? (
-                <>
-                  命中规则 <strong>{tryResult.matched.name}</strong>（{MATCH_TYPE_LABEL[tryResult.matched.matchType]}）→ 回复：
-                  <strong>{tryResult.reply ?? '（渲染结果为空，不会发送）'}</strong>
-                </>
-              ) : (
-                tryResult.note ?? '没有启用的规则命中这条消息。'
-              )}
-            </div>
-          ) : null}
-        </div>
-
         {rulesQuery.isLoading ? (
           <LoadingBlock rows={5} />
         ) : rulesQuery.error ? (
@@ -308,12 +248,7 @@ export function RulesPage() {
             <EmptyState
               icon={<ThunderboltOutlined />}
               title="还没有自动回复规则"
-              description="创建一条关键词规则，例如收到「在吗」时回复「在的，{{nickname}}」。回复会先进入发送队列，再按额度与间隔发送。"
-              action={
-                <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-                  新建规则
-                </Button>
-              }
+              description="点击右上角「新建规则」，收到匹配消息时会自动回复。"
             />
           </div>
         ) : (
@@ -329,6 +264,72 @@ export function RulesPage() {
           </div>
         )}
       </div>
+
+      <Modal
+        open={tryOpen}
+        title="规则试跑"
+        footer={null}
+        onCancel={() => setTryOpen(false)}
+        destroyOnHidden
+        width={620}
+      >
+        <div className="wb-tryout-dialog">
+          <div className="wb-tryout-desc">模拟一条消息，查看会命中哪条规则，不会真的发送。</div>
+          <Input
+            value={tryText}
+            onChange={(event) => {
+              setTryText(event.target.value);
+              setTryResult(null);
+            }}
+            placeholder="输入一条消息，例如：在吗 或 @小桥 在吗"
+            allowClear
+            onPressEnter={runTest}
+          />
+          <div className="wb-tryout-row">
+            <Select
+              value={tryScope}
+              onChange={(value) => {
+                setTryScope(value);
+                setTryConversationId(undefined);
+                setTryResult(null);
+              }}
+              style={{ width: 104 }}
+              options={[
+                { value: 'private', label: '私聊' },
+                { value: 'group', label: '群聊' },
+              ]}
+            />
+            <Select
+              value={tryConversationId}
+              onChange={(value) => {
+                setTryConversationId(value);
+                setTryResult(null);
+              }}
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              placeholder="不限会话（可选）"
+              style={{ flex: 1, minWidth: 180 }}
+              options={conversationOptions}
+              disabled={conversationOptions.length === 0}
+            />
+            <Button type="primary" onClick={runTest} loading={testMutation.isPending} disabled={!tryText.trim() || !selectedId}>
+              测试匹配
+            </Button>
+          </div>
+          {tryResult ? (
+            <div className={`wb-tryout-result ${tryResult.matched ? 'hit' : ''}`}>
+              {tryResult.matched ? (
+                <>
+                  命中 <strong>{tryResult.matched.name}</strong> → <strong>{tryResult.reply ?? '（渲染结果为空，不会发送）'}</strong>
+                </>
+              ) : (
+                tryResult.note ?? '没有启用的规则命中这条消息。'
+              )}
+            </div>
+          ) : null}
+        </div>
+      </Modal>
 
       <RuleModal
         open={modalOpen}
