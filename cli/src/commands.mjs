@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { CLI_VERSION, loadConfig, readSecret, saveConfig } from './config.mjs';
 import { startLoginPage } from './login-page.mjs';
 import {
@@ -25,6 +26,7 @@ const BOOLEAN_FLAGS = new Set([
   'follow',
   'no-qr',
   'no-saved',
+  'no-self',
   'help',
   'version',
 ]);
@@ -101,6 +103,12 @@ export function formatMessageLine(message) {
     `${formatTime(message.createdAt)}  ${arrow}  ${peer}  ${sender}${self}  [${message.kind}]` +
     `${message.content ? `  ${truncate(message.content)}` : ''}`
   );
+}
+
+/** 用户目录的人类可读格式：wxid 为主，昵称与统计信息为辅。 */
+export function formatUserLine(user) {
+  const last = user.lastMessageAt ?? user.lastSeenAt;
+  return `${user.wxid}${user.isSelf ? ' [self]' : ''}  ${user.nickname || '-'}  messages=${user.messageCount}  last=${formatTime(last)}`;
 }
 
 function accountDisplayName(account) {
@@ -479,6 +487,60 @@ async function cmdMessages(config, flags) {
   return 0;
 }
 
+async function cmdUsers(config, flags) {
+  if (!(await pingCore(config))) throw new Error('wx-bridge 核心未运行，请先运行 `wx-bridge up`。');
+  const query = new URLSearchParams();
+  query.set('limit', String(Math.min(500, Math.max(1, Number(flags.limit || 100)))));
+  if (flags.search && flags.search !== true) query.set('search', String(flags.search));
+  if (flags['no-self']) query.set('includeSelf', '0');
+  const { json } = await adminApi(config, `/api/users?${query.toString()}`);
+  const users = json?.users || [];
+  if (flags.json) {
+    out(JSON.stringify(users, null, 2));
+    return 0;
+  }
+  for (const user of users) out(formatUserLine(user));
+  if (users.length === 0) out('暂无用户记录（收到或发送消息后自动建立 wxid 用户目录）');
+  return 0;
+}
+
+async function cmdDb(config, positionals) {
+  const action = positionals[1] || 'info';
+  const file = path.join(config.core.dataDir, 'wx-bridge.sqlite');
+  if (action === 'path') {
+    out(file);
+    return 0;
+  }
+  if (action !== 'info') throw new Error('用法：wx-bridge db [path|info]');
+  if (!fs.existsSync(file)) throw new Error(`数据库不存在：${file}（先运行 wx-bridge up）`);
+  let db;
+  try {
+    db = new DatabaseSync(file, { readOnly: true });
+  } catch {
+    db = new DatabaseSync(file);
+  }
+  try {
+    const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+    out(`SQLite 数据库：${file}`);
+    out(`schema_version：${version}`);
+    for (const table of ['accounts', 'users', 'contacts', 'messages', 'rules', 'outbox', 'api_tokens', 'webhooks', 'risk_events']) {
+      try {
+        const row = db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get();
+        out(`${table}：${row?.c ?? 0}`);
+      } catch {
+        // 旧库可能还没有新表；忽略
+      }
+    }
+  } finally {
+    try {
+      db.close();
+    } catch {
+      // 忽略
+    }
+  }
+  return 0;
+}
+
 async function cmdChats(config, flags) {
   const result = await wxJson(config, ['chats', 'list', '--limit', String(Math.min(300, Math.max(1, Number(flags.limit || 100))))], {
     timeoutMs: 15000,
@@ -603,6 +665,8 @@ function printHelp() {
   down                  停止由 CLI 启动的 sidecar / 核心 / daemon
   send <会话ID> <文本>  经 outbox + Governor 发送文本并等待结果
   messages              查看消息（--to <会话ID> --limit <数量> --json）
+  users                 查看自有 SQLite 用户目录（wxid 为主，--no-self / --search / --limit / --json）
+  db [path|info]        查看自有 SQLite 数据库路径/表统计
   chats                 查看 Agent WeChat 会话与名称
   rules [list|add|remove]
                         查看 / 创建 / 删除自动回复规则
@@ -615,6 +679,8 @@ function printHelp() {
   wx-bridge login
   wx-bridge status
   wx-bridge chats
+  wx-bridge users --no-self
+  wx-bridge db info
   wx-bridge rules add ping ping "pong from wx-bridge（{{time}}）" --scope private
   wx-bridge send filehelper "你好，这是 CLI 发出的消息"
   wx-bridge messages --to filehelper --limit 10
@@ -651,6 +717,10 @@ export async function run(argv) {
     case 'messages':
     case 'msgs':
       return cmdMessages(config, flags);
+    case 'users':
+      return cmdUsers(config, flags);
+    case 'db':
+      return cmdDb(config, positionals);
     case 'chats':
       return cmdChats(config, flags);
     case 'rules':

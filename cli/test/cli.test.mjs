@@ -7,7 +7,7 @@ import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, saveConfig, readSecret } from '../src/config.mjs';
-import { formatMessageLine, parseArgv } from '../src/commands.mjs';
+import { formatMessageLine, formatUserLine, parseArgv } from '../src/commands.mjs';
 import { parseJsonOutput } from '../src/runtime.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -76,6 +76,26 @@ test('formatMessageLine：wxid 与会话 ID 为主标识，昵称仅作括号辅
     content: '同样能区分',
   });
   assert.match(oldGroup, /123@chatroom  wxid_member_a（阿明）/);
+});
+
+test('formatUserLine：wxid 主显示，昵称/消息数/最近时间为辅', () => {
+  const line = formatUserLine({
+    wxid: 'wxid_member_a',
+    nickname: '阿明',
+    isSelf: false,
+    messageCount: 3,
+    lastMessageAt: 1798169005000,
+  });
+  assert.match(line, /^wxid_member_a {2}阿明 {2}messages=3 {2}last=/);
+  const self = formatUserLine({
+    wxid: 'wxid_self',
+    nickname: null,
+    isSelf: true,
+    messageCount: 1,
+    lastSeenAt: 1798169005000,
+    lastMessageAt: null,
+  });
+  assert.match(self, /^wxid_self \[self\] {2}- {2}messages=1/);
 });
 
 test('loadConfig：在私有目录创建配置和 600 secret，重复加载保持原值', () => {
@@ -204,4 +224,15 @@ test('CLI help/version 可离线运行', () => {
   const version = spawnSync(process.execPath, [cliBin, 'version'], { env: envWithTemp, encoding: 'utf8', timeout: 10000 });
   assert.equal(version.status, 0);
   assert.match(version.stdout, /wx-bridge 0\.1\.0/);
+});
+
+test('CLI db path 在未启动核心时也能显示自有 SQLite 路径', () => {
+  const { env, root } = tempEnv();
+  const result = spawnSync(process.execPath, [cliBin, 'db', 'path'], {
+    env: { ...process.env, ...env },
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(result.stdout.trim(), `${env.WX_BRIDGE_CLI_DATA_DIR}/core/wx-bridge.sqlite`);
 });

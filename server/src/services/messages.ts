@@ -9,10 +9,11 @@ import type {
   Message,
   MessageDirection,
   MessageKind,
+  UserIdentity,
 } from '../domain/types.js';
 import type { Db } from '../db/index.js';
 import type { EventBus } from './events.js';
-import { mapContact, mapMessage, type Row } from './mappers.js';
+import { mapContact, mapMessage, mapUserIdentity, type Row } from './mappers.js';
 
 const MESSAGE_KINDS: readonly MessageKind[] = ['text', 'image', 'file', 'voice', 'video', 'other'];
 
@@ -37,6 +38,13 @@ export interface ListMessagesOptions {
   search?: string;
   since?: number;
   before?: number;
+  limit?: number;
+}
+
+export interface ListUsersOptions {
+  accountId: string;
+  search?: string;
+  includeSelf?: boolean;
   limit?: number;
 }
 
@@ -186,6 +194,26 @@ export class MessageService {
 
   listContacts(accountId: string) {
     return (this.db.prepare('SELECT * FROM contacts WHERE account_id = ? ORDER BY updated_at DESC').all(accountId) as Row[]).map(mapContact);
+  }
+
+  /** 自有用户目录（由 messages 触发器维护，按 wxid 唯一归并）。 */
+  listUsers(options: ListUsersOptions): UserIdentity[] {
+    const where = ['account_id = ?'];
+    const params: (string | number)[] = [options.accountId];
+    if (options.includeSelf === false) where.push('is_self = 0');
+    if (options.search) {
+      const escaped = options.search.replace(/[\\%_]/g, (m) => `\\${m}`);
+      where.push("(wxid LIKE ? ESCAPE '\\' OR nickname LIKE ? ESCAPE '\\')");
+      params.push(`%${escaped}%`, `%${escaped}%`);
+    }
+    const limit = Math.min(Math.max(1, options.limit ?? 100), 500);
+    const rows = this.db.prepare(`
+      SELECT * FROM users
+      WHERE ${where.join(' AND ')}
+      ORDER BY COALESCE(last_message_at, last_seen_at) DESC, message_count DESC, wxid ASC
+      LIMIT ?
+    `).all(...params, limit) as Row[];
+    return rows.map(mapUserIdentity);
   }
 
   findById(id: string): Message | null {

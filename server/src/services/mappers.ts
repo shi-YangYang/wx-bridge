@@ -6,6 +6,7 @@ import type {
   OutboxItem,
   RiskEvent,
   Rule,
+  UserIdentity,
   Webhook,
   WebhookDelivery,
 } from '../domain/types.js';
@@ -53,6 +54,19 @@ export function mapContact(row: Row): Contact {
     kind: row.kind as Contact['kind'],
     memberCount: (row.member_count as number | null) ?? null,
     updatedAt: Number(row.updated_at),
+  };
+}
+
+export function mapUserIdentity(row: Row): UserIdentity {
+  return {
+    accountId: row.account_id as string,
+    wxid: row.wxid as string,
+    nickname: (row.nickname as string | null) ?? null,
+    isSelf: Boolean(row.is_self),
+    firstSeenAt: Number(row.first_seen_at),
+    lastSeenAt: Number(row.last_seen_at),
+    lastMessageAt: (row.last_message_at as number | null) ?? null,
+    messageCount: Number(row.message_count),
   };
 }
 

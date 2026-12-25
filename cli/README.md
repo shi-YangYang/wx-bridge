@@ -62,6 +62,8 @@ npm run cli -- down    # 停止由 CLI 启动的服务
 | `wx-bridge down` / `stop` | 停止由 CLI 启动的 sidecar、核心、daemon（清理 pid 文件）。 |
 | `wx-bridge send <会话ID> <文本...>` | 经 Bot API 入队，轮询 outbox 到终态并打印结果；支持 `--no-wait`、`--timeout <秒>`、`--idempotency-key <key>`。 |
 | `wx-bridge messages [--to <会话ID>] [--limit 20] [--json]` | 查看消息记录（时间、方向、会话、发送者、isSelf、类型、内容）。 |
+| `wx-bridge users [--no-self] [--search <文本>] [--limit 100] [--json]` | 查看自有 SQLite 用户目录：按 wxid 唯一归并用户，显示昵称、消息数与最近消息时间。 |
+| `wx-bridge db [path\|info]` | 查看自有 SQLite 数据库文件路径，或 schema 版本与各表行数。 |
 | `wx-bridge chats [--limit 100] [--json]` | 通过 Agent WeChat 查询会话与显示名称（群聊名称会解析为真实群名）。 |
 | `wx-bridge rules [list]` | 查看自动回复规则。 |
 | `wx-bridge rules list` | 列出规则。 |
@@ -74,6 +76,8 @@ npm run cli -- down    # 停止由 CLI 启动的服务
 
 ```bash
 npm run cli -- chats
+npm run cli -- users --no-self
+npm run cli -- db info
 npm run cli -- send filehelper "你好，这是 CLI 发出的消息"
 npm run cli -- messages --to filehelper --limit 5
 npm run cli -- rules add ping ping "pong from wx-bridge（{{time}}）" --scope private
@@ -93,6 +97,23 @@ npm run cli -- logs sidecar --follow
 - 昵称/备注可以重复、修改或为空的成员，不会影响按 `senderId` 归并用户；非好友成员查不到昵称时仅显示 wxid。
 
 如果后续加入用户级白名单、偏好、记忆或按人限流，应以 `(accountId, senderId)` 为键，昵称只做展示缓存，绝不能当作用户主键。当前规则引擎的 `{{nickname}}` 仍只是回复文案的显示变量。
+
+## 自有 SQLite 数据库
+
+wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
+`~/.local/share/wx-bridge/core/wx-bridge.sqlite`（WAL 模式，使用 Node 24 内置 `node:sqlite`，
+启用了外键与 `busy_timeout=5000`）；Agent WeChat 自己的 profile/数据库只作为协议端数据，
+不用于我们的业务查询或用户识别。
+
+- schema 由 `PRAGMA user_version` 驱动迁移，当前版本为 **3**；
+- 核心表：`accounts`、`users`、`contacts`、`messages`、`rules`、`rule_hits`、`rule_once`、
+  `outbox`、`api_tokens`、`webhooks`、`webhook_deliveries`、`risk_events`、`settings`；
+- `users` 是自有用户目录，主键 `(account_id, wxid)`：`nickname` 是可变的显示缓存，
+  `is_self`、`first_seen_at`、`last_seen_at`、`last_message_at`、`message_count` 均由消息自动维护；
+- 迁移 v3 会从已有 `messages` 回填 `users`，并创建 `AFTER INSERT ON messages` 触发器；
+  后续无论入站、回声还是出站写入，都会按 wxid 归并，不会按昵称拆分用户；
+- `wx-bridge users` 查看用户目录，`wx-bridge db info` 查看 schema 版本与表行数，
+  `wx-bridge db path` 打印数据库文件路径；备份时请同时保留 `-wal`/`-shm` 文件。
 
 ## 配置、数据与登录保存位置
 
@@ -135,9 +156,9 @@ npm run cli -- logs sidecar --follow
 ## 测试
 
 ```bash
-npm run test:cli     # 6 项 CLI 测试（参数解析、wxid 主显示格式、私有配置、fake 核心发送集成、help/version）
+npm run test:cli     # 8 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置、fake 核心发送集成、db path、help/version）
 cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py   # 13 项 sidecar 测试
-npm test             # 46 项服务端测试
+npm test             # 48 项服务端测试（新增 users 迁移/触发器/API 测试）
 npm run typecheck
 ```
 

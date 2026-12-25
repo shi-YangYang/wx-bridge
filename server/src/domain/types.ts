@@ -44,6 +44,18 @@ export interface Contact {
   updatedAt: number;
 }
 
+/** 自有 SQLite 用户目录：wxid 是主键，昵称/备注仅为显示辅助。 */
+export interface UserIdentity {
+  accountId: string;
+  wxid: string;
+  nickname: string | null;
+  isSelf: boolean;
+  firstSeenAt: number;
+  lastSeenAt: number;
+  lastMessageAt: number | null;
+  messageCount: number;
+}
+
 export interface Message {
   id: string;
   accountId: string;

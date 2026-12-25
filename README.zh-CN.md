@@ -25,6 +25,7 @@ wx-bridge（微信桥）是一个自托管的个人微信机器人桥接服务�
 - **防封发送治理**：所有外发必须经过 outbox → Governor；三级频率限额、会话间隔与回复窗口、拟人打字延迟与随机抖动、免打扰时段、新号养号爬坡、重复内容与跨会话群发拦截、风控熔断（1h → 4h → 16h → 24h）与随时暂停。
 - **中文管理控制台**：概览、消息、自动回复、发送队列、风控中心、账号、接入。
 - **可审计**：每条外发都有状态与原因；风控事件、Webhook 投递、消息历史保存在本地 SQLite。
+- **自有 SQLite 用户目录**：核心数据库维护以 `(account_id, wxid)` 为主键的 `users` 表（昵称只是可变显示缓存），由消息触发器自动维护，并提供 `wx-bridge users` / `db info` 命令。
 
 ## 快速开始
 
@@ -116,10 +117,10 @@ curl -X POST http://127.0.0.1:8787/api/v1/messages \
 
 ```bash
 npm run dev          # 服务端 :8787 + Vite :5173
-npm test             # 服务端自动化测试（node:test + tsx，46 项）
+npm test             # 服务端自动化测试（node:test + tsx，48 项）
 npm run typecheck    # server + web 类型检查
 npm run build        # 构建 web 与 server
-npm run test:cli     # CLI 测试（6 项）
+npm run test:cli     # CLI 测试（8 项）
 cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py  # 原生协议 sidecar 单测（13 项）
 ```
 

@@ -18,7 +18,8 @@
 | 离线/重连/重启恢复、风控熔断、会话失效 | **未执行** | 自动化测试覆盖核心逻辑；真实微信环境未主动触发 |
 | CLI 持久化配置与登录态（`wx-bridge down` → `up`） | **已通过** | 数据迁移到 CLI 的 XDG 私有目录后，执行 `down` 停止三层本地服务，再执行 `up` 约 2.1 秒恢复在线，未重新扫码；`status` 显示核心/原生协议/sidecar/微信账号均在线 |
 | CLI 真实发送（`wx-bridge send`） | **已通过** | 11:37:20 通过 CLI 入队并发往文件传输助手，outbox `status=sent, reason=proactive, attempts=1`；`wx-bridge messages` 显示发出记录与协议端回声；`chats`、`rules`、`logs` 命令均可用 |
-| 服务端自动化测试 | **已通过（基线）** | 46 项服务端测试；CLI 6 项测试；`npm run typecheck` 通过（见根目录 README） |
+| 自有 SQLite `users` 用户目录 | **已通过** | 迁移 v3 已在真实核心库执行：`schema_version=3`，从现有消息回填并按 `(account_id, wxid)` 归并出 4 个身份（含自己）；`wx-bridge users` 与 `db info` 可用；昵称改名/同名不拆分 wxid |
+| 服务端自动化测试 | **已通过（基线）** | 48 项服务端测试（新增 users 迁移/触发器/API 2 项）；CLI 8 项测试；`npm run typecheck` 通过（见根目录 README） |
 | Agent WeChat sidecar 单元测试 | **已通过** | 13 项：假 `wx` CLI 调用契约、消息/回声映射、群 @ 补全、群名称回退、错误分类、SSE、HTTP 鉴权与 503、发送校验 |
 
 ### 本轮真机测试环境

@@ -168,4 +168,54 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE webhook_deliveries ADD COLUMN next_attempt_at INTEGER;
   CREATE INDEX idx_webhook_deliveries_due ON webhook_deliveries(status, next_attempt_at);
   `,
+  `
+  -- 自有用户目录：wxid 是稳定主键，昵称/备注只作显示缓存；由消息写入自动维护。
+  CREATE TABLE users (
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    wxid TEXT NOT NULL,
+    nickname TEXT,
+    is_self INTEGER NOT NULL DEFAULT 0,
+    first_seen_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    last_message_at INTEGER,
+    message_count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (account_id, wxid)
+  );
+  CREATE INDEX idx_users_last_message ON users(account_id, last_message_at DESC);
+
+  -- 从已有消息回填用户目录（迁移前已入库的数据不丢）。
+  INSERT INTO users (account_id, wxid, nickname, is_self, first_seen_at, last_seen_at, last_message_at, message_count)
+  SELECT m.account_id, m.sender_id,
+    (SELECT m2.sender_name FROM messages m2
+      WHERE m2.account_id = m.account_id AND m2.sender_id = m.sender_id
+        AND m2.sender_name IS NOT NULL AND TRIM(m2.sender_name) <> ''
+      ORDER BY m2.created_at DESC, m2.id DESC LIMIT 1),
+    MAX(m.is_self), MIN(m.created_at), MAX(m.created_at), MAX(m.created_at), COUNT(*)
+  FROM messages m
+  GROUP BY m.account_id, m.sender_id;
+
+  CREATE TRIGGER trg_messages_users_insert AFTER INSERT ON messages
+  BEGIN
+    INSERT INTO users (account_id, wxid, nickname, is_self, first_seen_at, last_seen_at, last_message_at, message_count)
+    VALUES (
+      NEW.account_id, NEW.sender_id, NULLIF(TRIM(NEW.sender_name), ''), NEW.is_self,
+      NEW.created_at, NEW.created_at, NEW.created_at, 1
+    )
+    ON CONFLICT(account_id, wxid) DO UPDATE SET
+      nickname = CASE
+        WHEN excluded.last_message_at >= COALESCE(users.last_message_at, excluded.last_message_at)
+          AND excluded.nickname IS NOT NULL THEN excluded.nickname
+        ELSE users.nickname
+      END,
+      is_self = MAX(users.is_self, excluded.is_self),
+      first_seen_at = MIN(users.first_seen_at, excluded.first_seen_at),
+      last_seen_at = MAX(users.last_seen_at, excluded.last_seen_at),
+      last_message_at = CASE
+        WHEN users.last_message_at IS NULL OR excluded.last_message_at > users.last_message_at
+          THEN excluded.last_message_at
+        ELSE users.last_message_at
+      END,
+      message_count = users.message_count + 1;
+  END;
+  `,
 ];
