@@ -1,4 +1,4 @@
-# Mission — wx-bridge（微信桥）
+# Mission — wx-bridge
 
 ## 背景
 

@@ -212,7 +212,7 @@ export class RuleService {
       else if (existing.length > 1) throw badRequest('account_required', '存在多个账号，规则试跑请指定 accountId');
     }
     const limits = account ? effectiveLimits(account, this.config.timezone) : null;
-    const botName = account ? account.nickname?.trim() || account.name : '微信桥';
+    const botName = account ? account.nickname?.trim() || account.name : 'wx-bridge';
     const timezone = limits?.window.timezone ?? this.config.timezone;
     const requireMention = limits ? limits.group.requireMention : false;
 

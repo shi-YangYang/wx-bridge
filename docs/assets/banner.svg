@@ -1,114 +1,130 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" role="img" aria-label="wx-bridge 微信桥：自托管的个人微信机器人桥">
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="400" viewBox="0 0 1280 400" role="img" aria-labelledby="wbBannerTitle wbBannerDesc">
+  <title id="wbBannerTitle">wx-bridge</title>
+  <desc id="wbBannerDesc">wx-bridge — self-hosted personal WeChat automation bridge with governed sending, a server-side Agent, Bot API, webhooks and local SQLite.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#071F1A"/>
-      <stop offset="0.55" stop-color="#0B2E27"/>
-      <stop offset="1" stop-color="#0E3B30"/>
+      <stop offset="0" stop-color="#071E19"/>
+      <stop offset="0.55" stop-color="#0A2B24"/>
+      <stop offset="1" stop-color="#0D3A2F"/>
     </linearGradient>
-    <radialGradient id="glowA" cx="0.15" cy="0.05" r="0.7">
-      <stop offset="0" stop-color="#1EDB8D" stop-opacity="0.30"/>
-      <stop offset="1" stop-color="#1EDB8D" stop-opacity="0"/>
+    <radialGradient id="glowLeft" cx="0.18" cy="0.12" r="0.62">
+      <stop offset="0" stop-color="#20D992" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#20D992" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="glowB" cx="0.95" cy="0.95" r="0.6">
-      <stop offset="0" stop-color="#0EA5A0" stop-opacity="0.28"/>
-      <stop offset="1" stop-color="#0EA5A0" stop-opacity="0"/>
+    <radialGradient id="glowRight" cx="0.86" cy="0.78" r="0.55">
+      <stop offset="0" stop-color="#0DB8A0" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="#0DB8A0" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="stageGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#27DB93" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="#27DB93" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="chip" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.12"/>
-      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.05"/>
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.11"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.045"/>
     </linearGradient>
     <linearGradient id="green" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#2BE59A"/>
-      <stop offset="1" stop-color="#05B45B"/>
+      <stop offset="0" stop-color="#33EA9F"/>
+      <stop offset="1" stop-color="#06B15B"/>
+    </linearGradient>
+    <linearGradient id="arc" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#5BE8B2"/>
+      <stop offset="0.5" stop-color="#2BE59A"/>
+      <stop offset="1" stop-color="#76F0C5"/>
     </linearGradient>
     <filter id="soft" x="-40%" y="-40%" width="180%" height="180%">
-      <feGaussianBlur stdDeviation="16"/>
+      <feGaussianBlur stdDeviation="18"/>
     </filter>
   </defs>
 
-  <rect width="1280" height="360" rx="0" fill="url(#bg)"/>
-  <rect width="1280" height="360" fill="url(#glowA)"/>
-  <rect width="1280" height="360" fill="url(#glowB)"/>
+  <!-- 背景：深松绿渐变与柔和光晕 -->
+  <rect width="1280" height="400" fill="url(#bg)"/>
+  <rect width="1280" height="400" fill="url(#glowLeft)"/>
+  <rect width="1280" height="400" fill="url(#glowRight)"/>
 
-  <!-- 背景点阵 -->
-  <g fill="#9BE7C6" opacity="0.10">
-    <circle cx="680" cy="48" r="2"/><circle cx="740" cy="48" r="2"/><circle cx="800" cy="48" r="2"/><circle cx="860" cy="48" r="2"/><circle cx="920" cy="48" r="2"/><circle cx="980" cy="48" r="2"/><circle cx="1040" cy="48" r="2"/><circle cx="1100" cy="48" r="2"/><circle cx="1160" cy="48" r="2"/><circle cx="1220" cy="48" r="2"/>
-    <circle cx="680" cy="108" r="2"/><circle cx="740" cy="108" r="2"/><circle cx="800" cy="108" r="2"/><circle cx="860" cy="108" r="2"/><circle cx="920" cy="108" r="2"/><circle cx="980" cy="108" r="2"/><circle cx="1040" cy="108" r="2"/><circle cx="1100" cy="108" r="2"/><circle cx="1160" cy="108" r="2"/><circle cx="1220" cy="108" r="2"/>
-    <circle cx="680" cy="168" r="2"/><circle cx="740" cy="168" r="2"/><circle cx="800" cy="168" r="2"/><circle cx="860" cy="168" r="2"/><circle cx="920" cy="168" r="2"/><circle cx="980" cy="168" r="2"/><circle cx="1040" cy="168" r="2"/><circle cx="1100" cy="168" r="2"/><circle cx="1160" cy="168" r="2"/><circle cx="1220" cy="168" r="2"/>
-    <circle cx="680" cy="228" r="2"/><circle cx="740" cy="228" r="2"/><circle cx="800" cy="228" r="2"/><circle cx="860" cy="228" r="2"/><circle cx="920" cy="228" r="2"/><circle cx="980" cy="228" r="2"/><circle cx="1040" cy="228" r="2"/><circle cx="1100" cy="228" r="2"/><circle cx="1160" cy="228" r="2"/><circle cx="1220" cy="228" r="2"/>
-    <circle cx="680" cy="288" r="2"/><circle cx="740" cy="288" r="2"/><circle cx="800" cy="288" r="2"/><circle cx="860" cy="288" r="2"/><circle cx="920" cy="288" r="2"/><circle cx="980" cy="288" r="2"/><circle cx="1040" cy="288" r="2"/><circle cx="1100" cy="288" r="2"/><circle cx="1160" cy="288" r="2"/><circle cx="1220" cy="288" r="2"/>
+  <!-- 右侧区域的细点阵只作为背景纹理，避让左侧文字 -->
+  <g fill="#9BE7C6" opacity="0.09">
+    <circle cx="756" cy="44" r="2"/><circle cx="812" cy="44" r="2"/><circle cx="868" cy="44" r="2"/><circle cx="924" cy="44" r="2"/><circle cx="980" cy="44" r="2"/><circle cx="1036" cy="44" r="2"/><circle cx="1092" cy="44" r="2"/><circle cx="1148" cy="44" r="2"/><circle cx="1204" cy="44" r="2"/>
+    <circle cx="756" cy="100" r="2"/><circle cx="812" cy="100" r="2"/><circle cx="868" cy="100" r="2"/><circle cx="924" cy="100" r="2"/><circle cx="980" cy="100" r="2"/><circle cx="1036" cy="100" r="2"/><circle cx="1092" cy="100" r="2"/><circle cx="1148" cy="100" r="2"/><circle cx="1204" cy="100" r="2"/>
+    <circle cx="756" cy="156" r="2"/><circle cx="812" cy="156" r="2"/><circle cx="868" cy="156" r="2"/><circle cx="924" cy="156" r="2"/><circle cx="980" cy="156" r="2"/><circle cx="1036" cy="156" r="2"/><circle cx="1092" cy="156" r="2"/><circle cx="1148" cy="156" r="2"/><circle cx="1204" cy="156" r="2"/>
+    <circle cx="756" cy="212" r="2"/><circle cx="812" cy="212" r="2"/><circle cx="868" cy="212" r="2"/><circle cx="924" cy="212" r="2"/><circle cx="980" cy="212" r="2"/><circle cx="1036" cy="212" r="2"/><circle cx="1092" cy="212" r="2"/><circle cx="1148" cy="212" r="2"/><circle cx="1204" cy="212" r="2"/>
+    <circle cx="756" cy="268" r="2"/><circle cx="812" cy="268" r="2"/><circle cx="868" cy="268" r="2"/><circle cx="924" cy="268" r="2"/><circle cx="980" cy="268" r="2"/><circle cx="1036" cy="268" r="2"/><circle cx="1092" cy="268" r="2"/><circle cx="1148" cy="268" r="2"/><circle cx="1204" cy="268" r="2"/>
+    <circle cx="756" cy="324" r="2"/><circle cx="812" cy="324" r="2"/><circle cx="868" cy="324" r="2"/><circle cx="924" cy="324" r="2"/><circle cx="980" cy="324" r="2"/><circle cx="1036" cy="324" r="2"/><circle cx="1092" cy="324" r="2"/><circle cx="1148" cy="324" r="2"/><circle cx="1204" cy="324" r="2"/>
   </g>
 
-  <!-- 左侧品牌文案 -->
-  <g font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', 'Segoe UI', sans-serif">
-    <rect x="64" y="54" width="262" height="34" rx="17" fill="#FFFFFF" fill-opacity="0.08" stroke="#FFFFFF" stroke-opacity="0.14"/>
-    <circle cx="86" cy="71" r="5" fill="#2BE59A"/>
-    <text x="100" y="76" font-size="13.5" font-weight="600" letter-spacing="1.2" fill="#9FE7CB">SELF-HOSTED · WECHAT BRIDGE</text>
+  <!-- 左侧品牌区：眉题、名称、定位、功能标签，每行独立占位 -->
+  <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', 'Segoe UI', sans-serif">
+    <rect x="64" y="46" width="294" height="34" rx="17" fill="#FFFFFF" fill-opacity="0.07" stroke="#FFFFFF" stroke-opacity="0.13"/>
+    <circle cx="86" cy="63" r="4.5" fill="#2BE59A"/>
+    <text x="100" y="68" font-size="13" font-weight="650" letter-spacing="1.1" fill="#A7EAD1">SELF-HOSTED · WECHAT BRIDGE</text>
 
-    <text x="60" y="166" font-size="80" font-weight="750" letter-spacing="-2.5" fill="#F4FFF9">wx-bridge</text>
+    <text x="62" y="166" font-size="86" font-weight="800" letter-spacing="-2.8" fill="#F4FFF9">wx-bridge</text>
 
-    <text x="64" y="214" font-size="25" font-weight="600" fill="#D2EFE2">微信桥 · 让个人微信像 QQ 机器人一样自动收发消息</text>
+    <text x="66" y="216" font-size="24" font-weight="600" fill="#D5F0E3">自托管 · 个人微信机器人桥接服务</text>
+    <text x="66" y="250" font-size="14.5" font-weight="500" fill="#8FC4AF">受治理的外发 · 服务端 Agent · Bot API / Webhook · 本地 SQLite</text>
 
-    <!-- 功能标签 -->
-    <g font-size="15" font-weight="600" fill="#D9F6E9">
-      <rect x="64" y="258" width="144" height="42" rx="12" fill="url(#chip)" stroke="#FFFFFF" stroke-opacity="0.14"/>
-      <text x="136" y="285" text-anchor="middle">防封发送队列</text>
+    <g font-size="14.5" font-weight="600" fill="#D9F6E9">
+      <rect x="64" y="288" width="142" height="42" rx="12" fill="url(#chip)" stroke="#FFFFFF" stroke-opacity="0.13"/>
+      <text x="135" y="315" text-anchor="middle">防封发送队列</text>
 
-      <rect x="220" y="258" width="128" height="42" rx="12" fill="url(#chip)" stroke="#FFFFFF" stroke-opacity="0.14"/>
-      <text x="284" y="285" text-anchor="middle">自动回复规则</text>
+      <rect x="218" y="288" width="128" height="42" rx="12" fill="url(#chip)" stroke="#FFFFFF" stroke-opacity="0.13"/>
+      <text x="282" y="315" text-anchor="middle">自动回复规则</text>
 
-      <rect x="360" y="258" width="190" height="42" rx="12" fill="url(#chip)" stroke="#FFFFFF" stroke-opacity="0.14"/>
-      <text x="455" y="285" text-anchor="middle">Bot API + Webhook</text>
+      <rect x="358" y="288" width="190" height="42" rx="12" fill="url(#chip)" stroke="#FFFFFF" stroke-opacity="0.13"/>
+      <text x="453" y="315" text-anchor="middle">Bot API + Webhook</text>
 
-      <rect x="562" y="258" width="112" height="42" rx="12" fill="url(#chip)" stroke="#FFFFFF" stroke-opacity="0.14"/>
-      <text x="618" y="285" text-anchor="middle">本地 SQLite</text>
+      <rect x="560" y="288" width="126" height="42" rx="12" fill="url(#chip)" stroke="#FFFFFF" stroke-opacity="0.13"/>
+      <text x="623" y="315" text-anchor="middle">本地 SQLite</text>
     </g>
   </g>
 
-  <!-- 右侧：聊天与桥的示意 -->
+  <!-- 右侧插画：气泡位于顶部安全区，桥与护盾位于下方，互不遮挡 -->
   <g>
-    <!-- 桥面光束 -->
-    <path d="M 812 288 Q 1008 78 1204 288" fill="none" stroke="#22D98B" stroke-width="34" stroke-linecap="round" opacity="0.22" filter="url(#soft)"/>
-    <path d="M 812 288 Q 1008 78 1204 288" fill="none" stroke="#1FD58A" stroke-width="6" stroke-linecap="round"/>
-    <path d="M 812 288 Q 1008 78 1204 288" fill="none" stroke="#EFFFF7" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="2 14"/>
+    <ellipse cx="1005" cy="272" rx="248" ry="108" fill="url(#stageGlow)"/>
 
-    <!-- 桥梁节点 -->
-    <circle cx="812" cy="288" r="10" fill="#0B2B25" stroke="#7CF0C1" stroke-width="4"/>
-    <circle cx="1008" cy="183" r="10" fill="#0B2B25" stroke="#7CF0C1" stroke-width="4"/>
-    <circle cx="1204" cy="288" r="10" fill="#0B2B25" stroke="#7CF0C1" stroke-width="4"/>
-    <!-- 中心护盾（风控熔断） -->
-    <g transform="translate(1008 183)">
-      <circle r="34" fill="#0B2B25" stroke="#2BE59A" stroke-opacity="0.55" stroke-width="2"/>
-      <path d="M0 -16 L13 -10 V1 C13 10 6 16 0 19 C-6 16 -13 10 -13 1 V-10 Z" fill="url(#green)"/>
-      <path d="M-5 2 L-1 6 L6 -3" fill="none" stroke="#062A1E" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- 桥面：柔和光晕、主线、虚线脉冲 -->
+    <path d="M 812 318 Q 1005 128 1198 318" fill="none" stroke="#22D98B" stroke-width="34" stroke-linecap="round" opacity="0.17" filter="url(#soft)"/>
+    <path d="M 812 318 Q 1005 128 1198 318" fill="none" stroke="url(#arc)" stroke-width="5.5" stroke-linecap="round"/>
+    <path d="M 812 318 Q 1005 128 1198 318" fill="none" stroke="#F2FFF8" stroke-width="2" stroke-linecap="round" stroke-dasharray="2 15" opacity="0.9"/>
+
+    <!-- 桥两端节点 -->
+    <circle cx="812" cy="318" r="11" fill="#0A2A24" stroke="#7CF0C1" stroke-width="4"/>
+    <circle cx="1198" cy="318" r="11" fill="#0A2A24" stroke="#7CF0C1" stroke-width="4"/>
+
+    <!-- 中心护盾：风控熔断 -->
+    <g transform="translate(1005 223)">
+      <circle r="48" fill="#0A2A24" fill-opacity="0.6"/>
+      <circle r="38" fill="#0A2A24" stroke="#2BE59A" stroke-opacity="0.65" stroke-width="2"/>
+      <path d="M0 -18 L15 -11 V2 C15 12 7 19 0 22 C-7 19 -15 12 -15 2 V-11 Z" fill="url(#green)"/>
+      <path d="M-6 2 L-1 7 L7 -4" fill="none" stroke="#062A1E" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
     </g>
 
-    <!-- 左侧：用户消息气泡 -->
+    <!-- 顶部左侧：用户消息（与桥面留出垂直间隔） -->
     <g>
-      <rect x="694" y="220" width="190" height="66" rx="18" fill="#F4FFF9"/>
-      <path d="M 722 286 L 714 304 L 744 286 Z" fill="#F4FFF9"/>
-      <circle cx="726" cy="253" r="14" fill="#0C6F52"/>
-      <text x="726" y="259" text-anchor="middle" font-size="15" font-weight="700" fill="#F4FFF9" font-family="-apple-system, 'PingFang SC', sans-serif">你</text>
-      <rect x="752" y="240" width="106" height="9" rx="4.5" fill="#C9E6D7"/>
-      <rect x="752" y="257" width="76" height="9" rx="4.5" fill="#DCEFE4"/>
+      <rect x="760" y="64" width="194" height="62" rx="18" fill="#F4FFF9"/>
+      <path d="M 786 126 L 778 142 L 806 126 Z" fill="#F4FFF9"/>
+      <circle cx="787" cy="95" r="14" fill="#0C6F52"/>
+      <text x="787" y="100" text-anchor="middle" font-size="14" font-weight="700" fill="#F4FFF9" font-family="Inter, 'PingFang SC', 'Noto Sans SC', sans-serif">你</text>
+      <text x="811" y="92" font-size="14" font-weight="650" fill="#123B2D" font-family="Inter, 'PingFang SC', 'Noto Sans SC', sans-serif">你好，wx-bridge</text>
+      <text x="811" y="112" font-size="11.5" font-weight="500" fill="#5E8074" font-family="Inter, 'PingFang SC', 'Noto Sans SC', sans-serif">私人助手 · 随时待命</text>
     </g>
 
-    <!-- 右侧：机器人回复气泡 -->
+    <!-- 顶部右侧：wx-bridge 回复（与护盾、桥面分离） -->
     <g>
-      <rect x="1050" y="96" width="176" height="64" rx="18" fill="url(#green)"/>
-      <path d="M 1186 160 L 1196 178 L 1162 160 Z" fill="#0EB964"/>
-      <circle cx="1078" cy="128" r="14" fill="#083326"/>
-      <path d="M 1071 128 q 7 -8 14 0" fill="none" stroke="#2BE59A" stroke-width="3" stroke-linecap="round"/>
-      <circle cx="1078" cy="122" r="4.5" fill="#2BE59A"/>
-      <text x="1104" y="126" font-size="14" font-weight="700" fill="#052E20" font-family="-apple-system, 'Segoe UI', sans-serif">wx-bridge</text>
-      <text x="1104" y="143" font-size="11.5" font-weight="600" fill="#0B4A34" font-family="-apple-system, 'Segoe UI', sans-serif">auto reply · queued</text>
-      <circle cx="1210" cy="112" r="5" fill="#EFFFF7" opacity="0.9"/>
+      <rect x="1028" y="54" width="184" height="66" rx="18" fill="url(#green)"/>
+      <path d="M 1158 120 L 1168 138 L 1136 120 Z" fill="#0FB968"/>
+      <circle cx="1054" cy="87" r="14" fill="#083326"/>
+      <path d="M 1047 87 q 7 -8 14 0" fill="none" stroke="#2BE59A" stroke-width="3" stroke-linecap="round"/>
+      <circle cx="1054" cy="81" r="4.5" fill="#2BE59A"/>
+      <text x="1078" y="84" font-size="14.5" font-weight="750" fill="#052E20" font-family="Inter, -apple-system, 'Segoe UI', sans-serif">wx-bridge</text>
+      <text x="1078" y="102" font-size="11.5" font-weight="650" fill="#0B4A34" font-family="Inter, -apple-system, 'Segoe UI', sans-serif">Agent 在线 · 已入队</text>
+      <circle cx="1193" cy="70" r="4" fill="#F4FFF9" opacity="0.92"/>
     </g>
 
-    <!-- 漂浮的小信号 -->
-    <circle cx="948" cy="94" r="4" fill="#22D98B" opacity="0.75"/>
-    <circle cx="1124" cy="214" r="4" fill="#7CF0C1" opacity="0.65"/>
-    <circle cx="878" cy="176" r="3" fill="#FFFFFF" opacity="0.4"/>
-    <circle cx="1178" cy="226" r="3" fill="#FFFFFF" opacity="0.35"/>
+    <!-- 少量漂浮信号，全部避开文字与桥面 -->
+    <circle cx="936" cy="170" r="3.5" fill="#22D98B" opacity="0.7"/>
+    <circle cx="1086" cy="156" r="3" fill="#7CF0C1" opacity="0.6"/>
+    <circle cx="848" cy="198" r="2.5" fill="#FFFFFF" opacity="0.3"/>
+    <circle cx="1160" cy="238" r="2.5" fill="#FFFFFF" opacity="0.28"/>
   </g>
 </svg>

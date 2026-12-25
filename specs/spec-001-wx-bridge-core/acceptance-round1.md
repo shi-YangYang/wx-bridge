@@ -24,7 +24,7 @@ FAIL
 4. **未通过 — 规则匹配、范围、@、冷却/日上限/一次性、模板、优先级、试跑、正则**
    - 五种匹配、范围、群聊 @ 基础路径、冷却、滚动 24 小时日上限、模板、优先级回退、正则 422 均有实现和通过的测试（[rules.ts](../../server/src/services/rules.ts)、[rules.test.ts](../../server/test/rules.test.ts)）。
    - **每会话一次并非永久**：每次成功命中后会执行 `DELETE FROM rule_hits WHERE hit_at < now - 35 天`（[rules.ts](../../server/src/services/rules.ts#L270-L271)），一次性规则只靠同一张命中表判定，35 天后会被清除。独立复现：36 天后，同一群会话对 `oncePerConversation=true` 规则再次收到回复，累计 2 条。
-   - **试跑与真实匹配不一致**：试跑 `RuleService.test` 直接拿原文匹配，不调用 `extractTextForMatching`，不检查群聊是否 @，且硬编码 `account: '微信桥'`、默认昵称“朋友”（[rules.ts](../../server/src/services/rules.ts#L184-L198)）。前端试跑也不传账号/会话上下文，并明确提示用户输入去掉 @ 的正文（[RulesPage.tsx](../../web/src/pages/RulesPage.tsx#L85-L106)、[RulesPage.tsx](../../web/src/pages/RulesPage.tsx#L229)）。独立复现：群聊规则精确匹配“你好”，试跑 `@小桥 你好` 返回不命中，而试跑无 @ 的“你好”反而命中并渲染为 `你好呀 微信桥`，与线上行为及 `{{account}}` 应为机器人昵称的约定不符。
+   - **试跑与真实匹配不一致**：试跑 `RuleService.test` 直接拿原文匹配，不调用 `extractTextForMatching`，不检查群聊是否 @，且硬编码 `account: 'wx-bridge'`、默认昵称“朋友”（[rules.ts](../../server/src/services/rules.ts#L184-L198)）。前端试跑也不传账号/会话上下文，并明确提示用户输入去掉 @ 的正文（[RulesPage.tsx](../../web/src/pages/RulesPage.tsx#L85-L106)、[RulesPage.tsx](../../web/src/pages/RulesPage.tsx#L229)）。独立复现：群聊规则精确匹配“你好”，试跑 `@小桥 你好` 返回不命中，而试跑无 @ 的“你好”反而命中并渲染为 `你好呀 wx-bridge`，与线上行为及 `{{account}}` 应为机器人昵称的约定不符。
 
 5. **未通过 — Governor 判定顺序、静态守卫、幂等、取消/重试、拟人延迟、节奏持久化**
    - 策略判定顺序、窗口计数、养号缩放、免打扰、回复 TTL、拟人延迟、取消/重试、paceUntil 持久化均有通过的单元/端到端测试（[policy.ts](../../server/src/governor/policy.ts)、[outbox.ts](../../server/src/services/outbox.ts)、[policy.test.ts](../../server/test/policy.test.ts)、[governor-queue.test.ts](../../server/test/governor-queue.test.ts)）。
@@ -87,7 +87,7 @@ FAIL
     - `cd sidecars/wxauto && python3 -m unittest -v test_sidecar.py` → **Ran 8 tests，OK**（4.625s）。
     - `npm run build` → web `tsc --noEmit` + Vite 成功（5326 modules transformed；JS 1,410.01 kB / gzip 453.86 kB；CSS 28.11 kB），server `tsc` 成功。
     - Python 独立探针（注入抛“操作过于频繁”的假 wx 驱动）→ `send_error_code=risk`、`risk_event_emitted=True`、`risk_event=event: risk`。
-    - Node 独立探针（通过 `server/test/helpers.ts` 的临时 DB，不修改仓库）→ 手动暂停账号经 `session_expired` 再上线：`paused -> offline -> online`；36 天后同一群会话对 once 规则累计 `2` 条回复；群聊试跑 `@小桥 你好` 为 `null`，无 @ 的“你好”命中并渲染 `你好呀 微信桥`。
+    - Node 独立探针（通过 `server/test/helpers.ts` 的临时 DB，不修改仓库）→ 手动暂停账号经 `session_expired` 再上线：`paused -> offline -> online`；36 天后同一群会话对 once 规则累计 `2` 条回复；群聊试跑 `@小桥 你好` 为 `null`，无 @ 的“你好”命中并渲染 `你好呀 wx-bridge`。
     - 本地 Markdown 链接扫描 → 9 个文档文件，0 个断链。
     - 验证后（写本文件前）`git status` 仍为干净的 `## dev`。
   - **未运行/未复核**：真实微信账号/Windows wxauto 真机（未授权 Windows + wxauto 环境，按 Spec 第 12 条作非阻塞披露）；Docker 构建/容器运行及长期服务启动（任务明确不启动）；无头浏览器/截图复跑（任务要求避免长期服务，本次只做代码与构建产物核验，未把 implementation.md 的浏览器声称当作独立证据）。
@@ -101,7 +101,7 @@ FAIL
 ### 中严重度
 3. **账号 CRUD 缺删除**：无 `DELETE /api/accounts/:id`、服务方法或 UI 操作；验收标准第 2 条明确要求 CRUD。需补端点、运行时停止适配器、事务化级联清理/确认交互，并覆盖删除后 404；若产品决定不提供删除，必须先在 Spec 中正式改口径。
 4. **每会话一次会在 35 天后失效**：`rule_hits` 全局按 35 天清理包含一次性判定依据；独立复现 36 天后同一会话再次命中。证据：`server/src/services/rules.ts:201-217,270-271`。一次性标记应独立持久化（或仅清理不用于 once 的记录）。
-5. **规则试跑不是线上匹配语义**：试跑忽略群聊 @ 校验/去除，且 `{{account}}` 硬编码“微信桥”、`{{nickname}}` 默认“朋友”，前端又让用户手工去掉 @；线上要求群聊默认 @ 机器人并使用真实机器人昵称/时区。独立复现 @ 输入不命中、无 @ 反而命中。证据：`server/src/services/rules.ts:184-198,224-247`、`web/src/pages/RulesPage.tsx:85-106,229,485`。
+5. **规则试跑不是线上匹配语义**：试跑忽略群聊 @ 校验/去除，且 `{{account}}` 硬编码“wx-bridge”、`{{nickname}}` 默认“朋友”，前端又让用户手工去掉 @；线上要求群聊默认 @ 机器人并使用真实机器人昵称/时区。独立复现 @ 输入不命中、无 @ 反而命中。证据：`server/src/services/rules.ts:184-198,224-247`、`web/src/pages/RulesPage.tsx:85-106,229,485`。
 6. **管理认证边界与 Spec 不一致**：Spec 只放行 `/healthz`、`/api/auth/login`，实现匿名放行 `logout` 与 `session`，测试还将匿名 `session` 200 固化；同时只提供 `/api/healthz` 而无 Spec/验收写成 `/healthz` 的路径。证据：`server/src/app.ts:87-106`、`server/src/routes/auth.ts:61-68`、`server/test/auth.test.ts:36-45`。需按 Spec 统一路径与未认证 401，或正式修订 Spec/Plan 并保留兼容别名。
 7. **Webhook 失败重试不可跨重启恢复**：重试计数/调度只在内存定时器，close/崩溃后 pending 永不续投也不转 failed；与 Spec 的失败退避重试及持久化投递记录要求不一致。证据：`server/src/services/webhooks.ts:124-130,180-213`、`server/src/bridge.ts:101-115`、`specs/spec-001-wx-bridge-core/implementation.md:49`。implementation.md 已披露但披露不等于满足行为。
 

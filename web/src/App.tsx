@@ -93,7 +93,7 @@ function Shell() {
         <div className="wb-brand">
           <img src="/favicon.svg" alt="" width={36} height={36} draggable={false} style={{ flex: '0 0 36px' }} />
           <div className="wb-brand-text">
-            <div className="wb-brand-name">微信桥</div>
+            <div className="wb-brand-name">wx-bridge</div>
           </div>
         </div>
         <nav className="wb-nav" aria-label="主导航">
@@ -129,7 +129,7 @@ function Shell() {
         </nav>
         <div className="wb-sider-foot">
           <span className="wb-foot-text">
-            <strong>微信桥</strong> · v{overview?.version ?? '0.1.0'}
+            <strong>wx-bridge</strong> · v{overview?.version ?? '0.1.0'}
           </span>
         </div>
       </aside>

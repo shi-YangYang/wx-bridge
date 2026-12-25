@@ -8,11 +8,11 @@ test('端到端：外发经队列 → 节奏延迟 → 发送成功并记录消�
     const account = await createMockAccount(ctx, { profile: 'balanced' });
     const t0 = ctx.clock.now();
 
-    const sent = await ctx.api('POST', '/api/messages/send', { conversationId: 'wxid_alice', text: '  你好，微信桥  ' });
+    const sent = await ctx.api('POST', '/api/messages/send', { conversationId: 'wxid_alice', text: '  你好，wx-bridge  ' });
     assert.equal(sent.statusCode, 202);
     const item = sent.json().outbox;
     assert.equal(item.status, 'pending');
-    assert.equal(item.content, '你好，微信桥');
+    assert.equal(item.content, '你好，wx-bridge');
     assert.equal(item.source, 'dashboard');
     assert.equal(item.notBefore, t0);
     assert.equal(item.attempts, 0);
@@ -28,7 +28,7 @@ test('端到端：外发经队列 → 节奏延迟 → 发送成功并记录消�
     const messages = await listMessages(ctx, account.id, 'wxid_alice');
     assert.equal(messages.length, 1);
     assert.equal(messages[0].direction, 'out');
-    assert.equal(messages[0].content, '你好，微信桥');
+    assert.equal(messages[0].content, '你好，wx-bridge');
     assert.equal(messages[0].id, after.messageId);
 
     const stored = ctx.bridge.accounts.get(account.id);

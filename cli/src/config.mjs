@@ -91,7 +91,7 @@ export function defaultConfig(paths, env = process.env) {
       dir: paths.loginDir,
     },
     account: {
-      name: '原生微信小桥',
+      name: 'wx-bridge',
       profile: 'balanced',
       warmupDays: 3,
     },

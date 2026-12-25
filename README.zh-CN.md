@@ -1,43 +1,39 @@
-# wx-bridge · 微信桥
+# wx-bridge
 
 [English](README.md) | 简体中文
 
 <p align="center">
-  <img src="docs/assets/banner.svg" alt="wx-bridge 微信桥 — 自托管的个人微信机器人桥" width="100%" />
+  <img src="docs/assets/banner.svg" alt="wx-bridge — 自托管的个人微信机器人桥接服务" width="100%" />
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Proprietary-0c6f52.svg" alt="License: wx-bridge 自有许可"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Proprietary-0c6f52.svg" alt="License: wx-bridge Proprietary License"></a>
   <a href="package.json"><img src="https://img.shields.io/badge/node-%E2%89%A524-0c6f52.svg" alt="Node.js >= 24"></a>
   <a href="package.json"><img src="https://img.shields.io/badge/version-0.1.0-0c6f52.svg" alt="Version 0.1.0"></a>
 </p>
 
-wx-bridge（微信桥）是一个自托管的个人微信机器人桥接服务。它把微信消息传输与机器人业务逻辑解耦，让自动回复、受治理的外发、Bot API、Webhook、用户画像/记忆与内置命令运行在个人账号上，同时不把核心绑定到某一种传输方式。
+<p align="center">
+  <a href="#快速开始">快速开始</a> · <a href="#核心能力">核心能力</a> · <a href="#架构与约束">架构</a> · <a href="#文档">文档</a> · <a href="docs/real-device-test.md">验证记录</a>
+</p>
 
-- **核心（`server/`）** — Node.js 24 + TypeScript + Fastify 5，使用内置 `node:sqlite`；负责账号、联系人、消息、规则、用户画像/记忆、命令、服务端 Agent 运行时、发送队列、发送治理、风控事件、Bot 令牌与 Webhook。
-- **管理控制台（`web/`）** — React 19 + Ant Design，一级菜单为概览、消息、发送队列；「设置」二级菜单收录账号、Agent 设置、回复管理与风控中心。消息页是单一的仿微信时间线：真实消息、Agent 回复（本地 SQLite 标记 `role=agent`）与排队中的发送一起显示，支持引用回复块、文件下载卡片、合并转发聊天记录卡片、图片/视频/表情包内联展示和输入框表情包选择器，并支持上传图片/文件，经 `/api/media` → `/api/messages/send` → outbox 发送且保留原始展示文件名，静默时段等治理决策会在待发消息中显示，不再拆分「聊天 / Agent」页签；微信文本表情短码（如 `[得意]`、`[旺柴]`）渲染为内联彩色 emoji，系统通知（type 10000/10002，好友添加/撤回等）与历史非文本通知以居中提示或原文展示，不再只显示 `[其他消息]`。页头唯一操作进入独立的 Agent 设置页（`/agent-settings`，也可从「设置」进入），集中放全局默认自动回复开关、自定义系统提示词、temperature、最大工具步数与历史条数；原运行记录与工具目录区域已删除。独立的回复管理页（`/reply-settings`，同样在「设置」中）用可搜索表格列出会话，支持每个群聊/好友的「跟随全局 / 开启 / 关闭」、当前是否回复，以及一键全部开启、全部关闭、全部跟随全局。概览顶部四个卡片不再显示小字副文案，24 小时消息节奏图改为按本地自然整点分桶的收到/发出并列柱状图，带清晰坐标、总计说明和逐小时悬浮提示。右侧内容区按原生应用外壳组织，不再有页内大标题和说明文案：56px 顶栏左侧显示紧凑的路由层级（如「工作台 / 概览」「设置 / 回复管理」）与账号切换，右侧通过 portal 承载当前页面主操作/上下文标签（如发送媒体、调整限额、Agent 设置等）以及连接状态与刷新；内容从画布顶部直接开始。右侧内容区本身就是画布，不再有任何外层卡片容器：概览与风控中心从细线托起的状态指标带开始，图表、额度、最近消息与风控事件之间只用内部分隔线；Agent 设置的各分区直接落在画布上，左侧为粘性信息/锚点栏；回复管理、发送队列与消息的控件、表格和聊天工作区也直接铺在画布上；账号条目改为细线分隔的平铺行。仅输入框、消息气泡、菜单等交互控件保留白色填充；颜色只服务于状态与语义。发送队列页签对单次加载的账号队列做本地筛选，切换时不重新请求、不闪现加载态。本机 CLI 模式下添加账号只需填写名称；核心为每个账号分配独立的 wx alias、端口与 sidecar，并在弹窗中运行扫码登录流程，界面不要求填写 sidecar 地址或密钥。入站/出站视频使用仿微信自定义播放器（不显示原生 HTML 控件）并支持 HTTP Range 播放。
-- **CLI（`cli/`）** — `wx-bridge` 终端入口，负责保存登录、本地服务启停、发送、消息、用户、规则与日志，通过核心管理 API 工作。
-- **OneBot v11 网关** — 标准 OneBot v11 HTTP API + 正向/反向 WebSocket，数字 QQ 号/群号映射、标准消息事件与受治理的发送动作（支持 text/at/reply、图文混排、多图、file、record→voice、video；base64/data URL/允许目录内本地路径/SSRF 防护的公网 http(s) URL），可接入 NoneBot、Koishi 或自建机器人框架。
-- **Sidecar（`sidecars/`）** — 微信传输适配器。`sidecars/agent_wechat/` 是仅用 Python 标准库实现的 sidecar，对接固定版本、MIT 开源的 Agent WeChat `wx` v4.15.0 原生协议 daemon；核心通过 Sidecar Protocol v1（HTTP + SSE）与它通信，核心自身不实现任何微信协议；适配器已将 type 10000/10002 系统通知（含撤回 replacementText 回退）映射为 `kind=system`。
-- **脚本（`scripts/`）** — 演示环境与 Sidecar Protocol 冒烟脚本。
+**wx-bridge** 是一个自托管的个人微信自动化桥接服务。它把微信传输留在轻量 sidecar 中，把自动回复、受治理的外发、服务端 Agent、Bot API / Webhook 与 OneBot v11 放在同一个可审计的 Node.js 核心后面。
 
-> **使用前须知**：当前为 v0.1.0。自动化测试覆盖核心（94 项）、CLI（13 项）与原生 sidecar（18 项）。2026-12-25 已在 macOS arm64 上验证原生 Agent WeChat 链路：扫码登录、账号上线、经 outbox → Governor → sidecar → 微信的受治理主动发送、回声入库、真实私聊入站触发自动回复、CLI 发送、CLI `down → up` 无需重新扫码，真实核心上的 OneBot v11 只读 HTTP/WebSocket 调用（`get_version_info`、`get_login_info`、`get_status`、列表查询、lifecycle/heartbeat），CLI 向文件传输助手真实发送图片/文件，媒体 caption 作为独立文本经队列发送，真实 OpenCode Go 多模态 Agent 调用（`deepseek-v4.1-flash`，文本、图片与多轮追问均成功：第二轮纯文本追问时自动重放此前绿色图片并回答“绿色”，投递到文件传输助手），真实公网远程媒体下载（SSRF 防护，PNG），以及真实核心 `/api/agent/tools` 状态（注册 18 个工具）。**尚未在真实微信账号验证**：群聊 @ 提及/命令触发、离线/重连/风控熔断/会话失效演练、聊天内斜杠命令（仅自动化覆盖）、OneBot 动作触发的真实联系人外发，以及另一真实微信账号入站消息触发 Agent 回复。真实 LLM 凭证仅从本机用户配置读取用于实测，未写入仓库。完整状态、步骤与记录模板见 [docs/real-device-test.md](docs/real-device-test.md)。防封策略是经验规则，**不保证账号不被限制或封禁**，详见 [docs/anti-ban.md](docs/anti-ban.md)。
+> **当前状态 · v0.1.0**
+>
+> - 自动化测试：核心 94 项、CLI 13 项、原生 sidecar 18 项；`npm run typecheck` 与 `npm run build` 通过。
+> - 已在 macOS arm64 的真实微信账号上验证：扫码上线、经 `outbox → Governor → sidecar` 的受治理外发、回声入库、真实私聊触发自动回复、CLI 发送与重启复用登录、OneBot v11 只读调用、图片/文件及多模态 Agent 追问。完整清单与步骤见 [docs/real-device-test.md](docs/real-device-test.md)。
+> - 尚未在真实账号上验证：群聊 @ 提及/命令触发、离线/重连/熔断/会话失效演练、聊天内斜杠命令、OneBot 触发的真实联系人外发，以及另一真实账号的入站消息触发 Agent 回复；这些目前由自动化测试覆盖。
+> - 防封策略是基于频率与行为节奏的经验规则，**不保证账号不被限制或封禁**；请阅读 [docs/anti-ban.md](docs/anti-ban.md)。
 
-## 功能
+## 核心能力
 
-- **表情包与扩展协议**：入站消息 type 47 映射为 `sticker`（`[表情]` 占位），经 `/api/messages/:id/media` 按需下载并以图片/GIF 或 MP4 回退内联展示；已保存表情通过 `/api/stickers` 列表、`/api/stickers/:id/preview` PNG 预览、`/api/stickers/send` 以 `kind=sticker` 进入 outbox/Governor 发送；对应 Agent 工具 `wx_list_stickers` / `wx_send_sticker`。文本发送支持引用回复与 @成员；入站 type 49 的引用回复（appMessageType 57）转为带 `meta.quote` 的文本，文件（6）转为可下载文件卡片，合并聊天记录（19）转为 `chat_history` 卡片（`meta.chatHistory` 保存标题与条目预览）；历史误标文件兼容为文本、历史未知附件自动尝试表情包预览；type 10000/10002 系统通知转为 `system` 并居中展示，历史 `other` 通知显示原文或系统提示；微信表情短码渲染为内联彩色 emoji。会话信息/状态、群成员与消息撤回提供 `/api/chats/*`、`/api/groups/members`、`/api/messages/recall` 接口及对应 Agent 工具。
-- **Agent 设置与回复策略**：`GET/PUT /api/agent/settings` 持久化自定义系统提示词、temperature、最大工具步数、历史条数与全局默认自动回复（`agent.auto_reply`，默认开启；管理端手动 Agent 对话 `deliver=false` 仍可用）。`GET /api/agent/conversation-replies?accountId=` 列出会话的 `mode`（`inherit`/`on`/`off`）与生效状态；`PUT /api/agent/conversation-replies {accountId, conversationId, mode}` 更新单个会话，`PUT /api/agent/conversation-replies/bulk {accountId, mode}` 批量更新全部会话。覆盖策略保存在 `agent_reply_overrides`（v14 迁移），对 Agent 回复与旧规则兜底都优先于全局默认；内置命令不受影响。`agent.system_prompt` 自定义基础系统提示词（留空回退 `WX_BRIDGE_AGENT_SYSTEM_PROMPT` 或内置提示词，程序仍附加当前上下文、工具说明与安全边界）；`agent.temperature`（0–2，默认 0.7）随 OpenAI-compatible 请求发送；`agent.max_steps`（1–12，默认取 `WX_BRIDGE_AGENT_MAX_STEPS` 6）限制工具循环步数；`agent.history_limit`（2–200，默认取 `WX_BRIDGE_AGENT_HISTORY_LIMIT` 30）限制重放的历史条数。`GET/PUT /api/agent/settings` 读取或更新任意子集，修改在下一次 Agent 运行时生效。
-- **自动回复规则（兼容 API/CLI）**：完全匹配、包含、前缀、正则、任意消息；按优先级回退；冷却、每日上限、每会话一次；模板变量 `{{nickname}}`、`{{account}}`、`{{time}}`。控制台规则页已移除；Agent 可用时由 Agent 接管所有聊天，规则仅在 Agent 不可用时兜底。
-- **自有 SQLite 用户目录**：核心数据库维护以 `(account_id, wxid)` 为主键的 `users` 表（昵称只是可变显示缓存），由消息触发器自动维护。
-- **用户画像与记忆**：按 `(account_id, wxid)` 保存每位用户的 `note`/`tags`/`profile` 与 `user_memories`，按账号与用户隔离；可通过 CLI/管理 API 管理。
-- **内置命令系统**：`/help`、`/whoami`、`/profile`、`/bio`、`/remember`、`/memories`、`/forget`；命令优先于规则，回复仍走 outbox/Governor；群聊命令需 @；隐私数据命令仅限私聊。
-- **服务端 Agent（bot = agent）**：核心内置 `AgentService`，按会话运行 LLM 工具循环并持久化会话/运行记录；支持 OpenAI-compatible/DeepSeek Chat Completions 与确定性 mock provider。默认工具 25 个（开启 `bash` 后 26 个），覆盖 DSH 风格文件工具与 wx-bridge 消息、表情包、引用回复、会话状态、群成员、撤回、媒体与用户画像工具。全局默认自动回复开启：未单独设置的私聊/群聊无需 @ 即由 Agent 接管；Agent 设置页提供全局默认与提示词/模型参数，回复管理页用表格单独控制会话并可批量开关。单会话覆盖优先于全局默认（开启总是回复、关闭总是不回复）；全局默认关闭后，跟随全局的会话由 Agent 与旧规则都不再自动回复。Agent 入站接受文本、合并聊天记录摘要及图片/文件/语音/视频/表情包；图片经 sidecar `/media` 下载后以 `image_url` 传入模型，其他附件保存到 `inbox/`，后续纯文本追问会自动重放最近图片附件。Agent 发起的外发消息在本地 SQLite 标记 `role=agent` 并在统一消息时间线显示 Agent 标记；所有外发仍经过 outbox/Governor。`WX_BRIDGE_AGENT_HEADERS` 可为兼容网关附加自定义请求头。
-- **微信友好文本与外发媒体**：Agent 回复会把 Markdown 转成纯文本微信排版，并按 `content.maxChars` 拆成有序分段；媒体 caption 作为独立受治理文本消息入队；图片/文件/语音/视频走同一条 outbox → Governor 路径，校验目录/大小/扩展名、图片魔数/可执行文件签名，增加媒体拟人延迟，按文件哈希做重复与群发拦截。CLI（`send --image/--file/--voice/--video`）、API（`POST /api/media` + `/api/messages/send`）和控制台发送队列页可上传并入队四类媒体，队列图片通过 `/api/outbox/:id/media` 预览（文件通过 `/api/outbox/:id/file` 下载）；入站图片可由 `/api/messages/:id/media` 按需预览，或由 Agent 入站运行自动下载；非图片入站附件自动保存到 Agent `inbox/`。静态守卫还会识别同一链接改文案/大小写跨会话群发；sidecar 重试复用同一 outbox ID 作为 wx 幂等键。
-- **发送治理**：所有外发都经过 outbox → Governor；频率限额、会话间隔与回复窗口、拟人打字延迟、免打扰时段、新号养号爬坡、重复与跨会话群发拦截、风控熔断（1h → 4h → 16h → 24h）及随时暂停。
-- **Bot 接入**：`/api/v1` Bot API（Bearer 令牌、幂等键）+ `message.inbound` / `risk.triggered` Webhook（HMAC-SHA256 签名、退避重试、持久化投递记录）。
-- **OneBot v11 兼容**：HTTP API、正向 WebSocket 与反向 WebSocket；标准 `message.private` / `message.group` 事件、lifecycle/heartbeat、`send_private_msg` / `send_group_msg` / `send_msg` 及标准查询动作；持久化 wxid/群 ↔ 数字 OneBot ID 映射；外发消息段支持 text/at/reply/image/file/record/video、图文混排与多图、本地/base64/data 与经 SSRF 防护的公网远程媒体 URL，各段按顺序分别入队并经过 outbox/Governor。
-- **两种界面**：中文网页管理控制台与终端 CLI。
-- **可审计**：每条外发都有状态与原因；消息、规则、队列、风控事件、Webhook 投递与用户数据均保存在本地 SQLite。
+- **所有外发只有一条路** — 规则、命令、Agent 回复与工具调用、CLI/API/控制台发送都经过 `outbox → SendScheduler → SendGovernor → sidecar`。频率限额、回复窗口与最小间隔、免打扰时段、养号爬坡、重复与跨会话群发拦截、风控熔断（1h → 4h → 16h → 24h）以及手动暂停，全部在发送前统一判定并留下可审计原因。
+- **服务端 Agent** — 内置 `AgentService`，支持 OpenAI-compatible / DeepSeek Chat Completions 与确定性 mock provider；按会话持久化上下文与运行记录，默认 25 个工具（开启 `bash` 为 26 个），包含 DSH 风格文件/网页工具和 `wx_*` 微信工具。入站支持文本、图片、文件、语音、视频、表情包与合并聊天记录；图片会作为 `image_url` 传入并在后续纯文本追问中自动重放最近图片。
+- **回复管理** — Agent 设置页管理全局默认自动回复、系统提示词、temperature、最大工具步数和历史条数；回复管理页按会话/群聊列出当前生效状态，可单独设为「跟随全局 / 开启 / 关闭」，并支持搜索与批量开关。每个会话的覆盖设置单独存放在 SQLite `agent_reply_overrides`，规则兜底遵循同一优先级。
+- **微信消息完整性** — 本地 sidecar 使用 Python 标准库对接固定版本、MIT 开源的 Agent WeChat `wx` v4.15.0 原生协议 daemon。支持引用回复、@ 提及、图片/文件/语音/视频/表情包、合并转发聊天记录、消息撤回、群成员查询与按需媒体下载；type 10000/10002 系统通知居中显示，微信表情短码（如 `[旺柴]`、`[得意]`）渲染为内联彩色 emoji。
+- **管理控制台** — React 19 + Ant Design 单页应用：顶栏承载当前路由与页面主操作，右侧内容区是无外层卡片的平铺画布与细线分区。包含概览、统一消息时间线、发送队列、账号、Agent 设置、回复管理与风控中心；发送队列支持图片/文件/语音/视频入队与预览，视频使用仿微信自定义播放器并支持 HTTP Range。
+- **开放接入** — `/api/v1` Bot API（Bearer 令牌、幂等键）、`message.inbound` / `risk.triggered` Webhook（HMAC-SHA256、退避重试、持久化投递记录），以及内置 OneBot v11 兼容网关（HTTP API、正向/反向 WebSocket、数字 ID 映射与受治理的发送动作）。
+- **本地优先** — Node.js 24 + TypeScript + Fastify 5，使用内置 `node:sqlite`（WAL、外键、迁移版本 14）。消息、规则、队列、风控事件、用户画像/记忆、Agent 会话与 Webhook 投递都在本地 SQLite；不依赖外部数据库。
 
 ## 架构与约束
 
