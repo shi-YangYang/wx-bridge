@@ -290,3 +290,14 @@ curl -X POST http://127.0.0.1:8789/api/v1/messages \
 
 - README/架构文档同步为「社交二级菜单下四个独立页面」，并记录 `/social` 重定向；侧栏旧标签栏样式清理。
 - 服务端/CLI/sidecar 自动化均与上一节同一代码基线（116/13/28）；本改动为前端路由与样式，不涉及服务端逻辑。
+
+
+## 8. 2026-12-27 UI 主题换色、去二级菜单竖线与动效升级
+
+### 已完成（桌面 1440×1000 + 移动 390×844）
+
+- **整体主题换色**：由旧松绿/米白改为深墨靛蓝侧栏（`#0b1020 → #11182b`）+ 冷白画布（`#f4f5fb`）+ 靛蓝主色（`#4f46e5`）；同步更新 Ant Design theme token、CSS 变量、按钮/输入聚焦/分段/表格 hover、内联文字色、图表收发柱色、头像色板、侧栏 Logo 与 favicon。旧主题绿色除成功/在线语义色外已全部清除。
+- **二级菜单竖线移除**：`.wb-nav-sub` 的 `border-left` 置 0、`padding-left` 置 0；导航项与子项不再使用左侧伪元素竖条，改为圆角胶囊高亮。浏览器实测 `borderLeftWidth=0px`；移动端子项宽 58px、全部位于 78px 侧栏内（修复前为 25px 且带竖线），无横向溢出。
+- **动效升级**：路由内容增加 `wb-route-enter`（0.32s 缓动上浮淡入），二级菜单展开/收起使用 `wb-submenu-in` + 子项 stagger（0.035s 间隔）；导航 hover/active、按钮 hover 上浮与按压、卡片 hover 阴影、表单控件/链接/滚动条均统一到 `cubic-bezier(0.22, 1, 0.36, 1)` 与 140–320ms；AntD 配置 `motionDurationFast/Mid/Slow` 与缓动；增加 `prefers-reduced-motion` 降级。
+- **回归检查**：消息、账号、Agent 设置、回复管理、风控、四个社交页面及移动端社交媒体页均正常加载、无横向溢出、无 JS 异常或控制台错误；路由过渡计算样式为 `wb-route-enter`。
+- **构建结果**：`index-DaDYArMV.js` / `index-DihJB6OL.css`；服务端 116/116 测试、类型检查与生产构建通过。
