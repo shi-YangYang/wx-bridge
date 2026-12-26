@@ -461,9 +461,12 @@ export class OutboxService {
   }
 
   resetStuckSending(now: number): number {
+    // 进程崩溃/重启时仍处于 sending 的任务可能已经到达 sidecar：延迟 2–5 秒再复用同一
+    // requestId 重试，让已发送回声先入库；sidecar 端幂等键可阻止重复外发。
+    const settleMs = 2_000 + Math.round(this.rng() * 3_000);
     const result = this.db.prepare(
-      "UPDATE outbox SET status = 'pending', decision = NULL, next_attempt_at = ?, updated_at = ? WHERE status = 'sending'",
-    ).run(now, now);
+      "UPDATE outbox SET status = 'pending', decision = 'retry', reason = 'recovered_after_restart', next_attempt_at = ?, updated_at = ? WHERE status = 'sending'",
+    ).run(now + settleMs, now);
     return Number(result.changes);
   }
 

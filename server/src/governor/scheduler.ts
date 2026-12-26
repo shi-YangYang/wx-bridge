@@ -75,9 +75,9 @@ export class SendScheduler {
       const jobs = this.outbox.duePending(now, 25);
       for (const job of jobs) {
         if (this.disposed) break;
-        const sent = await this.process(job, now);
-        // 成功发送后 paceUntil 已生效，本 tick 不再发送，把机会留给下一个 tick
-        if (sent) break;
+        const stopBatch = await this.process(job, now);
+        // 成功发送或遇到传输/风控错误后结束本轮，避免在异常窗口连续尝试下一条
+        if (stopBatch) break;
       }
     } catch (error) {
       this.logger.error({ err: error }, 'scheduler tick failed');
@@ -150,7 +150,10 @@ export class SendScheduler {
         role: job.meta?.agent && typeof job.meta.agent === 'object' ? 'agent' : 'user',
       });
       this.outbox.markSent(job.id, sentAt, message.id, outcome.isReply);
-      this.accounts.setPaceUntil(account.id, computePaceUntil(limits, sentAt, this.rng));
+      // 近期发生过风控时逐级放慢节奏（最多 4 倍），连续 7 天无风控后自然恢复原节奏。
+      const recentRisk = account.lastRiskAt !== null && sentAt - account.lastRiskAt < limits.pause.resetAfterMs;
+      const safetyMultiplier = recentRisk ? 1 + Math.min(3, Math.max(0, account.riskStrikes) * 0.5) : 1;
+      this.accounts.setPaceUntil(account.id, computePaceUntil(limits, sentAt, this.rng, safetyMultiplier));
       this.emitOutbox(job.id);
       return true;
     } catch (error) {
@@ -165,17 +168,27 @@ export class SendScheduler {
         const paused: Account = this.accounts.reportRisk(account.id, { type: 'rate_limited', message, source: 'send_error' });
         const until = Math.max(paused.riskUntil ?? failAt + limits.pause.baseMs, failAt + 1);
         this.outbox.markRetry(job.id, failAt, message, until, 'risk');
-      } else if (code === 'transient' || code === 'offline') {
+        this.emitOutbox(job.id);
+        return true;
+      }
+      if (code === 'transient' || code === 'offline') {
+        let stopBatch = true;
         if (attemptNo >= limits.retry.maxAttempts) {
           this.outbox.markFailed(job.id, failAt, message);
         } else {
-          const delay = limits.retry.backoffMs * Math.pow(2, attemptNo - 1);
-          this.outbox.markRetry(job.id, failAt, message, failAt + delay, code);
+          // 指数退避 + 正向随机抖动（最高 +50%）；成功发送后的下一任务也等退避窗口结束，
+          // 避免网络抖动或轻量限频时在一轮 tick 内连续撞击其他会话。
+          const baseDelay = limits.retry.backoffMs * Math.pow(2, attemptNo - 1);
+          const delay = baseDelay + Math.round(this.rng() * baseDelay * 0.5);
+          const until = failAt + delay;
+          this.outbox.markRetry(job.id, failAt, message, until, code);
+          this.accounts.setPaceUntil(account.id, Math.max(account.paceUntil, until));
         }
-      } else {
-        // invalid / unsupported 不重试
-        this.outbox.markFailed(job.id, failAt, message);
+        this.emitOutbox(job.id);
+        return stopBatch;
       }
+      // invalid / unsupported 不重试；该任务失败不影响同批其他正常任务继续调度
+      this.outbox.markFailed(job.id, failAt, message);
       this.emitOutbox(job.id);
       return false;
     }

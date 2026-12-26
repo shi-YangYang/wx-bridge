@@ -248,7 +248,8 @@ test('Sidecar 发送错误分类：risk 触发熔断、transient/5xx 重试、in
     await waitFor(async () => (await accountOf(ctx, account.id)).status === 'online');
 
     const sendAndTick = async (conversationId: string, text: string) => {
-      ctx.clock.advance(1000);
+      // 风控后的成功发送会把全局节奏放缓到 1.5 倍；给足 2 秒让下一条进入发送窗口
+      ctx.clock.advance(2000);
       const res = await ctx.api('POST', '/api/messages/send', { conversationId, text });
       assert.equal(res.statusCode, 202, res.body);
       await tick(ctx);
@@ -271,6 +272,12 @@ test('Sidecar 发送错误分类：risk 触发熔断、transient/5xx 重试、in
 
     await ctx.api('POST', `/api/accounts/${account.id}/resume`);
     sidecar.sendHandler = () => ({ status: 200, body: { ok: true, messageId: 'sc_ok_1' } });
+    // 人工提前恢复同样先过 15 秒缓起步窗口，验证不会恢复即发送
+    await tick(ctx);
+    state = await outboxOf(ctx, riskJob);
+    assert.equal(state.status, 'pending');
+    assert.equal(state.reason, 'global_pace');
+    ctx.clock.advance(15_000);
     await tick(ctx);
     state = await outboxOf(ctx, riskJob);
     assert.equal(state.status, 'sent');
@@ -353,6 +360,7 @@ test('Sidecar 状态与风险事件：health 重试、risk 暂停、status 离�
     assert.equal(acc.riskStrikes, 1);
     await ctx.api('POST', `/api/accounts/${account.id}/resume`);
     await waitFor(async () => (await accountOf(ctx, account.id)).status === 'online');
+    ctx.clock.advance(15_000); // 越过风控恢复后的缓起步窗口
 
     // status 离线：数据库状态离线下，队列继续延迟
     sidecar.emit('status', { online: false });

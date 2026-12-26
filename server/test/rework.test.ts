@@ -121,7 +121,12 @@ test('返工：risk 失败不计入普通重试上限——超过 maxAttempts �
 
     const pauses = [HOUR, 4 * HOUR, 16 * HOUR, 24 * HOUR];
     for (let i = 0; i < pauses.length; i += 1) {
-      if (i > 0) ctx.clock.advance(pauses[i - 1]);
+      if (i > 0) {
+        // 到点先自动恢复并进入缓起步窗口，窗口结束才重试并触发下一次风控
+        ctx.clock.advance(pauses[i - 1]);
+        await tick(ctx);
+        ctx.clock.advance(15_000);
+      }
       await tick(ctx);
       const acc = await accountOf(ctx, account.id);
       assert.equal(acc.status, 'risk_paused', `第 ${i + 1} 次 risk 后应处于风控暂停`);
@@ -133,8 +138,11 @@ test('返工：risk 失败不计入普通重试上限——超过 maxAttempts �
       assert.equal(job.attempts, i + 1);
     }
 
-    // 风控暂停到期后自动恢复并重试；故障耗尽后成功
+    // 风控暂停到期后自动恢复并进入缓起步窗口；窗口结束后重试，故障耗尽后成功
     ctx.clock.advance(24 * HOUR);
+    await tick(ctx);
+    assert.equal((await outboxOf(ctx, id)).reason, 'global_pace');
+    ctx.clock.advance(15_000);
     await tick(ctx);
     const sent = await outboxOf(ctx, id);
     assert.equal(sent.status, 'sent');
@@ -234,6 +242,11 @@ test('返工：session_expired 不把 paused / risk_paused 降级为可被上线
     acc = await accountOf(ctx, account.id);
     assert.equal(acc.status, 'online');
     assert.equal(acc.riskStrikes, 1);
+    job2 = await outboxOf(ctx, secondId);
+    assert.equal(job2.status, 'pending');
+    assert.equal(job2.reason, 'global_pace');
+    ctx.clock.advance(15_000);
+    await tick(ctx);
     job2 = await outboxOf(ctx, secondId);
     assert.equal(job2.status, 'sent');
   } finally {

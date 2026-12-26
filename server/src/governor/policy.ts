@@ -189,7 +189,10 @@ export function computeTypingDelay(limits: GovernorLimits, content: string, rng:
   return Math.round(base + rng() * limits.global.jitterMs);
 }
 
-/** 成功发送后的全局节奏：最小间隔 + 抖动。 */
-export function computePaceUntil(limits: GovernorLimits, now: number, rng: () => number): number {
-  return now + limits.global.minGapMs + Math.round(rng() * limits.global.jitterMs);
+/** 成功发送后的全局节奏：最小间隔 + 抖动；风控后按安全系数放慢，逐步恢复。 */
+export function computePaceUntil(limits: GovernorLimits, now: number, rng: () => number, safetyMultiplier = 1): number {
+  const factor = Math.max(1, Math.min(4, safetyMultiplier));
+  const gap = Math.round(limits.global.minGapMs * factor);
+  const jitter = Math.round(rng() * limits.global.jitterMs * factor);
+  return now + gap + jitter;
 }

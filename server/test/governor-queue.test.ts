@@ -330,10 +330,16 @@ test('风控熔断：risk 错误触发暂停，1h→4h→16h→24h 升级，自�
     assert.equal(acc.status, 'online');
     assert.equal(acc.riskStrikes, 1);
     assert.equal(acc.riskReason, null);
-    assert.equal((await outbox(ctx, job1)).status, 'sent');
+    // 风控恢复后先进入 15 秒缓起步窗口，不立刻刷新发送
+    assert.equal((await outbox(ctx, job1)).status, 'pending');
+    assert.equal((await outbox(ctx, job1)).reason, 'global_pace');
+    assert.ok(acc.paceUntil >= ctx.clock.now() + 15_000);
     let events = (await ctx.api('GET', `/api/accounts/${account.id}/risk-events`)).json().events;
     assert.ok(events.some((e: any) => e.type === 'risk_triggered' && e.meta.strikes === 1));
     assert.ok(events.some((e: any) => e.type === 'auto_resumed'));
+    ctx.clock.advance(15_000);
+    await tick(ctx);
+    assert.equal((await outbox(ctx, job1)).status, 'sent');
 
     // 第 2 次：4h
     ctx.clock.advance(2000);
@@ -349,6 +355,10 @@ test('风控熔断：risk 错误触发暂停，1h→4h→16h→24h 升级，自�
     assert.equal(resumed.json().account.status, 'online');
     assert.equal(resumed.json().account.riskStrikes, 2);
     await tick(ctx);
+    assert.equal((await outbox(ctx, job2)).status, 'pending');
+    assert.equal((await outbox(ctx, job2)).reason, 'global_pace');
+    ctx.clock.advance(15_000);
+    await tick(ctx);
     assert.equal((await outbox(ctx, job2)).status, 'sent');
     events = (await ctx.api('GET', `/api/accounts/${account.id}/risk-events`)).json().events;
     assert.ok(events.some((e: any) => e.type === 'manual_resumed'));
@@ -363,8 +373,8 @@ test('风控熔断：risk 错误触发暂停，1h→4h→16h→24h 升级，自�
     await tick(ctx);
     assert.equal((await ctx.api('GET', `/api/accounts/${account.id}`)).json().account.status, 'online');
 
-    // 第 4 次：24h（上限）
-    ctx.clock.advance(2000);
+    // 第 4 次：24h（上限）；先越过恢复缓起步窗口
+    ctx.clock.advance(16_000);
     await trigger('风控测试 4', 'wxid_r4');
     acc = (await ctx.api('GET', `/api/accounts/${account.id}`)).json().account;
     assert.equal(acc.riskStrikes, 4);
@@ -373,8 +383,8 @@ test('风控熔断：risk 错误触发暂停，1h→4h→16h→24h 升级，自�
     await tick(ctx);
     assert.equal((await ctx.api('GET', `/api/accounts/${account.id}`)).json().account.status, 'online');
 
-    // 第 5 次仍在 7 天内：仍为 24h 上限
-    ctx.clock.advance(2000);
+    // 第 5 次仍在 7 天内：仍为 24h 上限；先越过恢复缓起步窗口
+    ctx.clock.advance(16_000);
     await trigger('风控测试 5', 'wxid_r5');
     acc = (await ctx.api('GET', `/api/accounts/${account.id}`)).json().account;
     assert.equal(acc.riskStrikes, 5);
@@ -502,6 +512,100 @@ test('失败分类：transient 指数退避重试至上限，invalid/unsupported
     ctx.clock.advance(5000);
     await tick(ctx);
     assert.equal((await outbox(ctx, offline.id)).status, 'sent');
+  } finally {
+    await ctx.close();
+  }
+});
+
+
+test('调度稳定性：瞬时失败抖动退避、暂停整批并在窗口结束后续发', async () => {
+  const ctx = await createTestApp({ rng: () => 0.5 });
+  try {
+    ctx.clock.set('2026-12-24T10:00:00+08:00');
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    const first = ctx.bridge.outbox.enqueue({ accountId: account.id, conversationId: 'wxid_jitter_a', content: '抖动退避一', kind: 'text', source: 'api', priority: 9 });
+    const second = ctx.bridge.outbox.enqueue({ accountId: account.id, conversationId: 'wxid_jitter_b', content: '抖动退避二', kind: 'text', source: 'api', priority: 5 });
+    ctx.bridge.mock.setFaults(account.id, ['transient']);
+    await tick(ctx);
+    const failedAt = ctx.clock.now();
+    let state = await outbox(ctx, first.id);
+    assert.equal(state.status, 'pending');
+    assert.equal(state.reason, 'send_retry_transient');
+    assert.equal(state.attempts, 1);
+    // 5000 基础退避 + 5000×0.5×0.5 正向抖动 = 6250；同一时刻第二会话不尝试发送
+    assert.equal(state.nextAttemptAt, failedAt + 6250);
+    assert.equal((await outbox(ctx, second.id)).attempts, 0);
+    assert.equal((await outbox(ctx, second.id)).status, 'pending');
+    assert.ok(ctx.bridge.accounts.get(account.id).paceUntil >= failedAt + 6250);
+
+    ctx.clock.advance(6249);
+    await tick(ctx);
+    state = await outbox(ctx, second.id);
+    assert.equal(state.attempts, 0);
+    assert.equal(state.reason, 'global_pace');
+    assert.equal(state.nextAttemptAt, failedAt + 6250);
+
+    ctx.clock.advance(1);
+    await tick(ctx);
+    assert.equal((await outbox(ctx, first.id)).status, 'sent');
+    assert.equal((await outbox(ctx, first.id)).attempts, 2);
+    assert.equal((await outbox(ctx, second.id)).attempts, 0, '一轮只发送一条，下一条等待新的 tick 与节奏窗口');
+    ctx.clock.advance(1400);
+    await tick(ctx);
+    assert.equal((await outbox(ctx, second.id)).status, 'sent');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('调度稳定性：风控恢复后缓起步，随后按 1.5 倍安全节奏放慢发送', async () => {
+  const ctx = await createTestApp();
+  try {
+    ctx.clock.set('2026-12-24T10:00:00+08:00');
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    ctx.bridge.mock.setFaults(account.id, ['risk']);
+    const job = ctx.bridge.outbox.enqueue({ accountId: account.id, conversationId: 'wxid_slow', content: '风控后放慢', kind: 'text', source: 'api' });
+    await tick(ctx);
+    assert.equal((await outbox(ctx, job.id)).status, 'pending');
+    assert.equal((ctx.bridge.accounts.get(account.id)).status, 'risk_paused');
+    ctx.clock.advance(HOUR);
+    await tick(ctx);
+    let acc = ctx.bridge.accounts.get(account.id);
+    assert.equal(acc.status, 'online');
+    assert.equal((await outbox(ctx, job.id)).reason, 'global_pace');
+    assert.equal(acc.paceUntil, ctx.clock.now() + 15_000);
+    ctx.clock.advance(15_000);
+    await tick(ctx);
+    const sent = await outbox(ctx, job.id);
+    assert.equal(sent.status, 'sent');
+    acc = ctx.bridge.accounts.get(account.id);
+    // 命中过风控：基础 1000ms × 1.5 = 1500ms（测试 rng=0，无额外抖动）
+    assert.equal(acc.paceUntil, sent.sentAt + 1500);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('调度稳定性：重启时发送中任务延迟恢复、保留尝试次数和同幂等请求', async () => {
+  const ctx = await createTestApp();
+  try {
+    ctx.clock.set('2026-12-24T10:00:00+08:00');
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    const job = ctx.bridge.outbox.enqueue({ accountId: account.id, conversationId: 'wxid_restart', content: '重启恢复测试', kind: 'text', source: 'api', idempotencyKey: 'restart-key-1' });
+    const now = ctx.clock.now();
+    assert.equal(ctx.bridge.outbox.markSending(job.id, now), true);
+    assert.equal(ctx.bridge.outbox.resetStuckSending(now), 1);
+    const recovered = ctx.bridge.outbox.get(job.id);
+    assert.equal(recovered.status, 'pending');
+    assert.equal(recovered.reason, 'recovered_after_restart');
+    assert.equal(recovered.attempts, 1);
+    assert.equal(recovered.nextAttemptAt, now + 2000);
+    await tick(ctx);
+    assert.equal((await outbox(ctx, job.id)).status, 'pending');
+    ctx.clock.advance(2000);
+    await tick(ctx);
+    assert.equal((await outbox(ctx, job.id)).status, 'sent');
+    assert.equal((await outbox(ctx, job.id)).idempotencyKey, 'restart-key-1');
   } finally {
     await ctx.close();
   }
