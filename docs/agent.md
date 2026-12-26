@@ -54,7 +54,7 @@ curl -s http://127.0.0.1:8789/api/agent/tools \
 
 Agent 设置持久化在 SQLite `settings` 表，`GET /api/agent/settings` 返回全部值与 `available` / `configured` / `provider`，`PUT /api/agent/settings` 可只提交需要修改的字段（至少一项，未知字段或越界返回 422）：
 
-- `agent.auto_reply`（`autoReply`）：全局默认，默认开启；仅影响 `inherit` 会话（关闭时这些会话的 Agent 与旧规则都不自动回复），显式 `on` 的会话仍会回复；新会话/新群聊首次出现会被 v15 触发器默认设为 `off`，需在回复管理中开启或恢复为 `inherit`。`GET /api/agent/tools.autoReply` 同步该全局默认值；管理端手动 `deliver=false` 对话不受影响。
+- `agent.auto_reply`（`autoReply`）：全局默认，默认开启；仅影响 `inherit` 会话（关闭时这些会话的 Agent 与旧规则都不自动回复），显式 `on` 的会话仍会回复；新会话/新群聊首次出现会被 v15 触发器默认设为 `off`，需在回复管理中开启或恢复为 `inherit`。控制台唯一入口在「回复管理」页顶部「全局自动回复」开关；Agent 设置页只保留提示词/模型表单，避免重复开关。API `GET/PUT /api/agent/settings` 中的 `autoReply` 字段保持兼容。`GET /api/agent/tools.autoReply` 同步该全局默认值；管理端手动 `deliver=false` 对话不受影响。
 - `agent.system_prompt`（`systemPrompt`）：自定义基础系统提示词，最长 12000 字符，保存时去除首尾空白；留空则回退 `WX_BRIDGE_AGENT_SYSTEM_PROMPT` 或内置提示词。自定义内容只替换基础角色提示词，`[当前上下文]`、工具说明与安全边界仍由 `AgentService.systemPrompt()` 自动附加。
 - `agent.temperature`（`temperature`）：0–2，默认 0.7；作为 `temperature` 发送给 OpenAI-compatible Chat Completions 请求，mock provider 忽略。
 - `agent.max_steps`（`maxSteps`）：1–12 的整数，默认取 `WX_BRIDGE_AGENT_MAX_STEPS`（默认 6）；限制单次运行的工具循环步数，耗尽仍无最终回答则运行失败。

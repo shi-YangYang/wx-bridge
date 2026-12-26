@@ -201,7 +201,7 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 
 #### 自有内核扩展协议域（Sidecar Protocol 1.1，向后兼容 v1）
 
-统一为 `POST /native/<domain>`，请求体 `{ "action": "<白名单动作>", "payload": {...} }`，成功返回 `{ok:true, action, result}`，错误保留内核原始 `error.code`。当前共 6 个域、26 个白名单动作（读/写分离；写动作复用核心 `social_actions` 审计、幂等与 unknown 防重放）。核心对应通用 `POST /api/native/{domain}/{action}`（`accountId` 在 query 或 body，业务字段可放在 `payload` 或平铺），写操作复用 `social_actions` 审计/幂等/未知状态。
+统一为 `POST /native/<domain>`，请求体 `{ "action": "<白名单动作>", "payload": {...} }`，成功返回 `{ok:true, action, result}`，错误保留内核原始 `error.code`。当前共 6 个域、26 个白名单动作（读/写分离；写动作复用核心 `social_actions` 审计、幂等与 unknown 防重放）。错误归一化：`wx --json` 非零退出时同时解析 stdout/stderr 中的 JSON error，递归解开嵌套 JSON 与 `daemon request failed (...)` 前缀并保留业务错误码；例如非公众号分享调用 `moments/article` 返回 `article_link_required`，核心映射为 HTTP 409 与可读中文提示，不会把原始错误 JSON 暴露给前端。核心对应通用 `POST /api/native/{domain}/{action}`（`accountId` 在 query 或 body，业务字段可放在 `payload` 或平铺），写操作复用 `social_actions` 审计/幂等/未知状态。
 
 | 域 | 动作 | 说明 |
 | --- | --- | --- |
