@@ -551,7 +551,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
                 placeholder="搜索会话或消息内容"
-                prefix={<MessageOutlined style={{ color: '#9baca5' }} />}
+                prefix={<MessageOutlined style={{ color: '#94a3b8' }} />}
               />
             </div>
             <div className="wb-chat-items">

@@ -184,7 +184,7 @@ export function formatCountdown(ms: number): string {
 }
 
 /** 稳定地把会话标识映射到一组柔和的头像底色。 */
-const AVATAR_COLORS = ['#0C8A57', '#2F6FB0', '#9A5B13', '#7A4DB3', '#B0475A', '#0E7C86', '#5B6B23', '#A0522D'];
+const AVATAR_COLORS = ['#4F46E5', '#2563EB', '#0EA5E9', '#8B5CF6', '#EC4899', '#0D9488', '#64748B', '#F97316'];
 
 export function avatarColor(seed: string): string {
   let hash = 0;

@@ -235,7 +235,7 @@ function OutboxContent({ accountId }: { accountId: string }) {
         const when = item.status === 'sent' ? item.sentAt ?? item.updatedAt : item.status === 'pending' || item.status === 'sending' ? item.nextAttemptAt : item.updatedAt;
         return (
           <Tooltip title={`创建 ${formatDateTime(item.createdAt, true)}${item.sentAt ? ` · 发送 ${formatDateTime(item.sentAt, true)}` : ''}`}>
-            <div style={{ fontSize: 13.5, color: '#354a43' }}>
+            <div style={{ fontSize: 13.5, color: '#344054' }}>
               {item.status === 'sent' ? '已发送 ' : item.status === 'pending' || item.status === 'sending' ? '计划 ' : ''}
               {formatShort(when)}
             </div>
@@ -268,7 +268,7 @@ function OutboxContent({ accountId }: { accountId: string }) {
               okButtonProps={{ danger: true }}
               onConfirm={() => cancelMutation.mutate(item.id)}
             >
-              <button type="button" className="wb-link" style={{ color: '#c94141' }}>
+              <button type="button" className="wb-link" style={{ color: '#dc2626' }}>
                 取消
               </button>
             </Popconfirm>

@@ -47,7 +47,7 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: () => void }) {
           value={password}
           onChange={(event) => setPassword(event.target.value)}
           placeholder="请输入密码"
-          prefix={<KeyOutlined style={{ color: '#84958f' }} />}
+          prefix={<KeyOutlined style={{ color: '#94a3b8' }} />}
           autoComplete="current-password"
           autoFocus
         />

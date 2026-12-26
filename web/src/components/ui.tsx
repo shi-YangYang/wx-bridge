@@ -242,11 +242,11 @@ export function ActivityLegend() {
   return (
     <div className="wb-legend">
       <span>
-        <i style={{ background: '#9ed9bd' }} />
+        <i style={{ background: '#a5b4fc' }} />
         收到
       </span>
       <span>
-        <i style={{ background: '#0c8a57' }} />
+        <i style={{ background: '#4f46e5' }} />
         发出
       </span>
     </div>
@@ -270,7 +270,7 @@ export function RiskEventList({ events, emptyText = '暂无风控事件' }: { ev
             <div className="wb-event-body">
               <div className="wb-event-title">
                 {title}
-                {event.message ? <span style={{ fontWeight: 400, color: '#50655e' }}> · {event.message}</span> : null}
+                {event.message ? <span style={{ fontWeight: 400, color: '#64748b' }}> · {event.message}</span> : null}
               </div>
               <div className="wb-event-meta">{meta.join(' · ')}</div>
             </div>

@@ -233,6 +233,7 @@ function Shell() {
 
         <main className="wb-content">
           <PageActionSlotContext.Provider value={actionSlot}>
+          <div className="wb-route-stage" key={location.pathname}>
           <Routes>
             <Route path="/" element={<OverviewPage />} />
             <Route path="/messages" element={<MessagesPage />} />
@@ -252,6 +253,7 @@ function Shell() {
             <Route path="/integrations" element={<Navigate to="/" replace />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
+          </div>
           </PageActionSlotContext.Provider>
         </main>
       </div>

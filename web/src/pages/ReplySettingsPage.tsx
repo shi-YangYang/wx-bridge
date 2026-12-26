@@ -272,7 +272,7 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
                 value={keyword}
                 onChange={(event) => setKeyword(event.target.value)}
                 placeholder="搜索会话名称"
-                prefix={<SearchOutlined style={{ color: '#9baca5' }} />}
+                prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
               />
             </div>
 
