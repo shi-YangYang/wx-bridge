@@ -65,7 +65,9 @@ function normalizeErrorFields(rawMessage: unknown, rawCode: unknown): RawErrorFi
   }
   const cleaned = message.trim();
   const prefix = /^daemon request failed \([^)]*\):\s*(.+)$/s.exec(cleaned);
-  return { code, message: prefix && prefix[1].trim() ? prefix[1].trim() : cleaned };
+  const normalized = prefix && prefix[1].trim() ? prefix[1].trim() : cleaned;
+  const browserNetworkError = /^(failed to fetch|load failed|fetch failed|networkerror when attempting to fetch resource\.?|network request failed|the network connection was lost\.?)$/i.test(normalized);
+  return { code, message: browserNetworkError ? '无法连接 wx-bridge 服务，请确认服务已启动' : normalized };
 }
 
 const FRIENDLY_ERROR_BY_CODE: Record<string, string> = {
