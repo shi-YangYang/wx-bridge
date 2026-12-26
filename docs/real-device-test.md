@@ -301,3 +301,22 @@ curl -X POST http://127.0.0.1:8789/api/v1/messages \
 - **动效升级**：路由内容增加 `wb-route-enter`（0.32s 缓动上浮淡入），二级菜单展开/收起使用 `wb-submenu-in` + 子项 stagger（0.035s 间隔）；导航 hover/active、按钮 hover 上浮与按压、卡片 hover 阴影、表单控件/链接/滚动条均统一到 `cubic-bezier(0.22, 1, 0.36, 1)` 与 140–320ms；AntD 配置 `motionDurationFast/Mid/Slow` 与缓动；增加 `prefers-reduced-motion` 降级。
 - **回归检查**：消息、账号、Agent 设置、回复管理、风控、四个社交页面及移动端社交媒体页均正常加载、无横向溢出、无 JS 异常或控制台错误；路由过渡计算样式为 `wb-route-enter`。
 - **构建结果**：`index-DaDYArMV.js` / `index-DihJB6OL.css`；服务端 116/116 测试、类型检查与生产构建通过。
+
+
+## 9. 2026-12-27 发送详情、API Key/模型自定义、回复管理收紧与全站 beUI 组件化
+
+### 已完成（桌面 1440×1000 + 移动 390×844）
+
+- **发送队列查看详情**：内容列改为可点击触发器，悬停/键盘聚焦时文字由 `rgb(17,24,39)` 变为靛蓝 `rgb(79,70,229)` 并带淡紫底；点击打开「发送详情」模态框，展示完整原文（保留换行）、会话、状态、类型/来源、创建/发送/计划时间、尝试次数与最近错误，文件可下载、图片可预览。已实测点击模态框打开与关闭、无 JS 异常。
+- **Agent 设置更多自定义**：新增模型 ID（可从隐藏式自动同步的模型目录选择，也可自定义）、思考强度（自动读取该模型可用档位并默认采用 OpenRouter `default_effort`）、最大输出 Token（0–32768，透传 `max_tokens`）、可用工具多选（全部启用/关闭，服务端工具白名单约束模型可见工具与实际执行），保留系统提示词、随机性、最大工具步数、历史条数。动态 provider 会在下一次 LLM 调用使用新 API/模型/思考强度，不需重启核心。
+- **回复管理**：删除顶部「全局自动回复」卡片、状态查询与 Switch；页面顶部内边距收紧为 14px，表格标题距顶栏底部 16px，直接呈现「会话与群聊」与表格式会话控制。后端全局默认/会话覆盖 API 保持兼容，供旧测试与脚本使用。
+- **API Key 设置页（设置 → API Key）**：支持新增/编辑多个 API（名称、Base URL、Key）、保存、测试连接（失败与成功有独立状态、延迟与上游错误信息）、设为当前、删除、环境变量备用配置展示。Key 输入不回显明文，接口仅返回形如 `sk-••••••3456` 的掩码，响应/页面文本不含原始 Key。保存后或打开已有 API 时自动拉取模型目录（10 分钟缓存）；点击「一键获取模型 ID」可手动刷新；OpenRouter `/models` 的 `reasoning.supported_efforts` / `default_effort` 随目录隐式解析，无需额外按钮，页面显示「已自动读取思考强度」与每个模型的思考档位标签。选中模型与思考强度后可「应用到 Agent」。默认 Base URL 为 `https://openrouter.ai/api/v1`，也兼容任意 OpenAI-compatible `/models` 服务。
+- **beUI 二开组件层**：新增 `web/src/components/beui.tsx`，基于 beUI motion 交互语言与 Ant Design 内核二次封装 `BeButton`（悬停上浮/按压缩放）、`BeInput`、`BePasswordInput`、`BeTextArea`、`BeAutoComplete`、`BeSelect`、`BeSwitch`、`BeSegmented`、`BeCheckbox`、`BeTag`、`BeTooltip`、`BeModal`、`BeDrawer`、`BePopconfirm`、`BeAlert`、`BeBadge`、`BeStack`、`BeRow`、`BePanel`、`BeText`、`BeTitle`、`BeLink` 等。全站页面与聊天输入框的按钮、输入框、下拉、弹窗、提示等控件均已改用该层；浏览器源码检查无页面级原生 `<button>/<input>/<select>/<textarea>`（`BeRangeInput`/`BeFileInput` 作为组件库内部实现封装）。另修复模型目录、工具选择、API 配置卡片、移动端布局，无横向溢出。
+
+### 验证
+
+- 服务端测试新增 `server/test/agent-api-keys.test.ts`：覆盖多 API 创建/脱敏/编辑保留 Key、连接测试成功与失败、模型与 OpenRouter 思考强度解析、缓存读取、Agent 新字段与非法值校验、保存 API 动态覆盖 provider、`max_tokens`/`reasoning.effort` 请求体和工具白名单实际过滤、删除后回退环境变量。全套 **117/117 通过**。
+- 隔离 E2E（临时核心 + 模拟 OpenRouter 上游）：真实浏览器依次验证错误 Key 测试失败 → 正确 Key 测试成功 → 保存后无需点击即自动出现 2 个模型及各自思考档位 → 选中模型自动启用思考强度（默认 medium）→ 应用到 Agent → Agent 设置页自动回显模型、档位与 `high / medium / low`；进入 Agent 设置未重复拉取模型（缓存时间戳不变），页面文本不含原始 Key，控制台/异常为空。
+- 桌面回归 12 个路由：概览、消息、社交四项、账号（含添加账号弹窗）、API Key、Agent 设置、回复管理、发送队列（含详情弹窗）、风控均加载正常、无横向溢出、无控制台错误/JS 异常。
+- 移动端 390×844 复验 API Key、回复管理、Agent 设置、发送队列均无横向溢出；独立移动端截图确认二级菜单无竖线、卡片/按钮可读。
+- 最终构建资源：`index-D8oipnCo.js` / `index-Bf0E_lNA.css`；`npm run typecheck`、`npm run build`、`npm test` 均通过。

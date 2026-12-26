@@ -19,7 +19,7 @@ npm start                                                   # 或 npm run cli --
 | `WX_BRIDGE_AGENT_ENABLED` | 有 API Key 或 provider=`mock` 时自动为 1，否则 0 | 是否接受微信入站并运行 Agent |
 | `WX_BRIDGE_AGENT_PROVIDER` | `openai` | `openai`（OpenAI-compatible/DeepSeek）或 `mock`（确定性本地测试 provider，不需要 Key） |
 | `WX_BRIDGE_AGENT_BASE_URL` | `https://api.deepseek.com/v1` | OpenAI-compatible API 根地址；实际请求 `<baseUrl>/chat/completions` |
-| `WX_BRIDGE_AGENT_API_KEY` | 无 | 模型 API Key，仅从环境变量读取，不写入 SQLite/日志/仓库 |
+| `WX_BRIDGE_AGENT_API_KEY` | 无 | 环境变量备用 API Key（不写入 SQLite/日志/仓库）；也可在控制台「设置 → API Key」保存到本机 SQLite `settings` 表并设为当前，管理 API 只返回掩码、不回显明文。 |
 | `WX_BRIDGE_AGENT_HEADERS` | 空 | 可选 JSON 对象：附加到 LLM HTTP 请求的自定义头；值支持 `{sessionId}`、`{requestId}` 占位符（例如兼容网关所需的客户端指纹头） |
 | `WX_BRIDGE_AGENT_MODEL` | `deepseek-chat` | 模型名 |
 | `WX_BRIDGE_AGENT_MAX_STEPS` | `6` | 单次用户消息最大 LLM/工具循环步数 |
@@ -54,10 +54,15 @@ curl -s http://127.0.0.1:8789/api/agent/tools \
 
 Agent 设置持久化在 SQLite `settings` 表，`GET /api/agent/settings` 返回全部值与 `available` / `configured` / `provider`，`PUT /api/agent/settings` 可只提交需要修改的字段（至少一项，未知字段或越界返回 422）：
 
-- `agent.auto_reply`（`autoReply`）：全局默认，默认开启；仅影响 `inherit` 会话（关闭时这些会话的 Agent 与旧规则都不自动回复），显式 `on` 的会话仍会回复；新会话/新群聊首次出现会被 v15 触发器默认设为 `off`，需在回复管理中开启或恢复为 `inherit`。控制台唯一入口在「回复管理」页顶部「全局自动回复」开关；Agent 设置页只保留提示词/模型表单，避免重复开关。API `GET/PUT /api/agent/settings` 中的 `autoReply` 字段保持兼容。`GET /api/agent/tools.autoReply` 同步该全局默认值；管理端手动 `deliver=false` 对话不受影响。
+- `agent.auto_reply`（`autoReply`）：全局默认，默认开启；仅影响 `inherit` 会话（关闭时这些会话的 Agent 与旧规则都不自动回复），显式 `on` 的会话仍会回复；新会话/新群聊首次出现会被 v15 触发器默认设为 `off`，需在回复管理中开启或恢复为 `inherit`。控制台已移除回复管理页顶部的「全局自动回复」开关；各会话仍可在「回复管理」表格中单独开启/关闭，或通过 API 调整该全局默认值。API `GET/PUT /api/agent/settings` 中的 `autoReply` 字段保持兼容。`GET /api/agent/tools.autoReply` 同步该全局默认值；管理端手动 `deliver=false` 对话不受影响。
 - `agent.system_prompt`（`systemPrompt`）：自定义基础系统提示词，最长 12000 字符，保存时去除首尾空白；留空则回退 `WX_BRIDGE_AGENT_SYSTEM_PROMPT` 或内置提示词。自定义内容只替换基础角色提示词，`[当前上下文]`、工具说明与安全边界仍由 `AgentService.systemPrompt()` 自动附加。
 - `agent.temperature`（`temperature`）：0–2，默认 0.7；作为 `temperature` 发送给 OpenAI-compatible Chat Completions 请求，mock provider 忽略。
 - `agent.max_steps`（`maxSteps`）：1–12 的整数，默认取 `WX_BRIDGE_AGENT_MAX_STEPS`（默认 6）；限制单次运行的工具循环步数，耗尽仍无最终回答则运行失败。
+- `agent.model`（`model`）：当前 Agent 模型 ID，默认取 `WX_BRIDGE_AGENT_MODEL`；可在「API Key」页从已获取的模型目录选择并「应用到 Agent」，或在 Agent 设置页使用可搜索输入框自定义。
+- `agent.reasoning_effort`（`reasoningEffort`）：思考强度。OpenRouter `/models` 返回的 `reasoning.supported_efforts` 与 `default_effort` 会随模型列表隐式解析并缓存，前端无需单独点击获取；OpenRouter 兼容 provider 会以 `reasoning: { effort }` 发送，非 OpenRouter 配置忽略该字段。
+- `agent.max_tokens`（`maxTokens`）：0–32768，0 表示不限制；大于 0 时作为 `max_tokens` 发送。
+- `agent.enabled_tools`（`enabledTools`）：工具白名单（基于环境变量/默认安全集合的子集）；Agent 仅向模型暴露并在执行时允许勾选的工具，保存后下一轮运行生效。
+- **API Key 配置**：`settings` 表保存 `agent.api_profiles`（可多个 API 名称/Base URL/Key）、`agent.active_api_profile` 与 `agent.models_cache`。`GET /api/agent/api-keys` 只返回名称、地址、掩码与当前标记；`POST /api/agent/api-keys` 新增/编辑（编辑时省略 Key 保留原值）；`DELETE /api/agent/api-keys/:id`；`POST /api/agent/api-keys/:id/activate`；`POST /api/agent/api-keys/test` 测试连接（OpenRouter 校验 `/key`，其余校验 `/models`）；`POST /api/agent/api-keys/:id/models` 一键获取模型 ID 与 OpenRouter 思考强度，`GET` 同路径读取缓存。保存的当前 API 优先于环境变量备用配置。
 - `agent.history_limit`（`historyLimit`）：2–200 的整数，默认取 `WX_BRIDGE_AGENT_HISTORY_LIMIT`（默认 30）；每次运行前读取的最近会话消息条数上限。
 
 这些修改在下一次 Agent 运行开始时生效；自动回复开关与模型参数互不覆盖。`WX_BRIDGE_AGENT_ALLOWED_WXIDS` 为空时接受所有发送者，显式配置后仍作为高级白名单过滤。
@@ -100,7 +105,10 @@ curl -s -X POST http://127.0.0.1:8789/api/agent/chat \
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /api/agent/tools` | 启用状态、全局 `autoReply`、provider 信息、当前工具定义 |
-| `GET /api/agent/settings`、`PUT /api/agent/settings` | 读取/更新 `{autoReply?, systemPrompt?, temperature?, maxSteps?, historyLimit?}`；`autoReply` 为全局默认值；同时返回启用状态、配置状态与 provider 信息 |
+| `GET /api/agent/settings`、`PUT /api/agent/settings` | 读取/更新 `{autoReply?, systemPrompt?, temperature?, maxSteps?, historyLimit?, model?, reasoningEffort?, maxTokens?, enabledTools?}`；同时返回启用状态、配置状态与动态 provider 信息 |
+| `GET/POST /api/agent/api-keys`、`DELETE /api/agent/api-keys/:id` | API Key 配置列表（仅掩码）/新增或编辑/删除 |
+| `POST /api/agent/api-keys/test`、`POST /api/agent/api-keys/:id/activate` | 测试连接、设置当前 API |
+| `GET/POST /api/agent/api-keys/:id/models` | 读取缓存 / 一键获取模型 ID 并隐式解析 OpenRouter 思考强度 |
 | `GET /api/agent/conversation-replies?accountId=` | 列出账号会话的 `conversationId/name/conversationType/lastAt/mode/effective` 与 `globalAutoReply`；`mode=inherit|on|off` |
 | `PUT /api/agent/conversation-replies` | body `{accountId, conversationId, mode}`，设置单个会话覆盖（`inherit` 删除覆盖）并返回生效状态 |
 | `PUT /api/agent/conversation-replies/bulk` | body `{accountId, mode}`，一键把全部会话设为 `on` / `off` / `inherit`，返回最新列表 |
@@ -112,7 +120,7 @@ curl -s -X POST http://127.0.0.1:8789/api/agent/chat \
 
 **社交扩展能力与限制**：`SocialService` 复用 sidecar 显式动作白名单，不向 Agent 暴露任意 wx argv。写动作经过 `social_actions` 审计与幂等键；`wx_native_protocol` 接入自有内核的 `me`/`favorites`/`transfers`(只读)/`miniprogram`(只读)/`account-operations` 扩展域，读写白名单与核心 `/api/native` 一致；转账收款/拒收与小程序下载不开放；原生内核返回 `*_uncertain`、`*_unknown` 或超时时标记 `unknown`，同一幂等键再次调用返回 409，不自动重试，需核实原生内核相册/申请/群状态后再决定。好友同意使用 `expectedVersion` 乐观并发；好友拒绝通过侧车能力探测区分：连接已安装原生补丁的原生内核（verifyuser opcode 4）时，`reject` 提交真实远端拒绝并仅在 confirmed accepted 后返回 `remoteApplied:true, remoteRejected:true, localOnly:false`，写入 `friend_request_rejections.remote_applied=1`；旧版原生内核没有 reject 能力时明确回退本地删除，返回 `remoteApplied:false, remoteRejected:false, localOnly:true` 与 `fallbackReason`。`cancel`/`ignore` 始终仅本地清理（`remoteCanceled:false`）；没有已证实的撤回出站申请原语，不向微信发送未验证 opcode。新版本申请不会被旧本地记录隐藏。朋友圈发帖支持文本/图片（≤9）/视频/卡片/可见范围/@；工具输入的文件必须位于 Agent workspace，核心校验后再交给 sidecar。
 
-微信入站触发的运行是异步的：`messages.ingest` 后调用 `AgentService.acceptInbound` 入队，同一 `(accountId, conversationId)` 串行执行；不同会话可并行。入站与手动运行记录可用 `/api/agent/runs`、`/api/agent/sessions`、`/api/agent/runs/:id` 查看；控制台已移除聊天/Agent 页签与 Agent 详情/工具区域，统一消息页只展示单一时间线；会话自动回复在「回复管理」表格中按会话控制，Agent 设置页以单栏摘要、自动回复 Switch 和提示词/模型表单集中管理全局配置。进程重启时，仍为 `queued/running` 的记录会被标记为失败（`进程重启，运行中断`）。
+微信入站触发的运行是异步的：`messages.ingest` 后调用 `AgentService.acceptInbound` 入队，同一 `(accountId, conversationId)` 串行执行；不同会话可并行。入站与手动运行记录可用 `/api/agent/runs`、`/api/agent/sessions`、`/api/agent/runs/:id` 查看；控制台已移除聊天/Agent 页签与 Agent 详情/工具区域，统一消息页只展示单一时间线；会话自动回复在「回复管理」表格中按会话控制，Agent 设置页以单栏摘要和 beUI 二开组件集中管理提示词、模型 ID、思考强度、随机性、步数、历史条数、最大输出 Token 与工具白名单；回复管理页不再提供顶部全局开关。进程重启时，仍为 `queued/running` 的记录会被标记为失败（`进程重启，运行中断`）。
 
 ## 4. 会话与数据表
 

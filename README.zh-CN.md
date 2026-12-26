@@ -125,7 +125,7 @@ npm run cli -- onebot --show-token   # 打印 HTTP/WS 地址与专用 access tok
 Fastify 核心可以直接把 bot 作为带工具的服务端 Agent 运行：
 
 ```bash
-export WX_BRIDGE_AGENT_API_KEY='<模型 API Key>'   # 设置 Key 后自动启用 Agent；默认 provider 指向 DeepSeek API
+export WX_BRIDGE_AGENT_API_KEY='<模型 API Key>'   # 备用 Key；也可在控制台「设置 → API Key」保存并测试连接，支持 OpenRouter 模型与思考强度自动获取
 npm run build
 npm start                                           # 或 npm run cli -- up（继承当前环境变量）
 ```
