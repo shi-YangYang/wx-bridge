@@ -48,9 +48,14 @@ function normalizeErrorFields(rawMessage: unknown, rawCode: unknown): RawErrorFi
       ? parsed.error as Record<string, unknown>
       : null;
     if (!inner) break;
-    if ((code === 'http_error' || code === 'unknown') && typeof inner.code === 'string' && inner.code.trim()) code = inner.code.trim();
+    const innerCode = typeof inner.code === 'string' && inner.code.trim() ? inner.code.trim() : '';
+    if ((code === 'http_error' || code === 'unknown') && innerCode) code = innerCode;
     const next = typeof inner.message === 'string' && inner.message.trim() ? inner.message.trim() : '';
-    if (!next || next === trimmed) break;
+    if (!next || next === trimmed) {
+      // 错误对象只有 code、没有 message 时不能把原始 JSON 留在 message 里。
+      message = innerCode || code;
+      break;
+    }
     message = next;
   }
   const cleaned = message.trim();

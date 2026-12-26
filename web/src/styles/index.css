@@ -6110,3 +6110,4 @@ a.wb-link-card:hover {
 
 .wb-risk-chart { margin: 2px 0 14px; }
 .wb-risk-chart .wb-activity-chart { min-height: 190px; }
+.wb-risk-chart .wb-activity-note { display: none; }

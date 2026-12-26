@@ -44,6 +44,7 @@ function OverviewContent({ accountId }: { accountId: string }) {
   const query = useQuery({
     queryKey: ['account-overview', accountId],
     queryFn: () => api<AccountOverview>(`/api/accounts/${accountId}/overview`),
+    refetchInterval: 15_000,
   });
   const resume = useMutation({
     mutationFn: () => api(`/api/accounts/${accountId}/resume`, { method: 'POST', body: {} }),
@@ -231,9 +232,6 @@ function OverviewContent({ accountId }: { accountId: string }) {
                 <div>
                   <h3>风控动态</h3>
                 </div>
-                <Link className="wb-link wb-ov-panel-link" to="/risk">
-                  风控中心 <ArrowRightOutlined />
-                </Link>
               </div>
               <div className="wb-ov-risk-body">
                 <RiskEventList events={recentRiskEvents} />

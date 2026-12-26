@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 
-const EVENT_TYPES = ['message', 'account', 'rule', 'outbox', 'risk', 'webhook'] as const;
+// social 事件驱动好友申请/联系人/群组/朋友圈自动失效刷新；此前遗漏会导致页面只能手动刷新。
+export const EVENT_TYPES = ['message', 'account', 'rule', 'outbox', 'risk', 'webhook', 'social'] as const;
 
 /**
  * 订阅管理端 SSE 事件流：断线后 3 秒重连；通过回调通知调用方刷新查询与在线状态。
