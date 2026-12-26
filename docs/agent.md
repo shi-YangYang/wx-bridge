@@ -155,8 +155,8 @@ curl -s -X POST http://127.0.0.1:8789/api/agent/chat \
 | `wx_social_capabilities` | 读取当前账号社交扩展能力与事件清单（只读） |
 | `wx_contacts` | 联系人 `action`: `list/find/get/search/lookup/refresh/sync/set/remove`；写动作落审计；`search` 结果含 opaque `recipientRef` 供好友申请 |
 | `wx_contact_labels` | 联系人标签 `list/refresh/create/rename/delete` |
-| `wx_friend_requests` | 好友申请 `list/get/send/accept/reject/cancel/ignore`；`accept` 需 `expectedVersion` 并可设隐私；`reject`/`cancel` 原生内核无远端操作，只本地清理并返回 `remoteApplied:false/localOnly:true` |
-| `wx_moments` | 朋友圈 `list/get/status/read/article/media/download/notices/notices-read/like/unlike/comment/uncomment/post/delete/pin/unpin`；`post/comment` 幂等，`uncertain/unknown` 不盲重试；发帖媒体路径限定 Agent workspace |
+| `wx_friend_requests` | 好友申请 `list/get/send/accept/reject/cancel/ignore`；`accept` 需 `expectedVersion` 并可设隐私；`reject` 通过自有原生内核 verifyuser opcode 4 提交真实拒绝并返回 `remoteRejected/remoteApplied`（旧内核缺失能力时明确回退本地删除、`localOnly:true`）；`cancel`/`ignore` 仅本地清理 |
+| `wx_moments` | 朋友圈 `list/get/status/read/article/media/download/notices/notices-read/like/unlike/comment/uncomment/post/delete/pin/unpin`；`post/comment` 幂等，`uncertain/unknown` 不盲重试；发帖媒体路径限定 Agent workspace；`article` 仅读取 mp.weixin.qq.com 公众号文章，普通分享链接应直接返回原 URL |
 | `wx_groups` | 群组 `list/find/lookup/get/refresh/sync/create/rename/remark/my-name/leave/join-approval/announce/clear-announcement/admins-add/admins-remove/members-add/members-remove/members-list/members-get/pins-list/pins-add/pins-remove/qr-code/save-to-contacts/remove-from-contacts` |
 | `wx_get_media` | 把非文本消息（图片/表情包/文件/语音/视频）的附件保存到工作目录 `inbox/<message_id>.<ext>`，返回 `saved_path`（相对工作目录，可再交给 `wx_send_image`/`wx_send_file`）；优先复用项目本地归档 `media_path`（消息被微信撤回后仍可用），没有归档时才经 sidecar 下载；需传入 `wx_get_messages` 返回的 `message_id`，大小受 `WX_BRIDGE_MEDIA_MAX_BYTES` 限制 |
 | `wx_get_user_profile` | 读取当前发送者的画像、标签、备注与记忆（只能读取当前发送者） |
