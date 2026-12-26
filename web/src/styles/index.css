@@ -2269,7 +2269,7 @@ kbd,
   -webkit-text-size-adjust: 100%;
 }
 
-/* ---------- 设置二级菜单 ---------- */
+/* ---------- 侧栏二级菜单（社交/设置） ---------- */
 .wb-nav-group {
   display: flex;
   flex-direction: column;
@@ -5112,80 +5112,6 @@ a.wb-link-card:hover {
   background: #f5f8f6;
 }
 
-.wb-social-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 0 24px;
-  border-bottom: 1px solid var(--wb-line);
-  background: #fff;
-}
-
-.wb-social-tabs {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.wb-social-tabs::-webkit-scrollbar { display: none; }
-
-.wb-social-tab {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 52px;
-  padding: 0 14px;
-  border: 0;
-  background: transparent;
-  color: var(--wb-ink-2);
-  font-size: 13.5px;
-  font-weight: 550;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: color 0.15s ease;
-}
-
-.wb-social-tab:hover:not(:disabled) { color: var(--wb-ink); }
-.wb-social-tab.active { color: #0e6c4d; font-weight: 650; }
-
-.wb-social-tab.active::after {
-  content: '';
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  bottom: 0;
-  height: 2px;
-  border-radius: 2px 2px 0 0;
-  background: #0f7753;
-}
-
-.wb-social-tab:disabled { color: #b6c1bc; cursor: not-allowed; }
-
-.wb-social-account {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--wb-muted);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.wb-social-account i {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #b6c1bc;
-}
-
-.wb-social-account i.on {
-  background: #13a06a;
-  box-shadow: 0 0 0 3px rgba(19, 160, 106, 0.12);
-}
-
 .wb-social-body { min-width: 0; }
 
 .wb-social-toolbar {
@@ -5835,7 +5761,6 @@ a.wb-link-card:hover {
 }
 
 @media (max-width: 960px) {
-  .wb-social-head,
   .wb-social-toolbar,
   .wb-social-row,
   .wb-social-subhead { padding-left: 18px; padding-right: 18px; }
@@ -5862,13 +5787,6 @@ a.wb-link-card:hover {
 }
 
 @media (max-width: 760px) {
-  .wb-social-head { align-items: stretch; flex-direction: column; gap: 0; padding: 0 14px; }
-  .wb-social-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); width: 100%; margin: 0; gap: 0; overflow: visible; }
-  .wb-social-tab { height: 46px; justify-content: center; gap: 4px; padding: 0 2px; font-size: 12px; }
-  .wb-social-tab .anticon { font-size: 13px; }
-  .wb-social-tab.active::after { left: 8px; right: 8px; }
-  .wb-social-account { display: none; }
-
   .wb-social-toolbar,
   .wb-social-row,
   .wb-social-subhead { padding-left: 14px; padding-right: 14px; }

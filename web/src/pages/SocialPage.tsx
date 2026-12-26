@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { App, Badge, Button, Checkbox, Empty, Input, Modal, Popconfirm, Segmented, Select, Spin, Switch, Tag, Tooltip } from 'antd';
 import {
   BellOutlined, CameraOutlined, CheckOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, LikeFilled, LikeOutlined,
@@ -14,7 +15,7 @@ import { useImagePreview } from '@/components/ImagePreview';
 import { VideoPlayer } from '@/components/VideoPlayer';
 import { WeChatEmojiText } from '@/components/WeChatEmoji';
 
-type TabKey = 'requests' | 'contacts' | 'moments' | 'groups';
+export type SocialSection = 'requests' | 'contacts' | 'moments' | 'groups';
 type JsonRecord = Record<string, any>;
 
 const err = (e: unknown) => errorMessage(e);
@@ -138,18 +139,18 @@ function PromptModal({ state, onClose }: { state: PromptState | null; onClose: (
   );
 }
 
-export function SocialPage() {
+export function SocialPage({ section }: { section: SocialSection }) {
   const { selectedId } = useAppState();
   if (!selectedId) return <NoAccountState />;
-  return <SocialContent key={selectedId} accountId={selectedId} />;
+  return <SocialContent key={selectedId} accountId={selectedId} section={section} />;
 }
 
-function SocialContent({ accountId }: { accountId: string }) {
-  const { message: toast } = App.useApp();
+function SocialContent({ accountId, section }: { accountId: string; section: SocialSection }) {
   const { accounts, selectedId } = useAppState();
   const account = accounts.find((item) => item.id === selectedId);
-  const [tab, setTab] = useState<TabKey>('requests');
-  const [momentAuthor, setMomentAuthor] = useState<{ id: string; name: string } | null>(null);
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
   const capabilitiesQuery = useQuery({
     queryKey: ['social', accountId, 'capabilities'],
     queryFn: () => api<{ capabilities: JsonRecord }>(`/api/social/capabilities?accountId=${encodeURIComponent(accountId)}`),
@@ -157,36 +158,43 @@ function SocialContent({ accountId }: { accountId: string }) {
   const caps = capabilitiesQuery.data?.capabilities;
   if (capabilitiesQuery.isLoading) return <LoadingBlock rows={4} />;
   if (capabilitiesQuery.isError) return <ErrorState error={capabilitiesQuery.error} onRetry={() => void capabilitiesQuery.refetch()} />;
-  const unsupported = caps && !caps.friendRequests && !caps.moments && !caps.contacts && !caps.groups;
-  const tabs: Array<{ key: TabKey; label: string; icon: React.ReactNode; enabled: boolean }> = [
-    { key: 'requests', label: '新的朋友', icon: <UserAddOutlined />, enabled: Boolean(caps?.friendRequests) },
-    { key: 'contacts', label: '联系人', icon: <TeamOutlined />, enabled: Boolean(caps?.contacts) },
-    { key: 'moments', label: '朋友圈', icon: <CameraOutlined />, enabled: Boolean(caps?.moments) },
-    { key: 'groups', label: '群组', icon: <TeamOutlined />, enabled: Boolean(caps?.groups) },
-  ];
+  const sectionEnabled = section === 'requests'
+    ? Boolean(caps?.friendRequests)
+    : section === 'contacts'
+      ? Boolean(caps?.contacts)
+      : section === 'moments'
+        ? Boolean(caps?.moments)
+        : Boolean(caps?.groups);
+  const authorId = section === 'moments' ? (searchParams.get('author') ?? '').trim() : '';
+  const authorNameHint = authorId && typeof (location.state as { authorName?: unknown } | null)?.authorName === 'string'
+    ? String((location.state as { authorName?: unknown } | null)?.authorName)
+    : '';
+  const clearAuthor = () => {
+    const next = new URLSearchParams(searchParams);
+    next.delete('author');
+    setSearchParams(next, { replace: true });
+  };
   return (
     <div className="wb-social-page">
-      <div className="wb-social-head">
-        <div className="wb-social-tabs" role="tablist" aria-label="社交功能">
-          {tabs.map((item) => (
-            <button key={item.key} type="button" role="tab" aria-selected={tab === item.key} disabled={!item.enabled}
-              className={`wb-social-tab${tab === item.key ? ' active' : ''}`}
-              onClick={() => { setTab(item.key); if (item.key === 'moments') setMomentAuthor(null); }}>
-              {item.icon}<span>{item.label}</span>
-            </button>
-          ))}
-        </div>
-        <div className="wb-social-account">
-          <i className={account?.status === 'online' ? 'on' : ''} />
-          {account?.status === 'online' ? '账号在线' : '账号离线'}
-        </div>
-      </div>
-      {unsupported ? <div className="wb-state"><Empty description="当前账号适配器不支持社交扩展（仅 sidecar）" /></div> : (
+      {!sectionEnabled ? <div className="wb-state"><Empty description="当前账号适配器不支持该功能（仅 sidecar）" /></div> : (
         <>
-          {tab === 'requests' && <FriendRequestsTab accountId={accountId} remoteReject={caps?.friendRequestRemoteReject === true} />}
-          {tab === 'contacts' && <ContactsTab accountId={accountId} onViewMoments={caps?.moments ? (contact) => { setMomentAuthor({ id: String(contact.id), name: contactDisplayName(contact) }); setTab('moments'); } : undefined} />}
-          {tab === 'moments' && <MomentsTab accountId={accountId} accountWxid={account?.wxid ?? ''} author={momentAuthor} onClearAuthor={() => setMomentAuthor(null)} />}
-          {tab === 'groups' && <GroupsTab accountId={accountId} />}
+          {section === 'requests' && <FriendRequestsTab accountId={accountId} remoteReject={caps?.friendRequestRemoteReject === true} />}
+          {section === 'contacts' && (
+            <ContactsTab
+              accountId={accountId}
+              onViewMoments={caps?.moments ? (contact) => navigate(`/social/moments?author=${encodeURIComponent(String(contact.id))}`, { state: { authorName: contactDisplayName(contact) } }) : undefined}
+            />
+          )}
+          {section === 'moments' && (
+            <MomentsTab
+              accountId={accountId}
+              accountWxid={account?.wxid ?? ''}
+              authorId={authorId}
+              authorNameHint={authorNameHint}
+              onClearAuthor={clearAuthor}
+            />
+          )}
+          {section === 'groups' && <GroupsTab accountId={accountId} />}
         </>
       )}
     </div>
@@ -713,10 +721,11 @@ function MomentMedia({
   );
 }
 
-function MomentsTab({ accountId, accountWxid, author, onClearAuthor }: {
+function MomentsTab({ accountId, accountWxid, authorId, authorNameHint, onClearAuthor }: {
   accountId: string;
   accountWxid: string;
-  author: { id: string; name: string } | null;
+  authorId: string;
+  authorNameHint: string;
   onClearAuthor: () => void;
 }) {
   const { message: toast } = App.useApp();
@@ -762,6 +771,12 @@ function MomentsTab({ accountId, accountWxid, author, onClearAuthor }: {
     }
     return lookup;
   }, [contactsQuery.data]);
+  const authorName = useMemo(() => {
+    if (!authorId) return '';
+    const contact = (contactsQuery.data?.items ?? []).find((item: JsonRecord) => String(item.id) === authorId);
+    const resolved = contact ? String(contact.remark || contact.displayName || contact.nickname || '').trim() : '';
+    return resolved || authorNameHint.trim() || '该好友';
+  }, [authorId, authorNameHint, contactsQuery.data]);
   const displayPerson = (id: unknown, fallback?: unknown): string => {
     const key = String(id ?? '').trim();
     if (key && accountWxid && key === accountWxid) return '我';
@@ -775,7 +790,6 @@ function MomentsTab({ accountId, accountWxid, author, onClearAuthor }: {
     queryFn: () => api<JsonRecord>(`/api/moments/status?accountId=${encodeURIComponent(accountId)}`),
     refetchInterval: 60_000,
   });
-  const authorId = author?.id ?? '';
   const feedQuery = useInfiniteQuery({
     queryKey: ['social', accountId, 'moments', authorId],
     queryFn: ({ pageParam }) => api<JsonRecord>(`/api/moments?accountId=${encodeURIComponent(accountId)}&limit=12${authorId ? `&author=${encodeURIComponent(authorId)}` : ''}${pageParam ? `&before=${encodeURIComponent(String(pageParam))}` : ''}`),
@@ -879,9 +893,9 @@ function MomentsTab({ accountId, accountWxid, author, onClearAuthor }: {
     <div className="wb-social-body">
       <div className="wb-social-toolbar">
         <div className="wb-social-toolbar-left">
-          {author ? (
+          {authorId ? (
             <div className="wb-moment-author-scope">
-              <span><strong>{author.name}</strong> 的朋友圈</span>
+              <span><strong>{authorName}</strong> 的朋友圈</span>
               <Button size="small" type="text" onClick={onClearAuthor}>查看全部</Button>
             </div>
           ) : null}
@@ -896,8 +910,8 @@ function MomentsTab({ accountId, accountWxid, author, onClearAuthor }: {
       {feedQuery.isLoading ? <div className="wb-center-pad"><Spin /></div> : feedQuery.isError ? <ErrorState error={feedQuery.error} onRetry={() => void feedQuery.refetch()} /> : feed.length === 0 ? (
         <div className="wb-social-empty-state">
           <span className="wb-empty-icon"><CameraOutlined /></span>
-          <strong>{author ? '这位好友还没有发布动态' : '朋友圈还是一张白纸'}</strong>
-          <span>{author ? '可以返回查看其他人的动态。' : '记录这一刻，分享文字、照片和视频。'}</span>
+          <strong>{authorId ? '这位好友还没有发布动态' : '朋友圈还是一张白纸'}</strong>
+          <span>{authorId ? '可以返回查看其他人的动态。' : '记录这一刻，分享文字、照片和视频。'}</span>
           <Button type="primary" icon={<CameraOutlined />} onClick={() => { resetComposer(); setPostOpen(true); }}>发布第一条动态</Button>
         </div>
       ) : (

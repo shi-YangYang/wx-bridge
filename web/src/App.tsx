@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { App as AntdApp, Button, Select } from 'antd';
 import {
+  CameraOutlined,
   ControlOutlined,
   DashboardOutlined,
   DownOutlined,
@@ -14,6 +15,7 @@ import {
   SettingOutlined,
   TableOutlined,
   TeamOutlined,
+  UserAddOutlined,
 } from '@ant-design/icons';
 import { api } from '@/lib/api';
 import { STATUS_META } from '@/lib/format';
@@ -34,15 +36,24 @@ import { ReplySettingsPage } from '@/pages/ReplySettingsPage';
 const NAV_ITEMS = [
   { to: '/', label: '概览', icon: <DashboardOutlined />, end: true },
   { to: '/messages', label: '消息', icon: <MessageOutlined /> },
-  { to: '/social', label: '社交', icon: <TeamOutlined /> },
   { to: '/outbox', label: '发送队列', icon: <SendOutlined />, badge: 'pending' as const },
+];
+
+const SOCIAL_ITEMS = [
+  { to: '/social/requests', label: '新的朋友', icon: <UserAddOutlined /> },
+  { to: '/social/contacts', label: '联系人', icon: <TeamOutlined /> },
+  { to: '/social/moments', label: '朋友圈', icon: <CameraOutlined /> },
+  { to: '/social/groups', label: '群组', icon: <TeamOutlined /> },
 ];
 
 const ROUTE_META: Record<string, { section: string; label: string }> = {
   '/': { section: '工作台', label: '概览' },
   '/messages': { section: '工作台', label: '消息' },
-  '/social': { section: '工作台', label: '社交' },
   '/outbox': { section: '工作台', label: '发送队列' },
+  '/social/requests': { section: '社交', label: '新的朋友' },
+  '/social/contacts': { section: '社交', label: '联系人' },
+  '/social/moments': { section: '社交', label: '朋友圈' },
+  '/social/groups': { section: '社交', label: '群组' },
   '/accounts': { section: '设置', label: '账号' },
   '/agent-settings': { section: '设置', label: 'Agent 设置' },
   '/reply-settings': { section: '设置', label: '回复管理' },
@@ -65,10 +76,15 @@ function Shell() {
   const [refreshing, setRefreshing] = useState(false);
   const [actionSlot, setActionSlot] = useState<HTMLDivElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(() => SETTINGS_ITEMS.some((item) => item.to === location.pathname));
+  const [socialOpen, setSocialOpen] = useState(() => SOCIAL_ITEMS.some((item) => item.to === location.pathname));
   const timerRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     if (SETTINGS_ITEMS.some((item) => item.to === location.pathname)) setSettingsOpen(true);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (SOCIAL_ITEMS.some((item) => item.to === location.pathname)) setSocialOpen(true);
   }, [location.pathname]);
 
   const handleEvent = useCallback(() => {
@@ -103,11 +119,37 @@ function Shell() {
         </div>
         <nav className="wb-nav" aria-label="主导航">
           {NAV_ITEMS.map((item) => (
-            <NavLink key={item.to} to={item.to} end={item.end} className={({ isActive }) => `wb-nav-item ${isActive ? 'active' : ''}`} title={item.label}>
-              <span className="wb-nav-icon">{item.icon}</span>
-              <span className="wb-nav-text">{item.label}</span>
-              {item.badge === 'pending' && pending > 0 ? <span className="wb-nav-badge">{pending}</span> : null}
-            </NavLink>
+            <Fragment key={item.to}>
+              {item.to === '/outbox' ? (
+                <div className="wb-nav-group">
+                  <button
+                    type="button"
+                    className={`wb-nav-item wb-nav-group-toggle ${SOCIAL_ITEMS.some((entry) => entry.to === location.pathname) ? 'active-parent' : ''}`}
+                    onClick={() => setSocialOpen((open) => !open)}
+                    aria-expanded={socialOpen}
+                  >
+                    <span className="wb-nav-icon"><TeamOutlined /></span>
+                    <span className="wb-nav-text">社交</span>
+                    <DownOutlined className={`wb-nav-caret ${socialOpen ? 'open' : ''}`} aria-hidden />
+                  </button>
+                  {socialOpen ? (
+                    <div className="wb-nav-sub">
+                      {SOCIAL_ITEMS.map((entry) => (
+                        <NavLink key={entry.to} to={entry.to} className={({ isActive }) => `wb-nav-item wb-nav-sub-item ${isActive ? 'active' : ''}`}>
+                          <span className="wb-nav-icon">{entry.icon}</span>
+                          <span className="wb-nav-text">{entry.label}</span>
+                        </NavLink>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+              <NavLink to={item.to} end={item.end} className={({ isActive }) => `wb-nav-item ${isActive ? 'active' : ''}`} title={item.label}>
+                <span className="wb-nav-icon">{item.icon}</span>
+                <span className="wb-nav-text">{item.label}</span>
+                {item.badge === 'pending' && pending > 0 ? <span className="wb-nav-badge">{pending}</span> : null}
+              </NavLink>
+            </Fragment>
           ))}
           <div className="wb-nav-group">
             <button
@@ -194,7 +236,11 @@ function Shell() {
           <Routes>
             <Route path="/" element={<OverviewPage />} />
             <Route path="/messages" element={<MessagesPage />} />
-            <Route path="/social" element={<SocialPage />} />
+            <Route path="/social" element={<Navigate to="/social/requests" replace />} />
+            <Route path="/social/requests" element={<SocialPage section="requests" />} />
+            <Route path="/social/contacts" element={<SocialPage section="contacts" />} />
+            <Route path="/social/moments" element={<SocialPage section="moments" />} />
+            <Route path="/social/groups" element={<SocialPage section="groups" />} />
             <Route path="/rules" element={<Navigate to="/messages" replace />} />
             <Route path="/agent" element={<Navigate to="/messages" replace />} />
             <Route path="/agent-settings" element={<AgentSettingsPage />} />
