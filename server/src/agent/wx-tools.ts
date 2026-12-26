@@ -726,18 +726,18 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
   );
   const momentsTool = socialTool(
     'wx_moments', 'moments',
-    'Read/interact with WeChat Moments. list/get/status/read/article/media/download/notices inspect; like/unlike/comment/uncomment/pin/unpin/delete modify; post publishes with text/images/video/link/article/card, onlyMe/visibleTo/hiddenFrom/labels and mentions. comment/post/delete require idempotencyKey and can return outcomeUnknown; do not blindly repost. Images/video must be files in the Agent workspace; use inbox paths from wx_get_media.',
+    'Read/interact with WeChat Moments. list/get/status/read/article/media/download/notices inspect; like/unlike/comment/uncomment/pin/unpin/delete modify; post publishes with text/images/video/link/article/card, onlyMe/visibleTo/hiddenFrom/hiddenFromLabels and mentions. article only reads mp.weixin.qq.com Official Account articles; for other share links return the original URL instead of calling article. comment/post/delete require idempotencyKey and can return outcomeUnknown; do not blindly repost. Images/video must be files in the Agent workspace; use inbox paths from wx_get_media.',
     ['list', 'get', 'status', 'read', 'article', 'media', 'download', 'notices', 'notices-read', 'like', 'unlike', 'comment', 'uncomment', 'post', 'delete', 'pin', 'unpin'],
   );
   const groupsTool = socialTool(
     'wx_groups', 'groups',
-    'Read and manage WeChat groups: list/get/refresh/sync, create (2-40 initial members), rename, remark, my-name, leave, join-approval, announce/clear-announcement, admins add/remove, members list/get/add/remove, pins list/add/remove, qr-code, save-to-contact/remove-from-contacts. Group mutations are audited and idempotencyKey is supported where the native core accepts it.',
-    ['list', 'find', 'lookup', 'get', 'search', 'refresh', 'sync', 'create', 'rename', 'remark', 'my-name', 'leave', 'join-approval', 'announce', 'clear-announcement', 'admins-add', 'admins-remove', 'members-add', 'members-remove', 'members-list', 'members-get', 'pins-list', 'pins-add', 'pins-remove', 'qr-code', 'save-to-contacts', 'remove-from-contacts'],
+    'Read and manage WeChat groups: list (with search or find), get/refresh/sync, create (2-40 initial members), rename, remark, my-name, leave, join-approval, announce/clear-announcement, admins add/remove, members list/get/add/remove, pins list/add/remove, qr-code, save-to-contact/remove-from-contacts. Group mutations are audited and idempotencyKey is supported where the native core accepts it.',
+    ['list', 'find', 'lookup', 'get', 'refresh', 'sync', 'create', 'rename', 'remark', 'my-name', 'leave', 'join-approval', 'announce', 'clear-announcement', 'admins-add', 'admins-remove', 'members-add', 'members-remove', 'members-list', 'members-get', 'pins-list', 'pins-add', 'pins-remove', 'qr-code', 'save-to-contacts', 'remove-from-contacts'],
   );
 
   const nativeProtocolTool: AgentToolDefinition = {
     name: 'wx_native_protocol',
-    description: 'Invoke allowlisted extensions of the owned native core: profile get/set/qr/qr-reset; favorites list/get/tags/article/media/add-text/add-message/remove/star/set-tags/tags-rename/tags-remove; transfers list (read-only); miniprogram info (read-only); messages transcribe/translate/article/reminders/reminder-add/reminder-remove; account-operations get/cancel. Writes are audited with idempotency and unknown-outcome protection; only perform profile/favorites/message mutations when the user explicitly asked. Transfers never expose automatic accept/refuse.',
+    description: 'Invoke allowlisted extensions of the owned native core: profile get/set/qr/qr-reset; favorites list/get/tags/article/media/add-text/add-message/remove/star/set-tags/tags-rename/tags-remove; transfers list (read-only); miniprogram info (read-only); messages transcribe/translate/article/reminders/reminder-add/reminder-remove; account-operations get/cancel. Writes are audited with idempotency and unknown-outcome protection; only perform profile/favorites/message mutations when the user explicitly asked. messages/article reads only mp.weixin.qq.com Official Account articles; plain links cannot be fetched through it. Transfers never expose automatic accept/refuse.',
     parameters: {
       type: 'object',
       properties: {

@@ -139,6 +139,14 @@ test('工具注册表：默认安全集合包含 DSH 文件/抓取与 wx-bridge 
     all.map((tool) => tool.name).sort(),
     ['apply_patch', 'bash', 'edit', 'glob', 'grep', 'read', 'web_fetch', 'write', 'wx_contact_labels', 'wx_contacts', 'wx_friend_requests', 'wx_get_chat_info', 'wx_get_group_members', 'wx_get_media', 'wx_get_messages', 'wx_get_user_profile', 'wx_groups', 'wx_list_conversations', 'wx_list_stickers', 'wx_moments', 'wx_native_protocol', 'wx_recall_message', 'wx_remember', 'wx_reply_message', 'wx_send_file', 'wx_send_image', 'wx_send_message', 'wx_send_sticker', 'wx_send_video', 'wx_send_voice', 'wx_set_chat_state', 'wx_social_capabilities', 'wx_update_profile'],
   );
+  const groupsTool = all.find((tool) => tool.name === 'wx_groups')!;
+  const groupActions = (groupsTool.parameters as { properties: { action: { enum: string[] } } }).properties.action.enum;
+  assert.ok(groupActions.includes('list'));
+  assert.ok(groupActions.includes('members-list'));
+  assert.ok(!groupActions.includes('search'), '群搜索应走 list/search 或 find，不能声明 sidecar 不支持的独立 search 动作');
+  const nativeTool = all.find((tool) => tool.name === 'wx_native_protocol')!;
+  const nativeDomains = (nativeTool.parameters as { properties: { domain: { enum: string[] } } }).properties.domain.enum;
+  assert.deepEqual(nativeDomains, ['me', 'favorites', 'transfers', 'miniprogram', 'messages', 'account-operations']);
   const defaults = selectAgentTools(all, []).map((tool) => tool.name);
   assert.equal(defaults.includes('bash'), false);
   assert.equal(defaults.includes('read'), true);

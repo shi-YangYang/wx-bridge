@@ -27,6 +27,10 @@ log = os.environ.get("FAKE_WX_LOG")
 if log:
     with open(log, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(args, ensure_ascii=False) + "\n")
+if os.environ.get("FAKE_WX_ERROR_STDERR") == "1":
+    print("warning: request rejected", file=sys.stderr)
+    print(json.dumps({"error": {"code": "article_link_required", "message": "daemon request failed (409 Conflict): article_link_required", "retryable": False}}), file=sys.stderr)
+    sys.exit(1)
 def opt(name):
     return args[args.index(name) + 1] if name in args else None
 if "contacts" in args and "requests" in args and "--help" in args and "reject" in args:
@@ -426,7 +430,7 @@ class DriverCliTest(unittest.TestCase):
             fh.write(FAKE_WX)
         os.chmod(self.wx, 0o755)
         self.log = os.path.join(self.tmp.name, "wx.log")
-        self.old_env = {k: os.environ.get(k) for k in ("FAKE_WX_LOG", "FAKE_WX_OFFLINE", "FAKE_WX_MESSAGE", "FAKE_WX_MESSAGES", "FAKE_WX_WATCH_EVENTS")}
+        self.old_env = {k: os.environ.get(k) for k in ("FAKE_WX_LOG", "FAKE_WX_OFFLINE", "FAKE_WX_MESSAGE", "FAKE_WX_MESSAGES", "FAKE_WX_WATCH_EVENTS", "FAKE_WX_ERROR_STDERR")}
         os.environ["FAKE_WX_LOG"] = self.log
         os.environ.pop("FAKE_WX_OFFLINE", None)
         os.environ.pop("FAKE_WX_MESSAGES", None)
@@ -546,6 +550,15 @@ class DriverCliTest(unittest.TestCase):
         self.assertEqual(len(get_calls), 1, "备注解析应命中缓存，不重复调用 CLI")
         # 未设置备注时退回 displayName/昵称，不返回内部 ID
         self.assertEqual(self.driver._display_name("wxid_plain_contact"), "联系人-wxid_plain_contact")
+
+    def test_cli_stderr_error_json_is_parsed_and_normalized(self):
+        os.environ["FAKE_WX_ERROR_STDERR"] = "1"
+        with self.assertRaises(sc.CliFailure) as ctx:
+            self.driver._run_json(["moments", "article", "m1"])
+        self.assertEqual(ctx.exception.code, "article_link_required")
+        self.assertEqual(ctx.exception.message, "article_link_required")
+        self.assertNotIn("{", ctx.exception.message)
+        self.assertEqual(sc._normalize_cli_error("unknown", json.dumps({"error": {"code": "article_link_required", "message": json.dumps({"error": {"code": "article_link_required", "message": "daemon request failed (409 Conflict): article_link_required"}})}})), ("article_link_required", "article_link_required"))
 
     def test_watch_loop_fetches_message_and_publishes_sidecar_event(self):
         os.environ["FAKE_WX_MESSAGES"] = json.dumps({

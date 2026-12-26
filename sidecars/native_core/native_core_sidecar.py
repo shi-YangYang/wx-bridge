@@ -150,6 +150,50 @@ def parse_json_output(text: str) -> dict:
     return value
 
 
+def _extract_cli_error(text: str):
+    """从 stdout/stderr 中提取 wx --json 错误对象；失败回执可能只写到 stderr。
+
+    仅返回 dict 类型的 error；允许日志前缀（从第一个可解析的 `{` 开始）。"""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    starts = [index for index, char in enumerate(raw) if char == "{"][:4]
+    for start in starts:
+        try:
+            value, _ = json.JSONDecoder().raw_decode(raw[start:])
+        except Exception:
+            continue
+        if isinstance(value, dict) and isinstance(value.get("error"), dict):
+            return value["error"]
+    return None
+
+
+def _normalize_cli_error(code: str, message: str) -> tuple[str, str]:
+    """去掉嵌套 JSON 包装与 daemon 回执前缀，保留稳定的业务错误码。"""
+    clean_code = str(code or "unknown").strip() or "unknown"
+    clean_message = str(message or "").strip()
+    for _ in range(3):
+        if not clean_message.startswith("{"):
+            break
+        try:
+            inner = json.loads(clean_message)
+        except Exception:
+            break
+        inner_error = inner.get("error") if isinstance(inner, dict) else None
+        if not isinstance(inner_error, dict):
+            break
+        if clean_code == "unknown" and inner_error.get("code"):
+            clean_code = str(inner_error.get("code")).strip() or clean_code
+        inner_message = str(inner_error.get("message") or "").strip()
+        if not inner_message or inner_message == clean_message:
+            break
+        clean_message = inner_message
+    match = re.match(r"^daemon request failed \([^)]*\):\s*(.+)$", clean_message, flags=re.S)
+    if match and match.group(1).strip():
+        clean_message = match.group(1).strip()
+    return clean_code, (clean_message or "wx 命令失败")[:800]
+
+
 def classify_error(code: str, message: str) -> str:
     """把 wx 错误码/文案映射到 Sidecar Protocol v1 的错误分类。"""
     raw = "{} {}".format(code or "", message or "")
@@ -558,10 +602,14 @@ class NativeCoreDriver:
         except Exception:
             payload = None
         err = payload.get("error") if isinstance(payload, dict) else None
+        if not isinstance(err, dict):
+            # 原生 CLI 的非零退出回执常把 JSON 写在 stderr；stdout 可能为空或夹杂日志。
+            err = _extract_cli_error(proc.stderr) or _extract_cli_error(proc.stdout)
         if proc.returncode != 0 or err:
             if isinstance(err, dict):
                 code = str(err.get("code") or "unknown")
                 message = str(err.get("message") or err)
+                code, message = _normalize_cli_error(code, message)
             else:
                 code = "unknown"
                 message = (proc.stderr or proc.stdout or "wx 命令失败（exit {}）".format(proc.returncode)).strip()

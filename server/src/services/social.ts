@@ -95,6 +95,7 @@ function statusForCode(code: string): number {
   if (code === 'timeout' || code === 'transient') return 503;
   if (code === 'risk' || code === 'rate_limited') return 429;
   if (code === 'unsupported') return 422;
+  if (code === 'article_link_required') return 409;
   if (code === 'not_found' || code.includes('_not_found')) return 404;
   if (code.includes('forbidden') || code.includes('not_own') || code.includes('owner_required') || code.includes('permission')) return 403;
   if (code.includes('stale') || code.includes('not_actionable') || code.includes('conflict') || code.includes('in_progress') || code.includes('expired') || code.includes('pending') || code.includes('uncertain') || code.includes('unknown')) return 409;
@@ -512,7 +513,10 @@ export class SocialService {
   private mapError(error: unknown): AppError {
     if (error instanceof AppError) return error;
     if (error instanceof ProtocolCapabilityError) {
-      return new AppError(statusForCode(error.code), error.code, error.message, { raw: true });
+      const friendly = error.code === 'article_link_required'
+        ? '这条分享不含可读取的公众号文章，请直接打开原链接'
+        : error.message;
+      return new AppError(statusForCode(error.code), error.code, friendly, { raw: true });
     }
     return unprocessable('social_request_failed', error instanceof Error ? error.message : '社交请求失败');
   }
