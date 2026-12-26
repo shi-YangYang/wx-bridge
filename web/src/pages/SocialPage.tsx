@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Badge, Button, Checkbox, Empty, Input, Modal, Popconfirm, Segmented, Select, Spin, Switch, Tag, Tooltip } from 'antd';
 import {
   BellOutlined, CameraOutlined, CheckOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, LikeFilled, LikeOutlined,
@@ -106,6 +106,27 @@ function groupDisplayName(group: JsonRecord): string {
   return raw;
 }
 
+/** 轻量联系人备注目录（与联系人/朋友圈缓存共享），用于所有人物名称优先显示备注。 */
+function useContactRemarkLookup(accountId: string): Map<string, string> {
+  const query = useQuery({
+    queryKey: ['social', accountId, 'contacts', ''],
+    queryFn: () => api<JsonRecord>(`/api/contacts?accountId=${encodeURIComponent(accountId)}&limit=100`),
+    staleTime: 60_000,
+  });
+  return useMemo(() => {
+    const lookup = new Map<string, string>();
+    for (const contact of query.data?.items ?? []) {
+      const remark = String(contact.remark ?? '').trim();
+      if (!remark) continue;
+      for (const key of [contact.id, contact.username, contact.alias]) {
+        const value = String(key ?? '').trim();
+        if (value) lookup.set(value, remark);
+      }
+    }
+    return lookup;
+  }, [query.data]);
+}
+
 interface PromptState { title: string; label: string; initial?: string; placeholder?: string; multiline?: boolean; okText?: string; onOk: (value: string) => Promise<void> | void }
 
 function PromptModal({ state, onClose }: { state: PromptState | null; onClose: () => void }) {
@@ -192,6 +213,7 @@ function SocialContent({ accountId }: { accountId: string }) {
 function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; remoteReject: boolean }) {
   const { message: toast } = App.useApp();
   const queryClient = useQueryClient();
+  const remarkLookup = useContactRemarkLookup(accountId);
   const [direction, setDirection] = useState('all');
   const [actionable, setActionable] = useState(false);
   const [query, setQuery] = useState('');
@@ -269,6 +291,7 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
   const ordered = [...items].sort((a, b) => Number(Boolean(b.actionable)) - Number(Boolean(a.actionable)) || timestampOf(b.updatedAt) - timestampOf(a.updatedAt));
   const pendingIncoming = Number(listQuery.data?.pendingIncomingCount ?? 0);
   const hasFilter = Boolean(query.trim()) || actionable || direction !== 'all';
+  const requestName = (item: JsonRecord) => remarkLookup.get(String(item.peerId || item.id || '')) || item.displayName || '微信用户';
   return (
     <div className="wb-social-body">
       <div className="wb-social-toolbar">
@@ -286,7 +309,6 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
             ? <span className="wb-request-pending-pill"><i />{pendingIncoming} 条待处理</span>
             : <span className="wb-social-count">{hasFilter ? `找到 ${items.length} 条` : '暂无待处理'}</span>}
           <Button type="primary" icon={<UserAddOutlined />} onClick={openAdd}>添加好友</Button>
-          <Tooltip title="刷新申请"><Button type="text" className="wb-icon-button" icon={<ReloadOutlined />} aria-label="刷新好友申请" onClick={() => void listQuery.refetch()} loading={listQuery.isFetching} /></Tooltip>
         </div>
       </div>
       {listQuery.isLoading ? <div className="wb-center-pad"><Spin /></div> : listQuery.isError ? <ErrorState error={listQuery.error} onRetry={() => void listQuery.refetch()} /> : ordered.length === 0 ? (
@@ -303,10 +325,10 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
             const message = String(item.message || '').trim();
             return (
               <div className={`wb-social-row wb-request-row${item.actionable ? ' is-actionable' : ''}`} key={item.id}>
-                <EntityAvatar name={item.displayName || '微信用户'} seed={String(item.peerId || item.id)} size={44} accountId={accountId} kind="contact" target={item.peerId || ''} />
+                <EntityAvatar name={requestName(item)} seed={String(item.peerId || item.id)} size={44} accountId={accountId} kind="contact" target={item.peerId || ''} />
                 <div className="wb-social-row-main">
                   <div className="wb-social-row-title">
-                    <span className="wb-request-name">{item.displayName || '微信用户'}</span>
+                    <span className="wb-request-name">{requestName(item)}</span>
                     <Tag bordered={false} className={`wb-request-direction ${incoming ? 'in' : 'out'}`}>{incoming ? '收到' : '发出'}</Tag>
                     {item.actionable
                       ? <Tag bordered={false} color="orange">待处理</Tag>
@@ -363,7 +385,7 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
       </Modal>
       <Modal open={Boolean(accepting)} title="同意好友申请" okText="确认同意" cancelText="取消" confirmLoading={acceptMutation.isPending}
         onCancel={() => setAccepting(null)} onOk={() => accepting && acceptMutation.mutate(accepting)} destroyOnHidden width={460}>
-        <div className="wb-social-note">同意“{accepting?.displayName || '微信用户'}”的好友申请。可设置关系隐私：</div>
+        <div className="wb-social-note">同意“{accepting ? requestName(accepting) : '微信用户'}”的好友申请。可设置关系隐私：</div>
         <div className="wb-social-switch-list">
           <label><span>仅聊天（对方看不到朋友圈）</span><Switch checked={privacy.chatsOnly} onChange={(v) => setPrivacy((p) => ({ ...p, chatsOnly: v }))} /></label>
           <label><span>不让对方看我的朋友圈</span><Switch checked={privacy.hideMyPosts} onChange={(v) => setPrivacy((p) => ({ ...p, hideMyPosts: v }))} /></label>
@@ -372,7 +394,7 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
       </Modal>
       <Modal open={Boolean(sendTarget)} title="发送好友申请" okText="发送申请" cancelText="取消" confirmLoading={sendMutation.isPending}
         okButtonProps={{ disabled: !sendMessage.trim() }} onCancel={() => setSendTarget(null)} onOk={() => sendMutation.mutate()} destroyOnHidden width={480}>
-        <div className="wb-social-note">向 {personName(sendTarget)} 发送好友申请</div>
+        <div className="wb-social-note">向 {sendTarget ? remarkLookup.get(String(sendTarget.id || sendTarget.username || '')) || personName(sendTarget) : '好友'} 发送好友申请</div>
         <div className="wb-form-field" style={{ margin: '12px 0' }}>
           <label>验证消息</label>
           <Input.TextArea value={sendMessage} onChange={(e) => setSendMessage(e.target.value)} rows={3} maxLength={200} placeholder="介绍一下自己" />
@@ -454,7 +476,7 @@ function ContactsTab({ accountId }: { accountId: string }) {
   });
   const refreshLabelMutation = useMutation({
     mutationFn: () => api('/api/contact-labels/refresh', { method: 'POST', body: { accountId } }),
-    onSuccess: () => { toast.success('标签已刷新'); refresh(); },
+    onSuccess: () => { toast.success('标签已同步'); refresh(); },
     onError: (e) => toast.error(err(e)),
   });
   const labels: JsonRecord[] = labelsQuery.data?.items ?? [];
@@ -511,7 +533,6 @@ function ContactsTab({ accountId }: { accountId: string }) {
         <div className="wb-social-toolbar-right">
           <Button icon={<SettingOutlined />} onClick={() => { setTagEdit(null); setTagManagerOpen(true); }}>标签管理</Button>
           <Button icon={<ReloadOutlined />} loading={syncMutation.isPending} onClick={() => syncMutation.mutate()}>同步通讯录</Button>
-          <Tooltip title="刷新列表"><Button type="text" className="wb-icon-button" icon={<ReloadOutlined />} aria-label="刷新联系人" onClick={() => void listQuery.refetch()} loading={listQuery.isFetching} /></Tooltip>
         </div>
       </div>
       {listQuery.isLoading ? <div className="wb-center-pad"><Spin /></div> : listQuery.isError ? <ErrorState error={listQuery.error} onRetry={() => void listQuery.refetch()} /> : (
@@ -620,7 +641,7 @@ function ContactsTab({ accountId }: { accountId: string }) {
         </div>
         <div className="wb-tag-manager-foot">
           <span>标签变更会同步到微信通讯录</span>
-          <Button size="small" icon={<ReloadOutlined />} loading={refreshLabelMutation.isPending} onClick={() => refreshLabelMutation.mutate()}>从微信刷新</Button>
+          <Button size="small" icon={<ReloadOutlined />} loading={refreshLabelMutation.isPending} onClick={() => refreshLabelMutation.mutate()}>同步标签</Button>
         </div>
       </Modal>
       <Modal open={Boolean(editing)} title={`编辑联系人 · ${editing ? contactDisplayName(editing) : ''}`} okText="保存" cancelText="取消" confirmLoading={saveMutation.isPending}
@@ -728,6 +749,7 @@ function MomentsTab({ accountId, accountWxid }: { accountId: string; accountWxid
   const [commentText, setCommentText] = useState('');
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
+  const loadingMoreRef = useRef(false);
   const refresh = () => void queryClient.invalidateQueries({ queryKey: ['social', accountId] });
   const contactsQuery = useQuery({
     queryKey: ['social', accountId, 'contacts', ''],
@@ -738,15 +760,51 @@ function MomentsTab({ accountId, accountWxid }: { accountId: string; accountWxid
     value: String(contact.id),
     label: String(contact.remark || contact.displayName || contact.nickname || contact.id),
   })), [contactsQuery.data]);
+  // 备注目录：朋友圈作者、评论、点赞、互动消息一律优先显示备注名，而不是真实昵称。
+  const contactDirectory = useMemo(() => {
+    const lookup = new Map<string, string>();
+    for (const contact of contactsQuery.data?.items ?? []) {
+      const remark = String(contact.remark ?? '').trim();
+      if (!remark) continue;
+      for (const key of [contact.id, contact.username, contact.alias]) {
+        const value = String(key ?? '').trim();
+        if (value) lookup.set(value, remark);
+      }
+    }
+    return lookup;
+  }, [contactsQuery.data]);
+  const displayPerson = (id: unknown, fallback?: unknown): string => {
+    const key = String(id ?? '').trim();
+    if (key && accountWxid && key === accountWxid) return '我';
+    const remark = key ? contactDirectory.get(key) : '';
+    if (remark) return remark;
+    const fallbackName = String(fallback ?? '').trim();
+    return fallbackName || key || '微信用户';
+  };
   const statusQuery = useQuery({
     queryKey: ['social', accountId, 'moments-status'],
     queryFn: () => api<JsonRecord>(`/api/moments/status?accountId=${encodeURIComponent(accountId)}`),
     refetchInterval: 60_000,
   });
-  const feedQuery = useQuery({
+  const feedQuery = useInfiniteQuery({
     queryKey: ['social', accountId, 'moments', author, scope],
-    queryFn: () => api<JsonRecord>(`/api/moments?accountId=${encodeURIComponent(accountId)}&limit=30${author.trim() ? `&author=${encodeURIComponent(author.trim())}` : ''}${scope === 'pinned' ? '&pinned=1' : ''}`),
+    queryFn: ({ pageParam }) => api<JsonRecord>(`/api/moments?accountId=${encodeURIComponent(accountId)}&limit=12${author.trim() ? `&author=${encodeURIComponent(author.trim())}` : ''}${scope === 'pinned' ? '&pinned=1' : ''}${pageParam ? `&before=${encodeURIComponent(String(pageParam))}` : ''}`),
+    initialPageParam: '',
+    getNextPageParam: (lastPage) => (typeof lastPage.next === 'string' && lastPage.next ? lastPage.next : undefined),
   });
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const node = loadMoreRef.current;
+    if (!node || !feedQuery.hasNextPage) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting) && !feedQuery.isFetchingNextPage && !loadingMoreRef.current) {
+        loadingMoreRef.current = true;
+        void feedQuery.fetchNextPage().finally(() => { loadingMoreRef.current = false; });
+      }
+    }, { rootMargin: '320px 0px' });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [feedQuery.hasNextPage, feedQuery.isFetchingNextPage, feedQuery.data?.pages.length, author, scope]);
   const noticesQuery = useQuery({
     queryKey: ['social', accountId, 'moment-notices'],
     queryFn: () => api<JsonRecord>(`/api/moments/notices?accountId=${encodeURIComponent(accountId)}&limit=50`),
@@ -793,7 +851,24 @@ function MomentsTab({ accountId, accountWxid }: { accountId: string; accountWxid
       setPostOpen(false); resetComposer(); refresh();
     } catch (e) { toast.error(err(e)); } finally { setPublishing(false); }
   };
-  const feed: JsonRecord[] = feedQuery.data?.items ?? [];
+  const feed: JsonRecord[] = useMemo(() => {
+    const seen = new Set<string>();
+    const items: JsonRecord[] = [];
+    for (const page of feedQuery.data?.pages ?? []) {
+      for (const item of Array.isArray(page.items) ? page.items as JsonRecord[] : []) {
+        const id = String(item.id ?? '');
+        if (id && seen.has(id)) continue;
+        if (id) seen.add(id);
+        items.push(item);
+      }
+    }
+    return items;
+  }, [feedQuery.data]);
+  const loadMoreMoments = () => {
+    if (!feedQuery.hasNextPage || feedQuery.isFetchingNextPage || loadingMoreRef.current) return;
+    loadingMoreRef.current = true;
+    void feedQuery.fetchNextPage().finally(() => { loadingMoreRef.current = false; });
+  };
   const statusFeed = statusQuery.data?.feed ?? {};
   const unreadNotices = Number(statusQuery.data?.unreadNoticeCount ?? 0);
   const downloadMoment = async (id: string) => {
@@ -841,7 +916,6 @@ function MomentsTab({ accountId, accountWxid }: { accountId: string; accountWxid
           <Badge count={unreadNotices} size="small" overflowCount={99}>
             <Button icon={<BellOutlined />} onClick={() => setNoticesOpen(true)}>互动消息</Button>
           </Badge>
-          <Tooltip title="刷新朋友圈"><Button type="text" className="wb-icon-button" icon={<ReloadOutlined />} aria-label="刷新朋友圈" loading={feedQuery.isFetching} onClick={() => { void feedQuery.refetch(); void statusQuery.refetch(); }} /></Tooltip>
           <Button type="primary" icon={<CameraOutlined />} onClick={() => { resetComposer(); setPostOpen(true); }}>发朋友圈</Button>
         </div>
       </div>
@@ -853,6 +927,7 @@ function MomentsTab({ accountId, accountWxid }: { accountId: string; accountWxid
           <Button type="primary" icon={<CameraOutlined />} onClick={() => { resetComposer(); setPostOpen(true); }}>发布第一条动态</Button>
         </div>
       ) : (
+        <>
         <div className="wb-moments-grid">
           {feed.map((moment) => {
             const isOwn = Boolean(accountWxid && moment.author === accountWxid);
@@ -864,7 +939,7 @@ function MomentsTab({ accountId, accountWxid }: { accountId: string; accountWxid
                 <header className="wb-moment-head">
                   <EntityAvatar name={moment.authorName || moment.author || '微信好友'} seed={String(moment.author || moment.id)} size={40} accountId={accountId} kind="contact" target={String(moment.author || '')} />
                   <div className="wb-moment-byline">
-                    <div className="wb-moment-author">{moment.authorName || moment.author}{isOwn ? <Tag bordered={false} color="green">我</Tag> : null}{moment.pinned ? <Tag bordered={false} color="green">置顶</Tag> : null}</div>
+                    <div className="wb-moment-author">{displayPerson(moment.author, moment.authorName)}{moment.pinned ? <Tag bordered={false} color="green">置顶</Tag> : null}</div>
                     <div className="wb-moment-time">{formatSocialTime(moment.createdAt)}</div>
                   </div>
                   {isOwn ? (
@@ -907,15 +982,21 @@ function MomentsTab({ accountId, accountWxid }: { accountId: string; accountWxid
                   <Button size="small" type="text" icon={<DownloadOutlined />} onClick={() => void downloadMoment(String(moment.id))}>下载</Button>
                   <span className="wb-moment-counts">{likes.length ? `赞 ${likes.length}` : ''}{likes.length && comments.length ? ' · ' : ''}{comments.length ? `评论 ${comments.length}` : ''}</span>
                 </div>
-                {likes.length > 0 ? <div className="wb-moment-likes"><LikeOutlined /> {likes.map((like, likeIndex) => <span key={`${likeIndex}-${personName(like)}`}>{personName(like)}</span>)}</div> : null}
+                {likes.length > 0 ? <div className="wb-moment-likes"><LikeOutlined /> {likes.map((like, likeIndex) => {
+                  const likeName = displayPerson(like?.user ?? like?.wxid ?? like?.author, like?.name ?? like?.nickname ?? personName(like));
+                  return <span key={`${likeIndex}-${likeName}`}>{likeName}</span>;
+                })}</div> : null}
                 {comments.length > 0 ? (
                   <div className="wb-moment-comments">
                     {comments.map((comment, index) => {
                       const cid = comment.commentId || comment.id || '';
-                      const own = Boolean(accountWxid && (comment.author === accountWxid || comment.fromUsername === accountWxid));
+                      const commenterId = comment.user ?? comment.author ?? comment.fromUsername ?? '';
+                      const own = Boolean(accountWxid && commenterId === accountWxid);
+                      const commenterName = displayPerson(commenterId, comment.name ?? comment.authorName ?? comment.fromNickname);
+                      const replyName = comment.replyTo ? displayPerson(comment.replyTo, comment.replyToName || comment.replyTo) : '';
                       return (
                         <div className="wb-moment-comment" key={cid || index}>
-                          <span className="wb-moment-comment-author">{comment.authorName || comment.fromNickname || comment.author || '好友'}{comment.replyTo ? ` 回复 ${comment.replyToName || comment.replyTo}` : ''}：</span>
+                          <span className="wb-moment-comment-author">{commenterName}{replyName ? ` 回复 ${replyName}` : ''}：</span>
                           <span><WeChatEmojiText text={String(comment.text || comment.content || '')} /></span>
                           {own && cid ? <Popconfirm title="删除这条评论？" okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => mutate(() => api(`/api/moments/${encodeURIComponent(moment.id)}/comments/${encodeURIComponent(cid)}?accountId=${encodeURIComponent(accountId)}`, { method: 'DELETE' }), '评论已删除')}><Button type="text" size="small" danger icon={<DeleteOutlined />} aria-label="删除评论" /></Popconfirm> : null}
                         </div>
@@ -927,6 +1008,18 @@ function MomentsTab({ accountId, accountWxid }: { accountId: string; accountWxid
             );
           })}
         </div>
+        <div ref={loadMoreRef} className="wb-moments-more">
+          {feedQuery.isFetchNextPageError ? (
+            <Button size="small" onClick={loadMoreMoments}>加载失败，点击重试</Button>
+          ) : feedQuery.isFetchingNextPage ? (
+            <span><Spin size="small" /> 正在加载更多动态…</span>
+          ) : feedQuery.hasNextPage ? (
+            <Button size="small" onClick={loadMoreMoments}>加载更多动态</Button>
+          ) : (
+            <span>已经到底了 · 共 {feed.length} 条</span>
+          )}
+        </div>
+        </>
       )}
       <Modal open={Boolean(commenting)} title="评论朋友圈" okText="发表评论" cancelText="取消" confirmLoading={false} okButtonProps={{ disabled: !commentText.trim() }}
         onCancel={() => setCommenting(null)} onOk={() => { if (!commenting || !commentText.trim()) return; const target = commenting; setCommenting(null); mutate(() => api(`/api/moments/${encodeURIComponent(target.id)}/comments`, { method: 'POST', body: { accountId, text: commentText.trim(), idempotencyKey: uniqId() } }), '评论已发表'); }} destroyOnHidden width={460}>
@@ -1004,14 +1097,23 @@ function MomentsTab({ accountId, accountWxid }: { accountId: string; accountWxid
       </Modal>
       <Modal open={noticesOpen} title="朋友圈互动消息" footer={null} onCancel={() => setNoticesOpen(false)} destroyOnHidden width={520}>
         <div className="wb-social-modal-tools">
-          <Button size="small" onClick={() => { void api('/api/moments/notices/read', { method: 'POST', body: { accountId } }).then(() => { toast.success('已全部标为已读'); refresh(); void noticesQuery.refetch(); }).catch((e) => toast.error(err(e))); }}>全部标为已读</Button>
-          <Button size="small" onClick={() => { void api('/api/moments/read', { method: 'POST', body: { accountId } }).then(() => { refresh(); }).catch((e) => toast.error(err(e))); }}>标记动态已读</Button>
+          <Button size="small" onClick={() => {
+            void (async () => {
+              try {
+                await api('/api/moments/notices/read', { method: 'POST', body: { accountId } });
+                await api('/api/moments/read', { method: 'POST', body: { accountId } });
+                toast.success('已全部标为已读');
+                refresh();
+                void noticesQuery.refetch();
+              } catch (e) { toast.error(err(e)); }
+            })();
+          }}>全部标为已读</Button>
         </div>
         {noticesQuery.isLoading ? <Spin /> : noticesQuery.isError ? <ErrorState error={noticesQuery.error} onRetry={() => void noticesQuery.refetch()} /> : (noticesQuery.data?.items ?? []).length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无互动消息" /> : (
           <div className="wb-social-notice-list">
             {(noticesQuery.data?.items ?? []).map((notice: JsonRecord, index: number) => (
               <div className="wb-social-notice-row" key={notice.id || index}>
-                <strong>{notice.authorName || notice.fromNickname || notice.author || '好友'}</strong>
+                <strong>{displayPerson(notice.user ?? notice.author ?? notice.fromUsername ?? notice.wxid, notice.name ?? notice.authorName ?? notice.fromNickname)}</strong>
                 <span>{notice.text || notice.content || notice.kind || '互动了你的朋友圈'}</span>
                 <span className="wb-social-row-sub">{formatSocialTime(notice.createdAt || notice.sentAt)}</span>
               </div>
@@ -1028,6 +1130,7 @@ function GroupsTab({ accountId }: { accountId: string }) {
   const { message: toast } = App.useApp();
   const queryClient = useQueryClient();
   const { openImage } = useImagePreview();
+  const remarkLookup = useContactRemarkLookup(accountId);
   const [selectedGroup, setSelectedGroup] = useState<string>('');
   const [search, setSearch] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
@@ -1146,7 +1249,6 @@ function GroupsTab({ accountId }: { accountId: string }) {
         <div className="wb-social-toolbar-right">
           <Button icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>创建群聊</Button>
           <Button loading={syncing} onClick={() => { setSyncing(true); void api('/api/groups/sync', { method: 'POST', body: { accountId } }).then(() => { toast.success('群列表已同步'); refresh(); }).catch((e) => toast.error(err(e))).finally(() => setSyncing(false)); }}>同步群组</Button>
-          <Tooltip title="刷新列表"><Button type="text" className="wb-icon-button" icon={<ReloadOutlined />} aria-label="刷新群列表" onClick={() => void listQuery.refetch()} loading={listQuery.isFetching} /></Tooltip>
         </div>
       </div>
       {listQuery.isLoading ? <div className="wb-center-pad"><Spin /></div> : listQuery.isError ? <ErrorState error={listQuery.error} onRetry={() => void listQuery.refetch()} /> : groups.length === 0 ? (
@@ -1187,7 +1289,6 @@ function GroupsTab({ accountId }: { accountId: string }) {
                   </div>
                   <div className="wb-social-row-actions">
                     <Button size="small" icon={<QrcodeOutlined />} onClick={() => void openQr()}>群二维码</Button>
-                    <Tooltip title="刷新群详情"><Button size="small" type="text" className="wb-icon-button" icon={<ReloadOutlined />} aria-label="刷新群详情" loading={detailQuery.isFetching} onClick={() => { void detailQuery.refetch(); void membersQuery.refetch(); void pinsQuery.refetch(); }} /></Tooltip>
                     <Button size="small" type="primary" icon={<SettingOutlined />} onClick={openSettings}>群设置</Button>
                   </div>
                 </div>
@@ -1211,10 +1312,11 @@ function GroupsTab({ accountId }: { accountId: string }) {
                           const uid = String(member.username || member.id || member.wxid || '');
                           const isOwner = Boolean(detail.ownerId && String(detail.ownerId) === uid);
                           const isAdmin = isOwner || admins.has(uid) || Boolean(member.isAdmin || member.isOwner);
+                          const memberName = remarkLookup.get(uid) || member.displayName || member.roomDisplayName || member.nickname || uid;
                           return (
                             <div className="wb-group-member" key={uid || member.id}>
-                              <EntityAvatar name={member.displayName || member.nickname || uid} seed={uid} size={30} accountId={accountId} kind="contact" target={uid} />
-                              <span className="wb-group-member-name">{member.displayName || member.roomDisplayName || member.nickname || uid}{isAdmin ? <Tag bordered={false} color="gold">{isOwner ? '群主' : '管理员'}</Tag> : null}</span>
+                              <EntityAvatar name={memberName} seed={uid} size={30} accountId={accountId} kind="contact" target={uid} />
+                              <span className="wb-group-member-name">{memberName}{isAdmin ? <Tag bordered={false} color="gold">{isOwner ? '群主' : '管理员'}</Tag> : null}</span>
                               <div className="wb-group-member-actions">
                                 {!isOwner ? (isAdmin
                                   ? <Button size="small" type="text" onClick={() => callGroup(`/admins/${encodeURIComponent(uid)}`, 'DELETE', {}, '已取消管理员')}>取消管理员</Button>

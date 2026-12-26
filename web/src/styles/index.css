@@ -5993,3 +5993,85 @@ a.wb-link-card:hover {
 @media (hover: none) {
   .wb-group-member-actions { opacity: 1; }
 }
+
+/* ---------- 朋友圈懒加载尾部 ---------- */
+.wb-moments-grid { padding-bottom: 16px; }
+
+.wb-moments-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 24px 28px;
+  color: var(--wb-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.wb-moments-more span { display: inline-flex; align-items: center; gap: 7px; }
+
+/* ---------- 风控中心：排队与自动保护（无配额编辑） ---------- */
+.wb-risk-queue {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: stretch;
+  gap: 10px;
+  padding: 8px 0 14px;
+}
+
+.wb-risk-queue-node {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--wb-line-2);
+  border-radius: 10px;
+  background: #f8fbf9;
+}
+
+.wb-risk-queue-label { color: var(--wb-muted); font-size: 11.5px; }
+.wb-risk-queue-node strong { color: var(--wb-ink); font-size: 22px; font-weight: 650; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.wb-risk-queue-node small { color: var(--wb-muted); font-size: 11.5px; line-height: 1.5; }
+.wb-risk-queue-arrow { display: flex; align-items: center; color: #9bb5a7; font-size: 16px; }
+
+.wb-risk-queue-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding-top: 4px;
+  color: var(--wb-muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.wb-risk-pace-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #eaf6f0;
+  color: #21664d;
+  font-weight: 550;
+}
+
+.wb-risk-rules { display: flex; flex-direction: column; gap: 11px; padding: 4px 0 2px; }
+.wb-risk-rule { display: flex; align-items: flex-start; gap: 9px; }
+.wb-risk-rule-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border-radius: 50%;
+  background: #eaf6f0;
+  color: #0f7753;
+  font-size: 10px;
+}
+.wb-risk-rule strong { color: var(--wb-ink); font-size: 12.5px; font-weight: 600; }
+.wb-risk-rule p { margin: 2px 0 0; color: var(--wb-muted); font-size: 11.5px; line-height: 1.55; }
+
+@media (max-width: 960px) {
+  .wb-risk-queue { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .wb-risk-queue-arrow { display: none; }
+}

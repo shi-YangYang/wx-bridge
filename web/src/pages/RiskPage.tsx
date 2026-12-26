@@ -1,171 +1,44 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Button, Drawer, Form, Input, InputNumber, Popconfirm, Select, Switch } from 'antd';
-import { SettingOutlined } from '@ant-design/icons';
+import { App, Button, Popconfirm } from 'antd';
+import { CheckOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
-import { formatCountdown, formatInterval, formatShort, PROFILE_LABEL, RISK_TYPE_LABEL } from '@/lib/format';
-import type { AccountOverview, ConversationSummary, GovernorLimits, OutboxItem, RiskEvent } from '@/lib/types';
+import { formatCountdown, formatShort, RISK_TYPE_LABEL } from '@/lib/format';
+import type { AccountOverview, ConversationSummary, OutboxItem, RiskEvent } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
-import { AnimatedCount, ErrorState, LoadingBlock, Meter, NoAccountState, RiskEventList, StatusBadge } from '@/components/ui';
+import { AnimatedCount, ErrorState, LoadingBlock, NoAccountState, RiskEventList, StatusBadge } from '@/components/ui';
 import { PageActions } from '@/components/PageChrome';
 
-const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+const PACE_LABEL: Record<string, string> = {
+  cautious: '稳健 · 慢节奏',
+  balanced: '均衡 · 标准节奏',
+  custom: '自定义节奏',
+};
 
-interface LimitFormValues {
-  profile: 'cautious' | 'balanced' | 'custom';
-  globalPerMinute: number;
-  globalPerHour: number;
-  globalPerDay: number;
-  minGapSec: number;
-  jitterSec: number;
-  privatePerHour: number;
-  privatePerDay: number;
-  privateMinIntervalSec: number;
-  privateReplyMinSec: number;
-  groupPerHour: number;
-  groupPerDay: number;
-  groupMinIntervalSec: number;
-  groupReplyMinSec: number;
-  requireMention: boolean;
-  proactivePerDay: number;
-  quietStart: string;
-  quietEnd: string;
-  replyWindowSec: number;
-  replyTtlSec: number;
-  maxChars: number;
-  duplicateWindowSec: number;
-  broadcastWindowSec: number;
-  broadcastDistinct: number;
-  warmupDays: number;
-  warmupCurve: string;
-  maxAttempts: number;
-  backoffSec: number;
-  pauseBaseMin: number;
-  pauseFactor: number;
-  pauseMaxMin: number;
-  pauseResetHours: number;
-  typingBaseSec: number;
-  typingPerCharMs: number;
-  typingMinSec: number;
-  typingMaxSec: number;
-}
-
-function limitsToForm(limits: GovernorLimits, profile: LimitFormValues['profile']): LimitFormValues {
-  return {
-    profile,
-    globalPerMinute: limits.global.perMinute,
-    globalPerHour: limits.global.perHour,
-    globalPerDay: limits.global.perDay,
-    minGapSec: limits.global.minGapMs / 1000,
-    jitterSec: limits.global.jitterMs / 1000,
-    privatePerHour: limits.private.perHour,
-    privatePerDay: limits.private.perDay,
-    privateMinIntervalSec: limits.private.minIntervalMs / 1000,
-    privateReplyMinSec: limits.private.replyMinIntervalMs / 1000,
-    groupPerHour: limits.group.perHour,
-    groupPerDay: limits.group.perDay,
-    groupMinIntervalSec: limits.group.minIntervalMs / 1000,
-    groupReplyMinSec: limits.group.replyMinIntervalMs / 1000,
-    requireMention: limits.group.requireMention,
-    proactivePerDay: limits.proactive.perDay,
-    quietStart: limits.window.quietStart,
-    quietEnd: limits.window.quietEnd,
-    replyWindowSec: limits.window.replyWindowMs / 1000,
-    replyTtlSec: limits.window.replyTtlMs / 1000,
-    maxChars: limits.content.maxChars,
-    duplicateWindowSec: limits.content.duplicateWindowMs / 1000,
-    broadcastWindowSec: limits.content.broadcastWindowMs / 1000,
-    broadcastDistinct: limits.content.broadcastDistinctConversations,
-    warmupDays: limits.warmup.days,
-    warmupCurve: limits.warmup.curve.join(', '),
-    maxAttempts: limits.retry.maxAttempts,
-    backoffSec: limits.retry.backoffMs / 1000,
-    pauseBaseMin: limits.pause.baseMs / 60_000,
-    pauseFactor: limits.pause.factor,
-    pauseMaxMin: limits.pause.maxMs / 60_000,
-    pauseResetHours: limits.pause.resetAfterMs / 3_600_000,
-    typingBaseSec: limits.pacing.typingBaseMs / 1000,
-    typingPerCharMs: limits.pacing.typingPerCharMs,
-    typingMinSec: limits.pacing.typingMinMs / 1000,
-    typingMaxSec: limits.pacing.typingMaxMs / 1000,
-  };
-}
-
-function formToLimits(values: LimitFormValues, base: GovernorLimits): GovernorLimits {
-  return {
-    global: {
-      perMinute: Math.round(values.globalPerMinute),
-      perHour: Math.round(values.globalPerHour),
-      perDay: Math.round(values.globalPerDay),
-      minGapMs: Math.round(values.minGapSec * 1000),
-      jitterMs: Math.round(values.jitterSec * 1000),
-    },
-    private: {
-      perHour: Math.round(values.privatePerHour),
-      perDay: Math.round(values.privatePerDay),
-      minIntervalMs: Math.round(values.privateMinIntervalSec * 1000),
-      replyMinIntervalMs: Math.round(values.privateReplyMinSec * 1000),
-    },
-    group: {
-      perHour: Math.round(values.groupPerHour),
-      perDay: Math.round(values.groupPerDay),
-      minIntervalMs: Math.round(values.groupMinIntervalSec * 1000),
-      replyMinIntervalMs: Math.round(values.groupReplyMinSec * 1000),
-      requireMention: values.requireMention,
-    },
-    proactive: { perDay: Math.round(values.proactivePerDay) },
-    window: {
-      replyWindowMs: Math.round(values.replyWindowSec * 1000),
-      replyTtlMs: Math.round(values.replyTtlSec * 1000),
-      quietStart: values.quietStart.trim(),
-      quietEnd: values.quietEnd.trim(),
-      timezone: base.window.timezone,
-    },
-    warmup: {
-      days: Math.round(values.warmupDays),
-      curve: values.warmupCurve
-        .split(/[,，\s]+/)
-        .filter(Boolean)
-        .map((part) => Number(part)),
-    },
-    content: {
-      maxChars: Math.round(values.maxChars),
-      duplicateWindowMs: Math.round(values.duplicateWindowSec * 1000),
-      broadcastWindowMs: Math.round(values.broadcastWindowSec * 1000),
-      broadcastDistinctConversations: Math.round(values.broadcastDistinct),
-    },
-    retry: { maxAttempts: Math.round(values.maxAttempts), backoffMs: Math.round(values.backoffSec * 1000) },
-    pause: {
-      baseMs: Math.round(values.pauseBaseMin * 60_000),
-      factor: values.pauseFactor,
-      maxMs: Math.round(values.pauseMaxMin * 60_000),
-      resetAfterMs: Math.round(values.pauseResetHours * 3_600_000),
-    },
-    pacing: {
-      typingBaseMs: Math.round(values.typingBaseSec * 1000),
-      typingPerCharMs: Math.round(values.typingPerCharMs),
-      typingMinMs: Math.round(values.typingMinSec * 1000),
-      typingMaxMs: Math.round(values.typingMaxSec * 1000),
-    },
-  };
-}
+const PROTECTION_RULES: Array<{ title: string; note: string }> = [
+  { title: '逐条串行发送', note: '一次只发送一条，发送成功后按间隔与随机抖动安排下一条，不突发连发。' },
+  { title: '会话独立冷却', note: '私聊与群聊分别排队，同一会话不会因为连续回复而刷屏。' },
+  { title: '回复优先但不无限补发', note: '在有效窗口内优先处理回复；过期回复直接放弃，不向旧会话补发。' },
+  { title: '新会话默认不自动回复', note: '新私聊和新群默认关闭自动回复，需要时再手动开启，避免误触。' },
+  { title: '重复与群发守卫', note: '重复内容、多会话相同链接或批量广播会在入队阶段拦截，不进入发送队列。' },
+  { title: '免打扰时段自动顺延', note: '夜间或设定时段内只排队不发送，到时间后按原有顺序继续。' },
+  { title: '风控自动暂停并保留队列', note: '检测到风控信号立即暂停发送，队列任务保留；恢复后从队列继续。' },
+];
 
 export function RiskPage() {
   const { selectedId } = useAppState();
-  if (!selectedId) {
-    return <NoAccountState />;
-  }
+  if (!selectedId) return <NoAccountState />;
   return <RiskContent key={selectedId} accountId={selectedId} />;
 }
 
 function RiskContent({ accountId }: { accountId: string }) {
   const { message: toast } = App.useApp();
   const queryClient = useQueryClient();
-  const [drawerOpen, setDrawerOpen] = useState(false);
 
   const overviewQuery = useQuery({
     queryKey: ['account-overview', accountId],
     queryFn: () => api<AccountOverview>(`/api/accounts/${accountId}/overview`),
+    refetchInterval: 15_000,
   });
   const eventsQuery = useQuery({
     queryKey: ['risk-events', accountId],
@@ -179,15 +52,11 @@ function RiskContent({ accountId }: { accountId: string }) {
     queryKey: ['conversations', accountId],
     queryFn: () => api<{ conversations: ConversationSummary[] }>(`/api/conversations?accountId=${accountId}&limit=200`),
   });
-  const defaultsQuery = useQuery({
-    queryKey: ['governor-defaults'],
-    queryFn: () => api<{ profiles: { cautious: GovernorLimits; balanced: GovernorLimits } }>('/api/governor/defaults'),
-  });
 
   const pauseMutation = useMutation({
     mutationFn: () => api(`/api/accounts/${accountId}/pause`, { method: 'POST', body: {} }),
     onSuccess: () => {
-      toast.success('已暂停发送');
+      toast.success('已暂停发送，队列任务保留');
       void queryClient.invalidateQueries();
     },
     onError: (error) => toast.error(errorMessage(error)),
@@ -216,69 +85,56 @@ function RiskContent({ accountId }: { accountId: string }) {
       .map(([conversationId, value]) => ({ conversationId, name: names.get(conversationId) ?? conversationId, ...value }))
       .sort((a, b) => b.count - a.count)
       .slice(0, 6);
-  }, [sentQuery.data, conversationsQuery.data, overviewQuery.data]);
+  }, [sentQuery.data, conversationsQuery.data]);
 
   if (overviewQuery.isLoading) return <LoadingBlock rows={8} />;
   if (overviewQuery.error || !overviewQuery.data) return <ErrorState error={overviewQuery.error} onRetry={() => void overviewQuery.refetch()} />;
 
-  const { account, governor } = overviewQuery.data;
-  const { limits, usage, warmup } = governor;
+  const { account, governor, stats, statusCounts } = overviewQuery.data;
   const events = eventsQuery.data?.events ?? [];
   const paused = account.status === 'paused' || account.status === 'risk_paused';
+  const now = Date.now();
   const riskReasonLabel = RISK_TYPE_LABEL[account.riskReason ?? ''] ?? account.riskReason ?? '风控信号';
   const statusSub = account.status === 'risk_paused'
-    ? account.riskUntil ? `预计 ${formatShort(account.riskUntil)} 恢复（${formatCountdown(account.riskUntil - Date.now())}后）` : '等待人工处理'
+    ? account.riskUntil ? `预计 ${formatShort(account.riskUntil)} 恢复（${formatCountdown(account.riskUntil - now)}后）` : '等待人工处理'
     : account.status === 'paused'
-      ? '手动暂停中，队列保留'
+      ? '手动暂停中，队列任务完整保留'
       : account.status === 'online'
-        ? '正常发送中'
+        ? '正常排队发送中'
         : account.riskReason === 'session_expired'
           ? '会话失效，等待重新登录 sidecar'
           : '适配器未连接';
-  const quietText = limits.window.quietStart === limits.window.quietEnd ? '未启用' : `${limits.window.quietStart} – ${limits.window.quietEnd}`;
+  const waiting = Math.max(0, Number(stats.pending ?? 0) + Number(statusCounts.sending ?? 0));
+  const sendingNow = Number(statusCounts.sending ?? 0);
+  const cooldownUntil = account.status === 'risk_paused' ? account.riskUntil : account.paceUntil;
+  const cooldownText = cooldownUntil && cooldownUntil > now ? `${formatCountdown(cooldownUntil - now)}` : '就绪';
+  const cooldownNote = account.status === 'risk_paused'
+    ? '风控暂停结束前不会取出新任务'
+    : cooldownUntil && cooldownUntil > now
+      ? `下一条预计 ${formatShort(cooldownUntil)} 进入发送窗口`
+      : '队列有到期任务时会立即按顺序处理';
   const maxRank = ranking.length > 0 ? ranking[0].count : 1;
-
-  const policyItems: [string, string][] = [
-    ['免打扰时段', quietText],
-    ['回复窗口', `${limits.window.replyWindowMs / 1000} 秒`],
-    ['回复有效期', `${limits.window.replyTtlMs / 1000} 秒`],
-    ['全局最小间隔', `${formatInterval(limits.global.minGapMs)}（抖动 ≤ ${limits.global.jitterMs / 1000} 秒）`],
-    ['私聊间隔 / 回复', `${formatInterval(limits.private.minIntervalMs)} / ${formatInterval(limits.private.replyMinIntervalMs)}`],
-    ['群聊间隔 / 回复', `${formatInterval(limits.group.minIntervalMs)} / ${formatInterval(limits.group.replyMinIntervalMs)}`],
-    ['群聊需要 @', limits.group.requireMention ? '是' : '否'],
-    ['重复内容窗口', `${limits.content.duplicateWindowMs / 60_000} 分钟`],
-    ['群发拦截', `${limits.content.broadcastDistinctConversations} 个会话 / ${limits.content.broadcastWindowMs / 60_000} 分钟`],
-    ['单条长度上限', `${limits.content.maxChars} 字`],
-  ];
+  const warmup = governor.warmup;
 
   return (
     <>
       <PageActions>
-        <Button icon={<SettingOutlined />} onClick={() => setDrawerOpen(true)}>
-          调整限额
-        </Button>
         {paused ? (
           account.status === 'risk_paused' ? (
             <Popconfirm
               title="提前恢复发送？"
-              description="提前恢复不会重置连续风控次数，保留当前风控等级。"
+              description="提前恢复不会重置连续风控次数，保留当前安全冷却等级。"
               okText="提前恢复"
               cancelText="等待自动恢复"
               onConfirm={() => resumeMutation.mutate()}
             >
-              <Button type="primary" loading={resumeMutation.isPending}>
-                恢复发送
-              </Button>
+              <Button type="primary" loading={resumeMutation.isPending}>恢复发送</Button>
             </Popconfirm>
           ) : (
-            <Button type="primary" loading={resumeMutation.isPending} onClick={() => resumeMutation.mutate()}>
-              恢复发送
-            </Button>
+            <Button type="primary" loading={resumeMutation.isPending} onClick={() => resumeMutation.mutate()}>恢复发送</Button>
           )
         ) : (
-          <Button danger onClick={() => pauseMutation.mutate()} loading={pauseMutation.isPending}>
-            暂停发送
-          </Button>
+          <Button danger loading={pauseMutation.isPending} onClick={() => pauseMutation.mutate()}>暂停发送</Button>
         )}
       </PageActions>
 
@@ -295,24 +151,22 @@ function RiskContent({ accountId }: { accountId: string }) {
             </div>
           </div>
           <div className="wb-ov-metric wb-risk-metric">
+            <div className="wb-ov-metric-label">队列等待</div>
+            <AnimatedCount value={waiting} suffix="条" />
+            <div className="wb-risk-metric-note">
+              {sendingNow > 0 ? `正在发送 ${sendingNow} 条 · 其余按优先级排队` : '任务只排队，不会突发连发'}
+            </div>
+          </div>
+          <div className="wb-ov-metric wb-risk-metric">
+            <div className="wb-ov-metric-label">{account.status === 'risk_paused' ? '风控恢复倒计时' : '下一发送窗口'}</div>
+            <div className="wb-stat-value" style={{ fontSize: 27 }}>{cooldownText}</div>
+            <div className="wb-risk-metric-note">{cooldownNote}</div>
+          </div>
+          <div className="wb-ov-metric wb-risk-metric">
             <div className="wb-ov-metric-label">连续风控次数</div>
             <AnimatedCount value={account.riskStrikes} suffix="次" />
-            <div className="wb-risk-metric-note">7 天无风控自动重置等级</div>
-          </div>
-          <div className="wb-ov-metric wb-risk-metric">
-            <div className="wb-ov-metric-label">当前策略</div>
-            <div className="wb-stat-value" style={{ fontSize: 27 }}>
-              {PROFILE_LABEL[governor.profile]}
-            </div>
             <div className="wb-risk-metric-note">
-              {warmup.active ? `养号期第 ${warmup.day} / ${warmup.days} 天 · 额度系数 ${Math.round(warmup.factor * 100)}%` : '养号期已结束 · 额度全量开放'}
-            </div>
-          </div>
-          <div className="wb-ov-metric wb-risk-metric">
-            <div className="wb-ov-metric-label">过去 24 小时被拦截 / 失败</div>
-            <AnimatedCount value={overviewQuery.data.stats.guardBlocked24h + overviewQuery.data.stats.failed24h} suffix="条" />
-            <div className="wb-risk-metric-note">
-              重复或群发拦截 {overviewQuery.data.stats.guardBlocked24h} · 过期 {overviewQuery.data.stats.expired24h} · 失败 {overviewQuery.data.stats.failed24h}
+              {account.riskStrikes > 0 ? '暂停时间逐次延长 · 7 天无风控自动重置' : `过去 24 小时拦截 ${stats.guardBlocked24h} · 失败 ${stats.failed24h}`}
             </div>
           </div>
         </div>
@@ -321,41 +175,51 @@ function RiskContent({ accountId }: { accountId: string }) {
           <div className="wb-ov-panel">
             <div className="wb-ov-panel-head">
               <div>
-                <h3>额度使用</h3>
-                <p>滚动窗口计数 · {PROFILE_LABEL[governor.profile]}策略</p>
+                <h3>排队与发送节奏</h3>
+                <p>调度器串行取出到期任务，用会话错峰和随机节奏自然降低发送频率</p>
               </div>
             </div>
-            <div className="wb-ov-meters">
-              <Meter label="每分钟发送" used={usage.minute} cap={usage.caps.minute} />
-              <Meter label="每小时发送" used={usage.hour} cap={usage.caps.hour} />
-              <Meter label="每 24 小时发送" used={usage.day} cap={usage.caps.day} />
-              <Meter label="主动消息（非回复）· 24 小时" used={usage.proactiveDay} cap={usage.caps.proactiveDay} />
+            <div className="wb-risk-queue">
+              <div className="wb-risk-queue-node">
+                <span className="wb-risk-queue-label">队列中</span>
+                <strong>{waiting}</strong>
+                <small>到期任务按优先级取出</small>
+              </div>
+              <span className="wb-risk-queue-arrow" aria-hidden="true">→</span>
+              <div className="wb-risk-queue-node">
+                <span className="wb-risk-queue-label">节奏校验</span>
+                <strong>{cooldownText}</strong>
+                <small>全局间隔 + 会话冷却 + 随机抖动</small>
+              </div>
+              <span className="wb-risk-queue-arrow" aria-hidden="true">→</span>
+              <div className="wb-risk-queue-node">
+                <span className="wb-risk-queue-label">逐条发送</span>
+                <strong>{stats.todaySent}</strong>
+                <small>过去 24 小时已发出</small>
+              </div>
             </div>
-            <div className="wb-warmup">
-              {warmup.active ? (
-                <span>
-                  养号爬坡进行中：<strong>第 {warmup.day} / {warmup.days} 天</strong>，小时与日额度按 {Math.round(warmup.factor * 100)}% 计算
-                </span>
-              ) : (
-                <span>
-                  <strong>养号期已结束</strong>，小时与日额度按 100% 计算
-                </span>
-              )}
+            <div className="wb-risk-queue-foot">
+              <span className="wb-risk-pace-chip">{PACE_LABEL[governor.profile] ?? governor.profile}</span>
+              {warmup.active ? <span>新号适应期 · 第 {warmup.day} / {warmup.days} 天</span> : <span>已过新号适应期</span>}
+              <span>拦截 {stats.guardBlocked24h} · 过期 {stats.expired24h} · 失败 {stats.failed24h}</span>
             </div>
           </div>
 
           <div className="wb-ov-panel">
             <div className="wb-ov-panel-head">
               <div>
-                <h3>当前策略摘要</h3>
-                <p>所有阈值均可在「调整限额」中修改</p>
+                <h3>自动保护规则</h3>
+                <p>由调度器自动执行，无需手动调整发送节奏</p>
               </div>
             </div>
-            <div className="wb-policy-list">
-              {policyItems.map(([label, value]) => (
-                <div className="wb-policy-item" key={label}>
-                  <span>{label}</span>
-                  <span>{value}</span>
+            <div className="wb-risk-rules">
+              {PROTECTION_RULES.map((rule) => (
+                <div className="wb-risk-rule" key={rule.title}>
+                  <span className="wb-risk-rule-icon"><CheckOutlined /></span>
+                  <div>
+                    <strong>{rule.title}</strong>
+                    <p>{rule.note}</p>
+                  </div>
                 </div>
               ))}
             </div>
@@ -382,8 +246,8 @@ function RiskContent({ accountId }: { accountId: string }) {
           <div className="wb-ov-panel">
             <div className="wb-ov-panel-head">
               <div>
-                <h3>会话发送排行</h3>
-                <p>过去 24 小时按会话统计已发送条数</p>
+                <h3>会话发送节奏</h3>
+                <p>过去 24 小时按会话统计，用于观察是否对同一会话过于频繁</p>
               </div>
             </div>
             {ranking.length === 0 ? (
@@ -405,220 +269,6 @@ function RiskContent({ accountId }: { accountId: string }) {
           </div>
         </div>
       </section>
-
-      <LimitDrawer
-        open={drawerOpen}
-        accountId={accountId}
-        profile={governor.profile}
-        limits={limits}
-        defaults={defaultsQuery.data?.profiles}
-        onClose={() => setDrawerOpen(false)}
-        onSaved={() => {
-          setDrawerOpen(false);
-          void queryClient.invalidateQueries();
-        }}
-      />
     </>
-  );
-}
-
-function LimitDrawer({
-  open,
-  accountId,
-  profile,
-  limits,
-  defaults,
-  onClose,
-  onSaved,
-}: {
-  open: boolean;
-  accountId: string;
-  profile: 'cautious' | 'balanced' | 'custom';
-  limits: GovernorLimits;
-  defaults?: { cautious: GovernorLimits; balanced: GovernorLimits };
-  onClose: () => void;
-  onSaved: () => void;
-}) {
-  const { message: toast } = App.useApp();
-  const [form] = Form.useForm<LimitFormValues>();
-  const selectedProfile = Form.useWatch('profile', form) ?? profile;
-  const editable = selectedProfile === 'custom';
-
-  useEffect(() => {
-    if (!open) return;
-    form.setFieldsValue(limitsToForm(limits, profile));
-  }, [open, limits, profile, form]);
-
-  // 内置档案的默认值异步到达后（或切换到另一内置档案时）刷新只读字段
-  useEffect(() => {
-    if (!open) return;
-    if (selectedProfile !== 'custom' && defaults?.[selectedProfile]) {
-      form.setFieldsValue(limitsToForm(defaults[selectedProfile], selectedProfile));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, defaults, selectedProfile]);
-
-  const mutation = useMutation({
-    mutationFn: (payload: { profile: string; limits?: GovernorLimits }) =>
-      api(`/api/accounts/${accountId}/governor`, { method: 'PUT', body: payload }),
-    onSuccess: () => {
-      toast.success('发送限额已更新，立即生效');
-      onSaved();
-    },
-    onError: (error) => toast.error(errorMessage(error)),
-  });
-
-  const onProfileChange = (next: LimitFormValues['profile']) => {
-    if (next === 'custom') {
-      form.setFieldValue('profile', 'custom');
-      return;
-    }
-    const preset = defaults?.[next];
-    if (preset) {
-      form.setFieldsValue(limitsToForm(preset, next));
-    } else {
-      form.setFieldValue('profile', next);
-    }
-  };
-
-  const submit = async () => {
-    let values: LimitFormValues;
-    try {
-      values = await form.validateFields();
-    } catch {
-      return;
-    }
-    if (values.profile !== 'custom') {
-      mutation.mutate({ profile: values.profile });
-      return;
-    }
-    const nextLimits = formToLimits(values, limits);
-    mutation.mutate({ profile: 'custom', limits: nextLimits });
-  };
-
-  const numberItem = (name: keyof LimitFormValues, label: string, min: number, max: number, step = 1, precision = 0, tooltip?: string) => (
-    <Form.Item name={name} label={label} tooltip={tooltip} style={{ marginBottom: 12 }}>
-      <InputNumber disabled={!editable} min={min} max={max} step={step} precision={precision} style={{ width: '100%' }} />
-    </Form.Item>
-  );
-
-  return (
-    <Drawer
-      open={open}
-      title="调整发送限额"
-      width={640}
-      onClose={onClose}
-      destroyOnHidden={false}
-      footer={
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-          <Button onClick={onClose}>取消</Button>
-          <Button type="primary" loading={mutation.isPending} onClick={() => void submit()}>
-            保存设置
-          </Button>
-        </div>
-      }
-    >
-      <Form<LimitFormValues> form={form} layout="vertical" requiredMark={false}>
-        <Form.Item name="profile" label="策略档案" style={{ marginBottom: 8 }}>
-          <Select
-            onChange={onProfileChange}
-            options={[
-              { value: 'cautious', label: '稳健 — 低频保守，适合新号与个人主号' },
-              { value: 'balanced', label: '均衡 — 适度提高吞吐，适合稳定老号' },
-              { value: 'custom', label: '自定义 — 手动设置所有阈值' },
-            ]}
-          />
-        </Form.Item>
-        <div className="wb-muted" style={{ fontSize: 13.5, marginBottom: 6 }}>
-          {editable
-            ? '自定义模式：以下所有字段均可编辑，保存后立即生效。'
-            : `当前为内置「${PROFILE_LABEL[selectedProfile]}」档案，字段只读；切换到「自定义」后可逐项修改。`}
-        </div>
-
-        <div className="wb-drawer-section-title">全局额度与节奏</div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 12 }}>
-          {numberItem('globalPerMinute', '每分钟上限', 1, 600)}
-          {numberItem('globalPerHour', '每小时上限', 1, 100000)}
-          {numberItem('globalPerDay', '24 小时上限', 1, 1000000)}
-          {numberItem('minGapSec', '全局最小间隔（秒）', 0, 3600, 0.5, 1)}
-          {numberItem('jitterSec', '随机抖动上限（秒）', 0, 60, 0.5, 1)}
-          {numberItem('proactivePerDay', '主动消息日上限', 0, 1000000)}
-        </div>
-
-        <div className="wb-drawer-section-title">会话维度</div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
-          {numberItem('privatePerHour', '私聊 · 每小时上限', 0, 100000)}
-          {numberItem('privatePerDay', '私聊 · 24 小时上限', 0, 1000000)}
-          {numberItem('privateMinIntervalSec', '私聊主动最小间隔（秒）', 0, 86400, 1, 0)}
-          {numberItem('privateReplyMinSec', '私聊回复最小间隔（秒）', 0, 86400, 1, 0)}
-          {numberItem('groupPerHour', '群聊 · 每小时上限', 0, 100000)}
-          {numberItem('groupPerDay', '群聊 · 24 小时上限', 0, 1000000)}
-          {numberItem('groupMinIntervalSec', '群聊主动最小间隔（秒）', 0, 86400, 1, 0)}
-          {numberItem('groupReplyMinSec', '群聊回复最小间隔（秒）', 0, 86400, 1, 0)}
-        </div>
-        <Form.Item name="requireMention" label="群聊回复需要 @ 机器人" valuePropName="checked" style={{ marginBottom: 4 }}>
-          <Switch disabled={!editable} />
-        </Form.Item>
-
-        <div className="wb-drawer-section-title">回复窗口与免打扰</div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
-          {numberItem('replyWindowSec', '回复窗口（秒）', 0, 86400, 1, 0, '该会话在多少秒内来过消息时，视为回复并适用更短间隔')}
-          {numberItem('replyTtlSec', '回复有效期（秒）', 0, 86400, 1, 0, '回复超时仍未发出则过期，不再补发')}
-          <Form.Item name="quietStart" label="免打扰开始（HH:mm）" rules={[{ pattern: TIME_PATTERN, message: '格式应为 HH:mm，例如 23:00' }]} style={{ marginBottom: 12 }}>
-            <Input disabled={!editable} placeholder="23:00" />
-          </Form.Item>
-          <Form.Item name="quietEnd" label="免打扰结束（HH:mm）" rules={[{ pattern: TIME_PATTERN, message: '格式应为 HH:mm，例如 07:30' }]} style={{ marginBottom: 12 }} extra="开始与结束相同表示关闭免打扰">
-            <Input disabled={!editable} placeholder="07:30" />
-          </Form.Item>
-        </div>
-
-        <div className="wb-drawer-section-title">内容守卫</div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
-          {numberItem('maxChars', '单条最大字符数', 1, 10000)}
-          {numberItem('duplicateWindowSec', '重复内容窗口（秒）', 0, 604800)}
-          {numberItem('broadcastDistinct', '群发阈值（不同会话数）', 1, 1000)}
-          {numberItem('broadcastWindowSec', '群发窗口（秒）', 0, 604800)}
-        </div>
-
-        <div className="wb-drawer-section-title">养号爬坡</div>
-        <div style={{ display: 'grid', gridTemplateColumns: '120px 1fr', gap: 12 }}>
-          {numberItem('warmupDays', '养号天数', 0, 60)}
-          <Form.Item
-            name="warmupCurve"
-            label="每日额度系数（逗号分隔）"
-            style={{ marginBottom: 12 }}
-            rules={[
-              {
-                validator: async (_rule, value: string) => {
-                  const parts = String(value ?? '').split(/[,，\s]+/).filter(Boolean).map(Number);
-                  if (parts.length === 0) throw new Error('至少填写一个系数');
-                  if (parts.some((n) => !Number.isFinite(n) || n < 0.01 || n > 1)) throw new Error('每个系数应在 0.01 到 1 之间');
-                },
-              },
-            ]}
-          >
-            <Input disabled={!editable} placeholder="0.2, 0.4, 0.6, 0.8, 1.0" />
-          </Form.Item>
-        </div>
-
-        <div className="wb-drawer-section-title">失败重试与风控熔断</div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
-          {numberItem('maxAttempts', '最大发送尝试次数', 1, 10)}
-          {numberItem('backoffSec', '重试退避基数（秒）', 0, 3600)}
-          {numberItem('pauseBaseMin', '首次风控暂停（分钟）', 1, 10080)}
-          {numberItem('pauseFactor', '暂停升级倍数', 1, 100)}
-          {numberItem('pauseMaxMin', '最长暂停（分钟）', 1, 43200)}
-          {numberItem('pauseResetHours', '等级重置间隔（小时）', 0, 8760)}
-        </div>
-
-        <div className="wb-drawer-section-title">拟人节奏</div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
-          {numberItem('typingBaseSec', '基础打字延迟（秒）', 0, 60, 0.1, 1)}
-          {numberItem('typingPerCharMs', '每字符增加（毫秒）', 0, 2000)}
-          {numberItem('typingMinSec', '最小延迟（秒）', 0, 60, 0.1, 2)}
-          {numberItem('typingMaxSec', '最大延迟（秒）', 0, 120, 0.1, 2)}
-        </div>
-      </Form>
-    </Drawer>
   );
 }
