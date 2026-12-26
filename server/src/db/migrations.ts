@@ -520,4 +520,8 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (account_id, request_id)
   );
   `,
+  `
+  -- v17：发出方向以当前账号发送者身份为准；修复历史手机端发出但被存为 direction=in 的自消息。
+  UPDATE messages SET direction = 'out' WHERE is_self = 1 AND direction = 'in';
+  `,
 ];

@@ -262,6 +262,16 @@ class FakeDriver:
 
 
 class ConversionTest(unittest.TestCase):
+    def test_own_sender_identity_marks_message_as_self_even_if_direction_lags(self):
+        phone = {"id": "m-phone-1", "threadId": "room@chatroom", "senderId": "wxid_bot", "direction": "incoming",
+                 "type": 1, "body": "手机发出", "createdAt": 1798279485}
+        event = sc.convert_message(phone, "小桥", "测试群", "小桥", own_wxid="wxid_bot")
+        self.assertTrue(event["isSelf"])
+        self.assertEqual(event["senderId"], "wxid_bot")
+        peer = dict(phone, senderId="wxid_friend")
+        self.assertFalse(sc.convert_message(peer, "小桥", "测试群", "群友", own_wxid="wxid_bot")["isSelf"])
+        self.assertFalse(sc.convert_message(peer, "小桥", "测试群", "群友")["isSelf"])
+
     def test_parse_json_output_ignores_trailing_receipt(self):
         payload = sc.parse_json_output('{"id": "m1", "state": "accepted"}\nSubmission receipt: /tmp/x\n')
         self.assertEqual(payload["id"], "m1")

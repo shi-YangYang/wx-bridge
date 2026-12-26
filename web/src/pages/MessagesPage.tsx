@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Button, Input, Spin, Tag } from 'antd';
 import { FileTextOutlined, HistoryOutlined, LinkOutlined, MessageOutlined, PaperClipOutlined, PictureOutlined, SettingOutlined, SmileOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
-import { formatClock, formatRelative, formatShort, reasonText, truncate } from '@/lib/format';
+import { formatClock, formatRelative, formatShort, isOutgoingMessage, reasonText, truncate } from '@/lib/format';
 import type { ConversationSummary, Message, OutboxItem, StickerInfo } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
 import { EmptyState, ErrorState, EntityAvatar, NoAccountState } from '@/components/ui';
@@ -405,7 +405,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
 
   const messages = messagesQuery.data?.messages ?? [];
   const visibleMessages = useMemo(() => {
-    const outbound = messages.filter((item) => item.direction === 'out' && item.isSelf);
+    const outbound = messages.filter((item) => isOutgoingMessage(item) && item.isSelf);
     return messages.filter((item) => {
       if (!item.isSelf || item.direction === 'out') return true;
       // 兼容历史数据：自己发的回声若已有匹配的出站记录，仅显示出站气泡，避免同一消息左右各出现一次。
@@ -600,7 +600,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                         <span className="wb-conv-time">{formatRelative(item.lastAt)}</span>
                       </span>
                       <span className="wb-conv-last" style={{ display: 'block' }}>
-                        {item.lastMessage.direction === 'out' ? '我：' : ''}
+                        {isOutgoingMessage(item.lastMessage) ? '我：' : ''}
                         <WeChatEmojiText text={conversationPreview(item.lastMessage)} />
                       </span>
                     </span>
@@ -676,7 +676,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                           </div>
                         );
                       }
-                      const outgoing = item.direction === 'out' || item.isSelf;
+                      const outgoing = isOutgoingMessage(item);
                       const isGroupInbound = !outgoing && currentConversation.conversationType === 'group';
                       const trimmed = item.content.trim();
                       const meta = item.meta && typeof item.meta === 'object' ? item.meta : {};

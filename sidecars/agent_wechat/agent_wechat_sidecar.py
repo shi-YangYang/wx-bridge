@@ -377,8 +377,9 @@ def convert_message(
     account_nickname: str = "",
     conversation_name: str = "",
     sender_name: str = "",
+    own_wxid: str = "",
 ) -> dict:
-    """把 Agent WeChat 的 stored message 转为 Sidecar message 事件。"""
+    """把 wx-bridge Native Core 的 stored message 转为 Sidecar message 事件。"""
     thread_id = str(message.get("threadId") or message.get("peerId") or "").strip()
     conversation_type = "group" if thread_id.endswith("@chatroom") else "private"
     sender_id = str(message.get("senderId") or thread_id)
@@ -472,7 +473,8 @@ def convert_message(
         "senderName": sender_name or (conversation_name or sender_id),
         "kind": kind,
         "content": content,
-        "isSelf": direction == "outgoing",
+        # 发出方向以发送者身份为准：当前账号 wxid 发出的消息（包括手机端/其他设备）都算自己发出。
+        "isSelf": direction == "outgoing" or (bool(str(own_wxid).strip()) and sender_id == str(own_wxid).strip()),
         "timestamp": parse_timestamp(message.get("createdAt")),
     }
     if meta:
@@ -708,10 +710,15 @@ class AgentWechatDriver:
         sender_id = str(message.get("senderId") or thread_id)
         conversation_type = "group" if thread_id.endswith("@chatroom") else "private"
         own_nickname = self._nickname()
+        own_wxid = str(self._me_cache[0] or "") if self._me_cache else ""
+        is_self = (
+            str(message.get("direction") or "").lower() == "outgoing"
+            or (bool(own_wxid.strip()) and sender_id == own_wxid.strip())
+        )
         nickname = own_nickname if conversation_type == "group" else ""
         conversation_name = self._display_name(thread_id)
-        if str(message.get("direction") or "").lower() == "outgoing":
-            # 自己发出的回声：senderName 应是账号昵称，不是聊天对象名称。
+        if is_self:
+            # 本账号发出的回声/手机端消息：senderName 应是账号昵称，不是聊天对象名称。
             sender_name = own_nickname or sender_id
         elif conversation_type == "group" and sender_id != thread_id:
             sender_name = self._display_name(sender_id)
@@ -719,7 +726,7 @@ class AgentWechatDriver:
                 sender_name = sender_id
         else:
             sender_name = conversation_name
-        event = convert_message(message, nickname, conversation_name, sender_name)
+        event = convert_message(message, nickname, conversation_name, sender_name, own_wxid=own_wxid)
         if not event.get("conversationId"):
             return
         self.hub.publish("message", event)

@@ -93,7 +93,7 @@ export function mapMessage(row: Row): Message {
     conversationType: row.conversation_type as Message['conversationType'],
     senderId: row.sender_id as string,
     senderName: (row.sender_name as string | null) ?? null,
-    direction: row.direction as Message['direction'],
+    direction: Boolean(row.is_self) ? 'out' : (row.direction as Message['direction']),
     kind: row.kind as Message['kind'],
     content: row.content as string,
     mediaPath: (row.media_path as string | null) ?? null,

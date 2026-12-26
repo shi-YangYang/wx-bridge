@@ -10,6 +10,7 @@ import {
   PROFILE_LABEL,
   RISK_TYPE_LABEL,
   truncate,
+  isOutgoingMessage,
 } from '@/lib/format';
 import type { AccountOverview, Message } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
@@ -210,14 +211,14 @@ function OverviewContent({ accountId }: { accountId: string }) {
                       <div className="wb-mini-body">
                         <div className="wb-mini-title">{messageName(item)}</div>
                         <div className="wb-mini-sub">
-                          {item.direction === 'out' ? '发出：' : ''}
+                          {isOutgoingMessage(item) ? '发出：' : ''}
                           {truncate(item.content, 46)}
                         </div>
                       </div>
                       <div className="wb-mini-side">
                         <span>{formatShort(item.createdAt)}</span>
-                        <span className={`wb-mini-direction ${item.direction === 'out' ? 'out' : 'in'}`}>
-                          {item.direction === 'out' ? '发出' : '收到'}
+                        <span className={`wb-mini-direction ${isOutgoingMessage(item) ? 'out' : 'in'}`}>
+                          {isOutgoingMessage(item) ? '发出' : '收到'}
                         </span>
                       </div>
                     </div>

@@ -1,4 +1,9 @@
-import type { AccountStatus, OutboxSource, OutboxStatus, RuleMatchType, RuleScope } from './types';
+import type { AccountStatus, Message, OutboxSource, OutboxStatus, RuleMatchType, RuleScope } from './types';
+
+/** 消息是否为本账号发出：规范方向或发送者身份任一命中（兼容旧缓存）。 */
+export function isOutgoingMessage(message: Pick<Message, 'direction' | 'isSelf'>): boolean {
+  return message.direction === 'out' || message.isSelf;
+}
 
 export const PROFILE_LABEL: Record<string, string> = {
   cautious: '稳健',

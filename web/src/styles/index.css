@@ -5495,18 +5495,25 @@ a.wb-link-card:hover {
 }
 
 .wb-moments-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
-  align-items: start;
-  gap: 16px;
-  padding: 20px 30px 30px;
+  /* 瀑布流：每列独立向下排版，卡片高度由内容/图片自然撑开，不随同行最高卡产生空洞。 */
+  display: block;
+  column-width: 340px;
+  column-gap: 16px;
+  padding: 20px 30px 34px;
 }
 
 .wb-moment-card {
+  display: inline-block;
+  width: 100%;
   min-width: 0;
-  padding: 16px 18px;
+  margin: 0 0 16px;
+  padding: 15px 17px 13px;
+  break-inside: avoid;
+  -webkit-column-break-inside: avoid;
+  page-break-inside: avoid;
+  vertical-align: top;
   border: 1px solid var(--wb-line);
-  border-radius: 12px;
+  border-radius: 14px;
   background: #fff;
   box-shadow: 0 1px 2px rgba(15, 30, 25, 0.025);
 }
@@ -5565,54 +5572,113 @@ a.wb-link-card:hover {
 }
 
 .wb-moment-media {
+  margin-top: 11px;
+  background: transparent;
+}
+
+.wb-moment-media.grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 5px;
-  margin-top: 11px;
+  gap: 4px;
 }
 
-.wb-moment-media.count-1 {
-  grid-template-columns: minmax(0, 1fr);
-  max-width: 280px;
-}
-
-.wb-moment-media.count-2,
-.wb-moment-media.count-4 {
+.wb-moment-media.grid.count-2,
+.wb-moment-media.grid.count-4 {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-.wb-moment-media-item {
+.wb-moment-media.single {
   display: block;
-  aspect-ratio: 1;
+  max-width: 100%;
+  background: transparent;
+}
+
+.wb-moment-media-button {
+  display: block;
   width: 100%;
   padding: 0;
   border: 0;
-  border-radius: 7px;
+  border-radius: 9px;
   overflow: hidden;
-  background: #edf2ef;
+  background: transparent;
   cursor: zoom-in;
+  line-height: 0;
 }
 
-.wb-moment-media-item img {
+.wb-moment-media.grid .wb-moment-media-button {
+  aspect-ratio: 1;
+}
+
+.wb-moment-media-button img {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
+  background: transparent;
 }
 
-.wb-moment-media.count-1 .wb-moment-media-item {
-  aspect-ratio: auto;
-  cursor: zoom-in;
+/* 单图不设固定高度或灰底：按原始比例自适应，最高只做软上限，卡片高度随图撑开。 */
+.wb-moment-media.single .wb-moment-media-button {
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  border-radius: 10px;
 }
 
-.wb-moment-media.count-1 .wb-moment-media-item img {
+.wb-moment-media.single .wb-moment-media-button img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 540px;
   object-fit: contain;
-  max-height: 340px;
+  border-radius: 10px;
 }
 
-video.wb-moment-media-item {
-  cursor: default;
+.wb-moment-media.grid .wb-moment-video,
+.wb-moment-video {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 540px;
+  border-radius: 10px;
   background: #101a16;
+  object-fit: contain;
+}
+
+.wb-moment-media.grid .wb-moment-video {
+  aspect-ratio: 1;
+  height: 100%;
+  object-fit: cover;
+}
+
+.wb-moment-media-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 0;
+  padding: 8px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--wb-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.wb-moment-media.grid .wb-moment-media-fallback {
+  flex-direction: column;
+  aspect-ratio: 1;
+  padding: 6px;
+  border: 1px dashed var(--wb-line);
+  border-radius: 9px;
+  font-size: 10.5px;
+  text-align: center;
+}
+
+.wb-moment-media-fallback .anticon {
+  font-size: 15px;
+  opacity: 0.55;
 }
 
 .wb-moment-share {
@@ -5621,12 +5687,20 @@ video.wb-moment-media-item {
   justify-content: space-between;
   gap: 10px;
   margin-top: 10px;
-  padding: 9px 10px;
-  border: 1px solid var(--wb-line-2);
-  border-radius: 8px;
-  background: #f8fbf9;
+  padding: 2px 0 2px 11px;
+  border: 0;
+  border-left: 3px solid #b6d7c6;
+  border-radius: 0;
+  background: transparent;
   color: var(--wb-ink-2);
   font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.wb-moment-share > span:first-child {
+  color: var(--wb-ink);
+  font-weight: 550;
+  overflow-wrap: anywhere;
 }
 
 .wb-moment-interactions {
@@ -5645,10 +5719,10 @@ video.wb-moment-media-item {
 }
 
 .wb-moment-likes {
-  margin-top: 7px;
-  padding: 7px 9px;
-  border-radius: 7px;
-  background: #f5f9f7;
+  margin-top: 4px;
+  padding: 3px 0 0;
+  border-radius: 0;
+  background: transparent;
   color: #3e6f5d;
   font-size: 12px;
   line-height: 1.55;
@@ -5658,10 +5732,10 @@ video.wb-moment-media-item {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  margin-top: 8px;
+  margin-top: 6px;
   padding: 8px 9px;
-  border-radius: 7px;
-  background: #f7f9f8;
+  border-radius: 8px;
+  background: #f5f9f7;
 }
 
 .wb-moment-comment {
@@ -5917,8 +5991,9 @@ video.wb-moment-media-item {
   }
 
   .wb-moments-grid {
-    padding: 16px 20px 24px;
-    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    padding: 16px 20px 26px;
+    column-width: 300px;
+    column-gap: 14px;
   }
 
   .wb-social-split {
@@ -5984,8 +6059,13 @@ video.wb-moment-media-item {
   }
 
   .wb-moments-grid {
-    grid-template-columns: minmax(0, 1fr);
+    column-width: auto;
+    column-count: 1;
     padding: 14px 16px 22px;
+  }
+
+  .wb-moment-card {
+    margin-bottom: 12px;
   }
 
   .wb-social-switch-list.two-col {

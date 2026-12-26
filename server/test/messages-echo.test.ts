@@ -59,15 +59,25 @@ test('消息去重：出站消息与自身回声乱序到达只保留一条，�
     });
     assert.equal(phoneEcho.duplicate, false);
     assert.equal(phoneEcho.message.isSelf, true);
+    assert.equal(phoneEcho.message.direction, 'out');
     assert.equal(ctx.bridge.messages.latestInboundAt(account.id, 'filehelper'), null);
+    // 即使 sidecar/旧事件没有给出 isSelf，只要发送者 ID 等于当前账号 wxid，就规范为账号发出。
+    (ctx.bridge as any).db.prepare('UPDATE accounts SET wxid = ? WHERE id = ?').run(wxid, account.id);
+    const phoneWithoutFlag = ctx.bridge.messages.ingest(account.id, {
+      conversationId: 'filehelper', conversationType: 'private', senderId: wxid, senderName: '手机端',
+      content: '手机发出但无标记', kind: 'text', externalId: 'echo-phone-without-flag', timestamp: 140_000,
+    });
+    assert.equal(phoneWithoutFlag.message.isSelf, true);
+    assert.equal(phoneWithoutFlag.message.direction, 'out');
     const messages = (await ctx.api('GET', `/api/messages?accountId=${account.id}&conversationId=filehelper&limit=50`)).json().messages;
-    assert.equal(messages.length, 4);
+    assert.equal(messages.length, 5);
     const summary = messages.map((m: any) => [m.direction, m.content, m.isSelf]).sort((a: any, b: any) => String(a[1]).localeCompare(String(b[1])));
     assert.deepEqual(summary, [
       ['out', '[图片] pic.png', true],
       ['out', '先到回声', true],
       ['out', '后到回声', true],
-      ['in', '手机发送', true],
+      ['out', '手机发出但无标记', true],
+      ['out', '手机发送', true],
     ]);
   } finally {
     await ctx.close();
@@ -93,10 +103,10 @@ test('迁移 v11：清理历史出站/自身回声重复并把 externalId 回填
     insert.run('echo_image', 'in', 'image', '', 'ext_image', 1, 2000, null);
     insert.run('echo_phone', 'in', 'text', '手机发送', 'ext_phone', 1, 3000, null);
     migrate(db);
-    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 16);
+    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 17);
     const rows = db.prepare('SELECT id, direction, external_id, kind, content FROM messages ORDER BY id').all() as Array<Record<string, unknown>>;
     assert.deepEqual(rows.map((row) => ({ ...row })), [
-      { id: 'echo_phone', direction: 'in', external_id: 'ext_phone', kind: 'text', content: '手机发送' },
+      { id: 'echo_phone', direction: 'out', external_id: 'ext_phone', kind: 'text', content: '手机发送' },
       { id: 'out_image', direction: 'out', external_id: 'ext_image', kind: 'image', content: '[图片] pic.png' },
       { id: 'out_text', direction: 'out', external_id: 'ext_text', kind: 'text', content: '绿色' },
     ]);

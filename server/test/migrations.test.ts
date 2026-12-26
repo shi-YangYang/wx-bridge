@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { migrate } from '../src/db/index.js';
 import { MIGRATIONS } from '../src/db/migrations.js';
 
-test('迁移 v7-v16：从 v6 重建 outbox 保留历史记录并允许 sticker/voice/video；messages 增加媒体/role/meta 字段；新增会话回复策略表', () => {
+test('迁移 v7-v17：从 v6 重建 outbox 保留历史记录并允许 sticker/voice/video；messages 增加媒体/role/meta 字段；新增会话回复策略表与自消息方向归一化', () => {
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
   for (let index = 0; index < 6; index += 1) db.exec(MIGRATIONS[index]);
@@ -18,7 +18,7 @@ test('迁移 v7-v16：从 v6 重建 outbox 保留历史记录并允许 sticker/v
   `).run('out_old', 'acc_migrate', 'wxid_old', '历史文本', 1000, 1000, 'old-key', '{"old":true}', 1000, 1005, 1005);
 
   migrate(db);
-  assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 16);
+  assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 17);
   const messageColumns = (db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>).map((column) => column.name);
   assert.equal(messageColumns.includes('media_path'), true);
   assert.equal(messageColumns.includes('role'), true);
@@ -103,4 +103,36 @@ test('迁移 v7-v16：从 v6 重建 outbox 保留历史记录并允许 sticker/v
   assert.ok(socialColumns.includes('status'));
   assert.deepEqual((db.prepare('PRAGMA table_info(friend_request_rejections)').all() as Array<{ name: string }>).map((c) => c.name), ['account_id', 'request_id', 'peer_id', 'expected_version', 'rejected_at', 'remote_applied']);
   db.close();
+});
+
+
+test('迁移 v17：历史手机端发出的自消息从 direction=in 修正为 out，外部消息不变', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec('PRAGMA foreign_keys = ON');
+    for (const sql of MIGRATIONS.slice(0, 16)) db.exec(sql);
+    db.exec('PRAGMA user_version = 16');
+    db.prepare('INSERT INTO accounts (id, name, adapter, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .run('acc_dir', '方向测试', 'mock', 1000, 1000);
+    const insert = db.prepare(`
+      INSERT INTO messages (id, account_id, conversation_id, conversation_type, sender_id, direction, kind, content, external_id, is_self, created_at)
+      VALUES (?, 'acc_dir', 'room@chatroom', 'group', ?, ?, 'text', ?, ?, ?, ?)
+    `);
+    insert.run('m_phone', 'wxid_own', 'in', '手机端发出的历史消息', 'ext_phone', 1, 1001);
+    insert.run('m_peer', 'wxid_peer', 'in', '好友消息', 'ext_peer', 0, 1002);
+    insert.run('m_out', 'wxid_own', 'out', '本系统发出', null, 1, 1003);
+    db.prepare('INSERT INTO messages (id, account_id, conversation_id, conversation_type, sender_id, direction, kind, content, external_id, is_self, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('m_agent', 'acc_dir', 'room@chatroom', 'group', 'wxid_own', 'out', 'text', 'Agent 发出', null, 1, 'agent', 1004);
+    migrate(db);
+    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 17);
+    const rows = db.prepare('SELECT id, direction, is_self, role FROM messages ORDER BY id').all() as Array<Record<string, unknown>>;
+    assert.deepEqual(rows.map((row) => ({ ...row })), [
+      { id: 'm_agent', direction: 'out', is_self: 1, role: 'agent' },
+      { id: 'm_out', direction: 'out', is_self: 1, role: 'user' },
+      { id: 'm_peer', direction: 'in', is_self: 0, role: 'user' },
+      { id: 'm_phone', direction: 'out', is_self: 1, role: 'user' },
+    ]);
+  } finally {
+    db.close();
+  }
 });

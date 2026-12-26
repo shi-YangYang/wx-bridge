@@ -1,9 +1,9 @@
-import { useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Button, Checkbox, Empty, Input, Modal, Popconfirm, Select, Spin, Switch, Tag, Tooltip } from 'antd';
 import {
   BellOutlined, CameraOutlined, CheckOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, LikeFilled, LikeOutlined,
-  PlusOutlined, QrcodeOutlined, ReloadOutlined, SearchOutlined, SendOutlined, TeamOutlined, UserAddOutlined,
+  PictureOutlined, PlusOutlined, QrcodeOutlined, ReloadOutlined, SearchOutlined, SendOutlined, TeamOutlined, UserAddOutlined,
 } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import { formatDateTime, formatShort } from '@/lib/format';
@@ -431,6 +431,74 @@ function ContactsTab({ accountId }: { accountId: string }) {
 }
 
 // ---------------------------------------------------------------- 朋友圈
+function MomentMedia({
+  momentId, accountId, media, index, single, onOpen,
+}: {
+  momentId: string;
+  accountId: string;
+  media: JsonRecord;
+  index: number;
+  single: boolean;
+  onOpen: (url: string, media: JsonRecord) => void;
+}) {
+  const isVideo = String(media.kind || '').toLowerCase() === 'video';
+  const mediaIndex = Number.isFinite(Number(media.index)) ? Number(media.index) : index;
+  const sourceKey = `${momentId}:${mediaIndex}:${media.kind || ''}`;
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [useThumb, setUseThumb] = useState(false);
+  useEffect(() => { setFailed(false); setRetry(0); setUseThumb(false); }, [sourceKey]);
+  // 原图偶发未缓存（409）时先无感回退到缩略图；缩略图也失败才延时重试一次，仍失败则收起破图。
+  useEffect(() => {
+    if (!failed || retry >= 1 || !useThumb) return;
+    const timer = window.setTimeout(() => setRetry(1), 600);
+    return () => window.clearTimeout(timer);
+  }, [failed, retry, useThumb]);
+  const url = `/api/moments/${encodeURIComponent(momentId)}/media/${mediaIndex}?accountId=${encodeURIComponent(accountId)}${useThumb ? '&thumb=1' : ''}${retry ? `&retry=${retry}` : ''}`;
+  const handleImageError = () => {
+    if (!useThumb && !isVideo) { setUseThumb(true); setRetry(0); return; }
+    setFailed(true);
+  };
+  if (failed) {
+    return (
+      <div className={`wb-moment-media-fallback${single ? ' single' : ''}`} role="img" aria-label={isVideo ? '视频暂时无法显示' : '图片暂时无法显示'}>
+        <PictureOutlined />
+        <span>{isVideo ? '视频暂时无法播放' : '图片暂时无法显示'}</span>
+      </div>
+    );
+  }
+  if (isVideo) {
+    return (
+      <video
+        className={single ? 'wb-moment-video single' : 'wb-moment-video'}
+        src={url}
+        poster={`${url}&thumb=1`}
+        controls
+        preload="metadata"
+        playsInline
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+  return (
+    <button
+      type="button"
+      className="wb-moment-media-button"
+      title="查看大图"
+      onClick={() => onOpen(url, media)}
+    >
+      <img
+        src={url}
+        alt=""
+        loading="lazy"
+        draggable={false}
+        onError={handleImageError}
+        onLoad={() => setFailed(false)}
+      />
+    </button>
+  );
+}
+
 function MomentsTab({ accountId, accountWxid }: { accountId: string; accountWxid: string }) {
   const { message: toast } = App.useApp();
   const queryClient = useQueryClient();
@@ -566,17 +634,18 @@ function MomentsTab({ accountId, accountWxid }: { accountId: string; accountWxid
                 {moment.text ? <div className="wb-moment-text">{moment.text}</div> : null}
                 {moment.location ? <div className="wb-moment-location">{typeof moment.location === 'string' ? moment.location : personName(moment.location)}</div> : null}
                 {media.length > 0 ? (
-                  <div className={`wb-moment-media count-${Math.min(media.length, 9)}`}>
-                    {media.map((m, index) => {
-                      const url = `/api/moments/${encodeURIComponent(moment.id)}/media/${m.index ?? index}?accountId=${encodeURIComponent(accountId)}`;
-                      const isVideo = String(m.kind || '').toLowerCase() === 'video';
-                      if (isVideo) return <video key={index} className="wb-moment-media-item" src={url} controls preload="metadata" />;
-                      return (
-                        <button type="button" className="wb-moment-media-item" key={index} title="查看大图" onClick={(e) => openImage(url, '朋友圈图片', { width: Number(m.width) || 1200, height: Number(m.height) || 1200 })}>
-                          <img src={url} alt="朋友圈图片" loading="lazy" draggable={false} />
-                        </button>
-                      );
-                    })}
+                  <div className={`wb-moment-media ${media.length === 1 ? 'single' : `grid count-${Math.min(media.length, 9)}`}`}>
+                    {media.map((m, index) => (
+                      <MomentMedia
+                        key={`${moment.id}:${m.index ?? index}`}
+                        momentId={String(moment.id)}
+                        accountId={accountId}
+                        media={m}
+                        index={index}
+                        single={media.length === 1}
+                        onOpen={(url, item) => openImage(url, '朋友圈图片', { width: Number(item.width) || 1200, height: Number(item.height) || 1200 })}
+                      />
+                    ))}
                   </div>
                 ) : null}
                 {moment.share ? (

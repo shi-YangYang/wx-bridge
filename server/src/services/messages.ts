@@ -82,7 +82,12 @@ export class MessageService {
     if (!conversationId) throw unprocessable('invalid_message', '缺少 conversationId');
     let content = String(inbound.content ?? '');
     let externalId = inbound.externalId ? String(inbound.externalId) : null;
-    const isSelf = Boolean(inbound.isSelf);
+    // 规范身份：发送者 ID 等于当前账号 wxid 即为本账号发出（手机端发出也一样）。
+    // 上游/旧侧车只按 direction=outgoing 给出的 isSelf 仅作为补充，不再作为唯一依据。
+    const accountRow = this.db.prepare('SELECT wxid FROM accounts WHERE id = ?').get(accountId) as { wxid?: unknown } | undefined;
+    const ownWxid = typeof accountRow?.wxid === 'string' ? accountRow.wxid.trim() : '';
+    const isSelf = Boolean(inbound.isSelf) || (ownWxid !== '' && senderId === ownWxid);
+    const direction: MessageDirection = isSelf ? 'out' : 'in';
     const meta = normalizeMessageMeta(inbound.meta);
 
     // 撤回事件由 sidecar 随同消息 ID 送达：原消息（正文、类型、本地归档附件）保持不变，
@@ -159,7 +164,7 @@ export class MessageService {
     this.db.prepare(`
       INSERT INTO messages (id, account_id, conversation_id, conversation_name, conversation_type, sender_id, sender_name,
                             direction, kind, content, external_id, is_self, role, meta_json, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'in', ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       accountId,
@@ -168,6 +173,7 @@ export class MessageService {
       conversationType,
       senderId,
       inbound.senderName ?? null,
+      direction,
       kind,
       content,
       externalId,
@@ -205,7 +211,7 @@ export class MessageService {
       conversationType,
       senderId,
       senderName: inbound.senderName ?? null,
-      direction: 'in',
+      direction,
       kind,
       content,
       mediaPath: null,
@@ -239,7 +245,7 @@ export class MessageService {
     // 若微信回声先于调度器写入出站记录到达，则直接接管该回声记录，避免同一消息出现入站/出站两条。
     const existingEcho = this.db.prepare(`
       SELECT * FROM messages
-      WHERE account_id = ? AND conversation_id = ? AND direction = 'in' AND is_self = 1
+      WHERE account_id = ? AND conversation_id = ? AND direction = 'out' AND is_self = 1
         AND external_id IS NOT NULL AND kind = ? AND (kind <> 'text' OR content = ?)
         AND ABS(created_at - ?) <= ?
       ORDER BY ABS(created_at - ?), rowid DESC LIMIT 1
