@@ -29,6 +29,7 @@ import type { AdapterRegistry } from '../adapters/registry.js';
 import { extractTextForMatching } from './rules.js';
 import { resolveSendableMedia } from './media.js';
 import type { UserService } from './users.js';
+import type { SocialService } from './social.js';
 import type { Row } from './mappers.js';
 
 export interface AgentChatInput {
@@ -99,6 +100,7 @@ export interface AgentServiceDeps {
   accounts: AccountService;
   messages: MessageService;
   users: UserService;
+  social: SocialService;
   outbox: OutboxService;
   adapters: AdapterRegistry;
   events: EventBus;
@@ -168,6 +170,7 @@ export class AgentService {
     const allTools = buildAgentTools(deps.config.agentWorkspace, {
       messages: deps.messages,
       users: deps.users,
+      social: deps.social,
       outbox: deps.outbox,
       config: deps.config,
       adapters: deps.adapters,

@@ -2,7 +2,7 @@
 
 本目录是 wx-bridge 的第三个真实传输适配器，把
 [`thisnick/agent-wechat`](https://github.com/thisnick/agent-wechat) 的原生微信协议 CLI/daemon
-翻译成 [Sidecar Protocol v1](../../docs/sidecar-protocol.md)。协议实现不在 wx-bridge 核心内，
+翻译成 [Sidecar Protocol v1.1（兼容 v1）](../../docs/sidecar-protocol.md)。协议实现不在 wx-bridge 核心内，
 也不依赖官方 ClawBot/iLink、付费协议云、Windows wxauto、DLL Hook 或 GUI 自动化。
 
 本目录内由 wx-bridge 编写的适配器、测试与文档适用仓库根目录的
@@ -32,17 +32,18 @@
 
 ```text
 wx-bridge 核心
-  └─ Sidecar Protocol v1 (HTTP + SSE, localhost:8791)
+  └─ Sidecar Protocol v1.1 (HTTP + SSE, localhost:8791)
        └─ agent_wechat_sidecar.py
-            ├─ wx --json messages watch  → message.committed → wx messages get
+            ├─ wx --json messages watch  → message.committed / recalled / social 事件
             ├─ wx --json messages send   → 原生协议发送（带 idempotency key）
-            └─ wx --json auth status / me get / chats list / contacts get
+            ├─ wx --json contacts/groups/moments → social.py 显式 action 白名单
+            └─ wx --json auth status / me get / chats list
                  └─ Agent WeChat `wx serve` daemon (localhost:18990)
                       └─ 原生 Rust 协议 → 微信服务器
 ```
 
 所有外发仍必须经过 wx-bridge 的 **outbox → SendGovernor → SidecarAdapter → 本适配器**；
-本适配器不自行重试、不做风控判断、不绕过队列，只返回 Sidecar Protocol v1 的错误分类。
+本适配器不自行重试、不做风控判断、不绕过队列，只返回 Sidecar Protocol v1.1 的错误分类；社交扩展写操作保留上游原始错误码与 `uncertain/unknown` 语义。上游 wx 4.15 无远端好友拒绝/取消，sidecar 仅做本地删除并明确 `remoteApplied:false, remoteRejected:false, localOnly:true`。
 
 ## 1. 安装 `wx`
 

@@ -15,6 +15,7 @@ import type { AdapterRegistry } from '../adapters/registry.js';
 import type { AccountService, CreateAccountInput, UpdateAccountInput } from './accounts.js';
 import type { AgentService } from './agent.js';
 import type { CommandService } from './commands.js';
+import type { EventBus } from './events.js';
 import type { MessageService } from './messages.js';
 import type { MediaArchiveService } from './media-archive.js';
 import type { OutboxService } from './outbox.js';
@@ -63,6 +64,7 @@ export class AccountRuntime {
     private readonly commands: CommandService,
     private readonly agent: AgentService,
     private readonly webhooks: WebhookService,
+    private readonly events: EventBus,
     private readonly clock: Clock,
     private readonly config: AppConfig,
     private readonly logger: LoggerLike,
@@ -75,6 +77,7 @@ export class AccountRuntime {
       },
       onRisk: async (accountId, signal) => this.handleRisk(accountId, signal),
       onContacts: async (accountId, contacts) => this.handleContacts(accountId, contacts),
+      onSocial: async (accountId, event) => this.events.emit('social', { accountId, ...(event && typeof event === 'object' ? event as Record<string, unknown> : { event }) }),
     };
   }
 

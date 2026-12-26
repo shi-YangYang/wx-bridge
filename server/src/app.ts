@@ -27,6 +27,7 @@ import { registerOverviewRoutes } from './routes/overview.js';
 import { registerOnboardingRoutes } from './routes/onboarding.js';
 import { registerRuleRoutes } from './routes/rules.js';
 import { registerProtocolRoutes } from './routes/protocol.js';
+import { registerSocialRoutes } from './routes/social.js';
 import { registerUserRoutes } from './routes/users.js';
 import { LocalLoginService } from './services/local-login.js';
 import { OneBotService } from './services/onebot.js';
@@ -186,6 +187,7 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
   registerMessageRoutes(app, bridge);
   registerMediaRoutes(app, bridge);
   registerProtocolRoutes(app, bridge);
+  registerSocialRoutes(app, bridge);
   registerUserRoutes(app, bridge);
   registerAgentRoutes(app, bridge);
   registerRuleRoutes(app, bridge);

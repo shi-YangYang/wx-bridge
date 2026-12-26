@@ -22,6 +22,10 @@ Agent WeChat 的 `wx` CLI/daemon 负责真实微信协议；本进程只把它�
     POST /chats              会话信息与状态（get/read/unread/mute/unmute/pin/unpin）
     POST /group-members      群成员列表
     POST /messages/recall    撤回自己发送的消息
+    POST /contacts           联系人/好友/标签动作
+    POST /friend-requests    好友申请动作（拒绝/取消为本地清理并明确 remoteApplied=false）
+    POST /moments            朋友圈读/互动/发帖/媒体/通知动作
+    POST /groups             群组读取/管理/成员/公告/置顶/二维码动作
 
 只依赖 Python 标准库；不保存、不打印 wx API token 或消息内容到文件。
 """
@@ -44,8 +48,24 @@ import uuid
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-PROTOCOL_VERSION = "1.0"
+from social import SocialActionError, execute_social
+
+PROTOCOL_VERSION = "1.1"
 DRIVER_NAME = "agent-wechat"
+SOCIAL_CAPABILITIES = {
+    "contacts": True,
+    "contactLabels": True,
+    "friendRequests": True,
+    "moments": True,
+    "groups": True,
+    "events": [
+        "friend_request.updated", "contact.updated", "contacts.labels.updated",
+        "group.updated", "moment_feed.updated", "moment_notice.committed",
+        "moment_notice.removed", "moment_notice.read",
+    ],
+}
+SOCIAL_EVENT_KINDS = set(SOCIAL_CAPABILITIES["events"])
+SOCIAL_PATHS = ("/contacts", "/contact-labels", "/friend-requests", "/moments", "/groups")
 
 # Agent WeChat message.type -> Sidecar message.kind
 MESSAGE_TYPE_KIND = {
@@ -708,6 +728,10 @@ class AgentWechatDriver:
                     except Exception:
                         continue
                     event_kind = event.get("kind")
+                    if event_kind in SOCIAL_EVENT_KINDS:
+                        data = event.get("data") if isinstance(event.get("data"), dict) else {}
+                        self.hub.publish("social", {"kind": event_kind, "data": data})
+                        continue
                     if event_kind not in ("message.committed", "message.recalled"):
                         continue
                     data = event.get("data") or {}
@@ -1205,6 +1229,7 @@ class SidecarApp:
                         "version": PROTOCOL_VERSION,
                         "driver": app.driver.name,
                         "account": account or {},
+                        "capabilities": dict(SOCIAL_CAPABILITIES),
                     })
                     return
                 if path == "/events":
@@ -1252,7 +1277,7 @@ class SidecarApp:
 
             def do_POST(self):
                 path = self.path.split("?", 1)[0]
-                if path not in ("/messages", "/media", "/avatar", "/stickers/preview", "/chats", "/group-members", "/messages/recall"):
+                if path not in ("/messages", "/media", "/avatar", "/stickers/preview", "/chats", "/group-members", "/messages/recall") + SOCIAL_PATHS:
                     self._send_json(404, {"ok": False, "error": {"code": "unsupported", "message": "not found"}})
                     return
                 if not self._check_auth():
@@ -1263,6 +1288,20 @@ class SidecarApp:
                     body = json.loads(raw.decode("utf-8") or "{}")
                 except Exception:
                     self._send_json(400, {"ok": False, "error": {"code": "invalid", "message": "invalid JSON body"}})
+                    return
+                if path in SOCIAL_PATHS:
+                    domain = path.lstrip("/")
+                    action = str(body.get("action") or "").strip()
+                    payload = body.get("payload")
+                    if not isinstance(payload, dict):
+                        payload = {k: v for k, v in body.items() if k != "action"}
+                    try:
+                        result = execute_social(app.driver, domain, action, payload)
+                        self._send_json(200, {"ok": True, "action": action, "result": result})
+                    except (SocialActionError, SidecarSendError, CliFailure) as exc:
+                        self._send_json(200, {"ok": False, "error": {"code": exc.code, "message": exc.message}})
+                    except Exception as exc:
+                        self._send_json(200, {"ok": False, "error": {"code": "transient", "message": str(exc)}})
                     return
                 if path == "/stickers/preview":
                     sticker_id = str(body.get("id") or "").strip()

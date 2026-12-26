@@ -13,6 +13,7 @@ import {
   SendOutlined,
   SettingOutlined,
   TableOutlined,
+  TeamOutlined,
 } from '@ant-design/icons';
 import { api } from '@/lib/api';
 import { STATUS_META } from '@/lib/format';
@@ -23,6 +24,7 @@ import { PageActionSlotContext } from '@/components/PageChrome';
 import { LoginPage } from '@/pages/LoginPage';
 import { OverviewPage } from '@/pages/OverviewPage';
 import { MessagesPage } from '@/pages/MessagesPage';
+import { SocialPage } from '@/pages/SocialPage';
 import { OutboxPage } from '@/pages/OutboxPage';
 import { RiskPage } from '@/pages/RiskPage';
 import { AccountsPage } from '@/pages/AccountsPage';
@@ -32,12 +34,14 @@ import { ReplySettingsPage } from '@/pages/ReplySettingsPage';
 const NAV_ITEMS = [
   { to: '/', label: '概览', icon: <DashboardOutlined />, end: true },
   { to: '/messages', label: '消息', icon: <MessageOutlined /> },
+  { to: '/social', label: '社交', icon: <TeamOutlined /> },
   { to: '/outbox', label: '发送队列', icon: <SendOutlined />, badge: 'pending' as const },
 ];
 
 const ROUTE_META: Record<string, { section: string; label: string }> = {
   '/': { section: '工作台', label: '概览' },
   '/messages': { section: '工作台', label: '消息' },
+  '/social': { section: '工作台', label: '社交' },
   '/outbox': { section: '工作台', label: '发送队列' },
   '/accounts': { section: '设置', label: '账号' },
   '/agent-settings': { section: '设置', label: 'Agent 设置' },
@@ -190,6 +194,7 @@ function Shell() {
           <Routes>
             <Route path="/" element={<OverviewPage />} />
             <Route path="/messages" element={<MessagesPage />} />
+            <Route path="/social" element={<SocialPage />} />
             <Route path="/rules" element={<Navigate to="/messages" replace />} />
             <Route path="/agent" element={<Navigate to="/messages" replace />} />
             <Route path="/agent-settings" element={<AgentSettingsPage />} />

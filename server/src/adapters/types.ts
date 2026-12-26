@@ -36,6 +36,13 @@ export interface MessagingAdapter {
     account: Account,
     request: { conversationId: string; messageId: string },
   ): Promise<{ recalled: boolean; messageId: string; state?: string }>;
+  /** 可选：社交扩展域（联系人/好友申请/朋友圈/群组），仅 sidecar 支持。 */
+  socialRequest?(
+    account: Account,
+    request: { path: string; body: Record<string, unknown>; timeoutMs?: number },
+  ): Promise<Record<string, unknown>>;
+  /** 可选：适配器运行时能力声明。 */
+  capabilities?(account: Account): Record<string, unknown>;
   stopAll(): Promise<void> | void;
 }
 

@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { migrate } from '../src/db/index.js';
 import { MIGRATIONS } from '../src/db/migrations.js';
 
-test('迁移 v7-v15：从 v6 重建 outbox 保留历史记录并允许 sticker/voice/video；messages 增加媒体/role/meta 字段；新增会话回复策略表', () => {
+test('迁移 v7-v16：从 v6 重建 outbox 保留历史记录并允许 sticker/voice/video；messages 增加媒体/role/meta 字段；新增会话回复策略表', () => {
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
   for (let index = 0; index < 6; index += 1) db.exec(MIGRATIONS[index]);
@@ -18,7 +18,7 @@ test('迁移 v7-v15：从 v6 重建 outbox 保留历史记录并允许 sticker/v
   `).run('out_old', 'acc_migrate', 'wxid_old', '历史文本', 1000, 1000, 'old-key', '{"old":true}', 1000, 1005, 1005);
 
   migrate(db);
-  assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 15);
+  assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 16);
   const messageColumns = (db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>).map((column) => column.name);
   assert.equal(messageColumns.includes('media_path'), true);
   assert.equal(messageColumns.includes('role'), true);
@@ -69,7 +69,7 @@ test('迁移 v7-v15：从 v6 重建 outbox 保留历史记录并允许 sticker/v
     `).run();
   }, /UNIQUE constraint failed/);
   // v15：新会话首条消息默认写入关闭策略；该会话后续消息与迁移前已有会话不被强制覆盖。
-  assert.ok(MIGRATIONS.at(-1)?.includes('trg_messages_new_conversation_reply_off'));
+  assert.ok(MIGRATIONS[14]?.includes('trg_messages_new_conversation_reply_off'));
   db.prepare('INSERT INTO accounts (id, name, adapter, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
     .run('acc_new', '新会话账号', 'mock', 3000, 3000);
   db.prepare(`
@@ -98,5 +98,9 @@ test('迁移 v7-v15：从 v6 重建 outbox 保留历史记录并允许 sticker/v
     VALUES ('m_new_group', 'acc_new', 'room_group_new@chatroom', 'u2', 'in', 'text', '新群', 3004)
   `).run();
   assert.equal(mode('acc_new', 'room_group_new@chatroom'), 'off');
+  const socialColumns = (db.prepare('PRAGMA table_info(social_actions)').all() as Array<{ name: string }>).map((c) => c.name);
+  assert.ok(socialColumns.includes('idempotency_key'));
+  assert.ok(socialColumns.includes('status'));
+  assert.deepEqual((db.prepare('PRAGMA table_info(friend_request_rejections)').all() as Array<{ name: string }>).map((c) => c.name), ['account_id', 'request_id', 'peer_id', 'expected_version', 'rejected_at', 'remote_applied']);
   db.close();
 });

@@ -490,4 +490,34 @@ export const MIGRATIONS: string[] = [
     VALUES (NEW.account_id, NEW.conversation_id, 'off', NEW.created_at);
   END;
   `,
+  `
+  -- v16：社交扩展动作审计/幂等（好友申请、联系人、群、朋友圈），以及好友申请本地拒绝/取消记录。
+  CREATE TABLE social_actions (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    domain TEXT NOT NULL,
+    action TEXT NOT NULL,
+    idempotency_key TEXT,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'completed', 'failed', 'unknown')),
+    request_json TEXT NOT NULL DEFAULT '{}',
+    result_json TEXT,
+    error_code TEXT,
+    error_message TEXT,
+    target_id TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE UNIQUE INDEX idx_social_actions_idem
+    ON social_actions(account_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+  CREATE INDEX idx_social_actions_account ON social_actions(account_id, created_at);
+  CREATE TABLE friend_request_rejections (
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    request_id TEXT NOT NULL,
+    peer_id TEXT,
+    expected_version TEXT,
+    rejected_at INTEGER NOT NULL,
+    remote_applied INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (account_id, request_id)
+  );
+  `,
 ];

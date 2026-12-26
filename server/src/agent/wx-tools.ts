@@ -6,6 +6,7 @@ import { effectiveLimits } from '../governor/profiles.js';
 import type { MessageService } from '../services/messages.js';
 import type { OutboxService } from '../services/outbox.js';
 import type { UserService } from '../services/users.js';
+import type { SocialDomain, SocialService } from '../services/social.js';
 import type { AgentToolDefinition, AgentToolContext, JsonObject } from './types.js';
 import { toolArgBoolean, toolArgNumber, toolArgString, truncateText } from './types.js';
 import { enqueueWechatText } from './text-format.js';
@@ -14,6 +15,7 @@ import { assertImageContent, resolveSendableMedia } from '../services/media.js';
 export interface WxToolDeps {
   messages: MessageService;
   users: UserService;
+  social: SocialService;
   outbox: OutboxService;
   config: AppConfig;
   adapters: AdapterRegistry;
@@ -635,8 +637,112 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
     },
   };
 
+  const socialCapabilities: AgentToolDefinition = {
+    name: 'wx_social_capabilities',
+    description: 'Read which social extensions the bound account supports: contacts, contact_labels, friend_requests, moments, groups and live social event names. Read-only.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    source: 'wx-bridge',
+    async execute(_args: JsonObject, context: AgentToolContext): Promise<string> {
+      return json(deps.social.capabilities(context.accountId));
+    },
+  };
+
+  const toolArgObject = (args: JsonObject, key: string): Record<string, unknown> => {
+    const raw = args[key];
+    if (raw === undefined || raw === null) return {};
+    if (typeof raw === 'string') {
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+      } catch {
+        throw new Error(`${key} 必须是 JSON 对象`);
+      }
+      throw new Error(`${key} 必须是 JSON 对象`);
+    }
+    if (typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, unknown>;
+    throw new Error(`${key} 必须是 JSON 对象`);
+  };
+
+  const socialTool = (
+    name: string,
+    domain: SocialDomain,
+    description: string,
+    actions: readonly string[],
+  ): AgentToolDefinition => ({
+    name,
+    description: `${description} Actions: ${actions.join(', ')}. Pass action plus an optional payload object (or JSON string) matching the wx-bridge social API; writes are audited and return action_id.`,
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: [...actions], description: 'Social action to invoke.' },
+        payload: { type: 'object', additionalProperties: true, description: 'Action payload; paths for uploaded media must stay inside the Agent workspace.' },
+      },
+      required: ['action'],
+    },
+    source: 'wx-bridge',
+    async execute(args: JsonObject, context: AgentToolContext): Promise<string> {
+      const action = toolArgString(args, 'action')!.trim();
+      if (!actions.includes(action)) throw new Error(`不支持的 ${domain} 动作：${action}`);
+      const payload = toolArgObject(args, 'payload');
+      const workspaceFile = (value: unknown, kind: 'image' | 'video'): string | undefined => {
+        if (value === undefined || value === null || value === '') return undefined;
+        if (typeof value !== 'string') throw new Error('媒体路径必须是字符串');
+        if (/^https?:\/\//i.test(value)) return value;
+        const local = path.isAbsolute(value) ? value : path.resolve(deps.config.agentWorkspace, value);
+        const safe = resolveSendableMedia(local, kind, [deps.config.agentWorkspace], deps.config.mediaMaxBytes);
+        return safe.path;
+      };
+      if (domain === 'moments' && action === 'post') {
+        if (Array.isArray(payload.images)) payload.images = payload.images.map((item) => workspaceFile(item, 'image'));
+        if (payload.video !== undefined) payload.video = workspaceFile(payload.video, 'video');
+        for (const key of ['cover', 'photoCover'] as const) {
+          if (typeof payload[key] === 'string' && !/^https?:\/\//i.test(payload[key])) payload[key] = workspaceFile(payload[key], 'image');
+        }
+      }
+      if (domain === 'contacts' && action === 'set') {
+        for (const key of ['remarkImage', 'remarkImagePath', 'remarkImageMediaPath'] as const) {
+          if (typeof payload[key] === 'string') payload[key] = workspaceFile(payload[key], 'image');
+        }
+      }
+      const result = await deps.social.perform(context.accountId, domain, action, payload);
+      return json(result);
+    },
+  });
+
+  const contactsTool = socialTool(
+    'wx_contacts', 'contacts',
+    'Read and manage WeChat contacts: list/find/get/search/lookup/refresh/sync contacts; set privacy flags, remark, description, labels, star/block, remark image; remove a contact. search returns opaque recipientRef candidates for friend requests; remote writes are audited.',
+    ['list', 'find', 'get', 'search', 'lookup', 'refresh', 'sync', 'set', 'remove'],
+  );
+  const contactLabelsTool = socialTool(
+    'wx_contact_labels', 'contact-labels',
+    'List, refresh, create, rename or delete contact labels.',
+    ['list', 'refresh', 'create', 'rename', 'delete'],
+  );
+  const friendRequestsTool = socialTool(
+    'wx_friend_requests', 'friend-requests',
+    'Inspect incoming/outgoing friend requests, send a request with an opaque recipientRef, accept an exact expectedVersion (optional chatsOnly/hideMyPosts/hideTheirPosts), or locally ignore/reject/cancel a request. IMPORTANT: upstream wx 4.15 has no remote reject/cancel; reject/cancel/ignore call local delete and explicitly return remoteApplied=false/localOnly=true; never claim the peer was remotely rejected. Writes accept idempotencyKey.',
+    ['list', 'get', 'send', 'accept', 'reject', 'cancel', 'ignore'],
+  );
+  const momentsTool = socialTool(
+    'wx_moments', 'moments',
+    'Read/interact with WeChat Moments. list/get/status/read/article/media/download/notices inspect; like/unlike/comment/uncomment/pin/unpin/delete modify; post publishes with text/images/video/link/article/card, onlyMe/visibleTo/hiddenFrom/labels and mentions. comment/post/delete require idempotencyKey and can return outcomeUnknown; do not blindly repost. Images/video must be files in the Agent workspace; use inbox paths from wx_get_media.',
+    ['list', 'get', 'status', 'read', 'article', 'media', 'download', 'notices', 'notices-read', 'like', 'unlike', 'comment', 'uncomment', 'post', 'delete', 'pin', 'unpin'],
+  );
+  const groupsTool = socialTool(
+    'wx_groups', 'groups',
+    'Read and manage WeChat groups: list/get/refresh/sync, create (2-40 initial members), rename, remark, my-name, leave, join-approval, announce/clear-announcement, admins add/remove, members list/get/add/remove, pins list/add/remove, qr-code, save-to-contact/remove-from-contacts. Group mutations are audited and idempotencyKey is supported where upstream accepts it.',
+    ['list', 'find', 'lookup', 'get', 'search', 'refresh', 'sync', 'create', 'rename', 'remark', 'my-name', 'leave', 'join-approval', 'announce', 'clear-announcement', 'admins-add', 'admins-remove', 'members-add', 'members-remove', 'members-list', 'members-get', 'pins-list', 'pins-add', 'pins-remove', 'qr-code', 'save-to-contacts', 'remove-from-contacts'],
+  );
+
   return [
     sendMessage,
+    socialCapabilities,
+    contactsTool,
+    contactLabelsTool,
+    friendRequestsTool,
+    momentsTool,
+    groupsTool,
     listStickers,
     sendSticker,
     replyMessage,

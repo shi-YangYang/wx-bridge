@@ -218,7 +218,7 @@ export class FakeSidecar {
     }
     this.requests.push({ method: req.method ?? 'GET', path: pathName, headers: req.headers, rawBody, json });
     if (req.method === 'GET' && pathName === '/health') {
-      if (this.healthOk) sendJson(res, 200, { ok: true, account: this.account, version: 'test' });
+      if (this.healthOk) sendJson(res, 200, { ok: true, account: this.account, version: 'test', capabilities: { contacts: true, contactLabels: true, friendRequests: true, moments: true, groups: true, events: ['friend_request.updated', 'moment_feed.updated', 'moment_notice.committed'] } });
       else sendJson(res, 503, { ok: false });
       return;
     }

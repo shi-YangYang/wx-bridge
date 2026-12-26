@@ -102,7 +102,22 @@ interface SidecarConn {
   sseAbort?: AbortController;
   wake?: () => void;
   task?: Promise<void>;
+  capabilities?: Record<string, unknown>;
 }
+
+/** 社交扩展端点保留 sidecar/daemon 的原始错误码，供核心做幂等/结果未知语义处理。 */
+export class ProtocolCapabilityError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly httpStatus: number = 200,
+  ) {
+    super(message);
+    this.name = 'ProtocolCapabilityError';
+  }
+}
+
+const SOCIAL_REQUEST_PATHS = new Set(['/contacts', '/contact-labels', '/friend-requests', '/moments', '/groups']);
 
 /**
  * Sidecar Protocol v1 客户端（核心主动连接 sidecar）：
@@ -204,9 +219,14 @@ export class SidecarAdapter implements MessagingAdapter {
       signal: AbortSignal.timeout(5000),
     });
     if (!healthResponse.ok) throw new Error(`health returned HTTP ${healthResponse.status}`);
-    const health = (await healthResponse.json()) as { ok?: boolean; account?: AdapterAccountInfo };
+    const health = (await healthResponse.json()) as {
+      ok?: boolean;
+      account?: AdapterAccountInfo;
+      capabilities?: Record<string, unknown>;
+    };
     if (health.ok !== true) throw new Error('health reported not ok');
     if (conn.stopped) return;
+    conn.capabilities = health.capabilities && typeof health.capabilities === 'object' ? health.capabilities : {};
 
     const abort = new AbortController();
     conn.sseAbort = abort;
@@ -272,6 +292,10 @@ export class SidecarAdapter implements MessagingAdapter {
         if (typeof raw.nickname === 'string') info.nickname = raw.nickname;
         await this.safe(() => conn.handlers.onStatus(conn.accountId, raw.online === true, info));
       }
+      return;
+    }
+    if (event.event === 'social') {
+      await this.safe(() => conn.handlers.onSocial?.(conn.accountId, payload));
     }
   }
 
@@ -426,14 +450,14 @@ export class SidecarAdapter implements MessagingAdapter {
     };
   }
 
-  private async protocolJson(
+  private async protocolCall(
     account: Account,
     path: string,
     payload: Record<string, unknown> | undefined,
-    timeoutMs = 30_000,
+    timeoutMs: number,
   ): Promise<Record<string, unknown>> {
     const conn = this.conns.get(account.id);
-    if (!conn || !conn.connected) throw new AdapterSendError('offline', 'sidecar 未连接');
+    if (!conn || !conn.connected) throw new ProtocolCapabilityError('offline', 'sidecar 未连接', 503);
     let response: Response;
     try {
       response = await fetch(`${conn.baseUrl}${path}`, {
@@ -443,7 +467,9 @@ export class SidecarAdapter implements MessagingAdapter {
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
-      throw new AdapterSendError('transient', `sidecar 协议请求失败：${(error as Error).message}`);
+      const name = (error as Error).name;
+      const isTimeout = name === 'TimeoutError' || name === 'AbortError';
+      throw new ProtocolCapabilityError(isTimeout ? 'timeout' : 'transient', `sidecar 协议请求失败：${(error as Error).message}`, 503);
     }
     let body: Record<string, unknown> | null = null;
     try {
@@ -453,11 +479,43 @@ export class SidecarAdapter implements MessagingAdapter {
     }
     if (response.ok && body && body.ok === true) return body;
     const errorBody = (body?.error ?? {}) as { code?: string; message?: string };
+    const rawCode = typeof errorBody.code === 'string' && errorBody.code.trim() ? errorBody.code.trim() : '';
     const message = typeof errorBody.message === 'string' ? errorBody.message : `sidecar 返回 HTTP ${response.status}`;
-    if (errorBody.code === 'risk' || errorBody.code === 'transient' || errorBody.code === 'invalid' || errorBody.code === 'offline' || errorBody.code === 'unsupported') {
-      throw new AdapterSendError(errorBody.code, message);
+    const fallbackCode = response.status >= 500 ? 'transient' : 'invalid';
+    throw new ProtocolCapabilityError(rawCode || fallbackCode, message, response.status);
+  }
+
+  private async protocolJson(
+    account: Account,
+    path: string,
+    payload: Record<string, unknown> | undefined,
+    timeoutMs = 30_000,
+  ): Promise<Record<string, unknown>> {
+    try {
+      return await this.protocolCall(account, path, payload, timeoutMs);
+    } catch (error) {
+      if (!(error instanceof ProtocolCapabilityError)) throw error;
+      const code = error.code;
+      if (code === 'risk' || code === 'transient' || code === 'invalid' || code === 'offline' || code === 'unsupported') {
+        throw new AdapterSendError(code, error.message);
+      }
+      throw new AdapterSendError(error.httpStatus >= 500 ? 'transient' : 'invalid', error.message);
     }
-    throw new AdapterSendError(response.status >= 500 ? 'transient' : 'invalid', message);
+  }
+
+  async socialRequest(
+    account: Account,
+    request: { path: string; body: Record<string, unknown>; timeoutMs?: number },
+  ): Promise<Record<string, unknown>> {
+    if (!SOCIAL_REQUEST_PATHS.has(request.path)) {
+      throw new ProtocolCapabilityError('unsupported', `不支持的社交协议端点：${request.path}`, 404);
+    }
+    const body = await this.protocolCall(account, request.path, request.body, request.timeoutMs ?? 45_000);
+    return body;
+  }
+
+  capabilities(account: Account): Record<string, unknown> {
+    return this.conns.get(account.id)?.capabilities ?? {};
   }
 
   async listStickers(account: Account): Promise<{ items: StickerSummary[] }> {

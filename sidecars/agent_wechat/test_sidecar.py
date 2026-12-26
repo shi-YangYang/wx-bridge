@@ -43,6 +43,77 @@ elif "me" in args and "get" in args:
     print(json.dumps({"username": "wxid_bot", "nickname": "小桥"}))
 elif "chats" in args and "list" in args:
     print(json.dumps({"items": [{"id": "filehelper", "displayName": "文件传输助手"}]}))
+elif "contacts" in args and "requests" in args:
+    if "list" in args:
+        print(json.dumps({"items": [{"id": "req-1", "direction": "incoming", "actionable": True, "version": "v1"}], "pendingIncomingCount": 1}))
+    elif "send" in args:
+        ridx = args.index("send") + 1
+        print(json.dumps({"state": "completed", "recipientRef": args[ridx] if ridx < len(args) else None, "requestId": "req-sent"}))
+    else:
+        print(json.dumps({"state": "completed", "requestId": "req-1", "remoteApplied": False}))
+elif "contacts" in args and "find" in args:
+    print(json.dumps({"items": [{"id": "wxid_a", "displayName": "找到的联系人"}], "nextCursor": None}))
+elif "groups" in args and "find" in args:
+    print(json.dumps({"items": [{"id": "room-found@chatroom", "displayName": "找到的群"}], "nextCursor": None}))
+elif "contacts" in args and "labels" in args:
+    if "list" in args:
+        print(json.dumps({"items": [{"id": 1, "name": "朋友", "sortOrder": 0}], "refreshPending": False}))
+    else:
+        print(json.dumps({"state": "completed", "label": {"id": 2, "name": "新标签"}}))
+elif "contacts" in args and any(word in args for word in ("search", "lookup", "set", "list", "sync", "refresh", "remove")):
+    if "search" in args and "contacts" in args:
+        print(json.dumps({"items": [{"recipientRef": "ref-1", "displayName": "候选联系人"}]}))
+    elif "lookup" in args:
+        print(json.dumps({"items": [{"id": "wxid_a", "displayName": "联系人"}]}))
+    elif "list" in args:
+        print(json.dumps({"items": [{"id": "wxid_a", "displayName": "联系人", "labels": []}], "nextCursor": None}))
+    else:
+        print(json.dumps({"state": "completed"}))
+elif "moments" in args:
+    if "status" in args:
+        print(json.dumps({"feed": {"hasUnread": True}, "unreadNoticeCount": 1}))
+    elif "notices" in args and "read" in args:
+        print(json.dumps({"state": "completed"}))
+    elif "notices" in args:
+        print(json.dumps({"items": [{"id": "notice-1", "kind": "like"}], "next": None}))
+    elif "media" in args:
+        out = args[args.index("--output") + 1]
+        data = b"\x89PNG\r\n\x1a\nmoment-media"
+        with open(out, "wb") as fh:
+            fh.write(data)
+        print(json.dumps({"state": "completed", "output": out}))
+    elif "download" in args:
+        out = args[args.index("--output") + 1]
+        if os.path.isfile(out) is False and os.path.isdir(out) is False:
+            if "--format" in args and args[args.index("--format") + 1] == "dir":
+                os.makedirs(out, exist_ok=True)
+                with open(os.path.join(out, "a.jpg"), "wb") as fh:
+                    fh.write(b"\xff\xd8\xfffake")
+            else:
+                with open(out, "wb") as fh:
+                    fh.write(b"PK\x03\x04fake-zip")
+        print(json.dumps({"state": "completed", "output": out}))
+    elif "article" in args:
+        print(json.dumps({"markdown": "# 文章标题"}))
+    elif "list" in args:
+        print(json.dumps({"items": [{"id": "m-1", "author": "wxid_friend", "text": "动态", "media": []}], "next": None, "notice": None}))
+    elif "get" in args:
+        print(json.dumps({"id": "m-1", "author": "wxid_friend", "text": "动态", "comments": [], "likes": []}))
+    elif "post" in args:
+        print(json.dumps({"state": "completed", "momentId": "m-new"}))
+    elif "comment" in args:
+        print(json.dumps({"state": "completed", "commentId": "c-new"}))
+    else:
+        print(json.dumps({"state": "completed"}))
+elif "groups" in args and "create" in args:
+    print(json.dumps({"state": "completed", "groupId": "room-new@chatroom"}))
+elif "groups" in args and "pins" in args:
+    print(json.dumps({"items": [{"id": "pin-1"}], "state": "completed"}))
+elif "groups" in args and "qr-code" in args:
+    out = args[args.index("--output") + 1]
+    with open(out, "wb") as fh:
+        fh.write(b"\x89PNG\r\n\x1a\ngroup-qr")
+    print(json.dumps({"state": "completed", "output": out}))
 elif "contacts" in args and "get" in args:
     target = args[args.index("get") + 1]
     print(json.dumps({"id": target, "displayName": "联系人-" + target}))
@@ -654,6 +725,120 @@ class HttpAppTest(unittest.TestCase):
         self.assertIn('"content":"hello"', data_line)
         conn.close()
 
+
+
+class SocialProtocolTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.wx = os.path.join(self.tmp.name, "fake-wx")
+        with open(self.wx, "w", encoding="utf-8") as fh:
+            fh.write(FAKE_WX)
+        os.chmod(self.wx, 0o755)
+        self.log = os.path.join(self.tmp.name, "wx.log")
+        self.old_log = os.environ.get("FAKE_WX_LOG")
+        os.environ["FAKE_WX_LOG"] = self.log
+        self.hub = sc.EventHub()
+        self.driver = sc.AgentWechatDriver(
+            self.hub, wx_bin=self.wx, server_url="http://127.0.0.1:18990",
+            token_file="/tmp/not-a-real-token-file", account="wxbridge", command_timeout=5.0,
+        )
+        self.app = sc.SidecarApp(self.driver, api_key="test-key", host="127.0.0.1", port=0)
+        self.app.start_background()
+        self.base = "http://127.0.0.1:{}".format(self.app.port)
+
+    def tearDown(self):
+        self.app.stop()
+        self.driver.stop()
+        if self.old_log is None:
+            os.environ.pop("FAKE_WX_LOG", None)
+        else:
+            os.environ["FAKE_WX_LOG"] = self.old_log
+        self.tmp.cleanup()
+
+    def calls(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log, encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+
+    def test_health_declares_social_capabilities(self):
+        status, body = call(self.base + "/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["version"], "1.1")
+        self.assertTrue(body["capabilities"]["moments"])
+        self.assertTrue(body["capabilities"]["friendRequests"])
+
+    def test_contacts_friend_request_moments_and_groups_protocol(self):
+        _, body = call(self.base + "/contacts", "POST", {"action": "list", "payload": {"limit": 5, "search": "wxid"}})
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["result"]["items"][0]["id"], "wxid_a")
+        self.assertIn("find", self.calls()[-1])
+        _, body = call(self.base + "/contacts", "POST", {"action": "list", "payload": {"limit": 5}})
+        self.assertTrue(body["ok"])
+        self.assertIn("list", self.calls()[-1])
+        self.assertNotIn("--search", self.calls()[-1])
+        _, body = call(self.base + "/groups", "POST", {"action": "list", "payload": {"search": "找到"}})
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["result"]["items"][0]["id"], "room-found@chatroom")
+        self.assertIn("find", self.calls()[-1])
+        _, body = call(self.base + "/contacts", "POST", {"action": "set", "payload": {"id": "wxid_a", "remark": "朋友", "starred": True, "remarkImage": "/tmp/a.png"}})
+        self.assertTrue(body["ok"])
+        argv = self.calls()[-1]
+        self.assertIn("set", argv)
+        self.assertIn("--starred", argv)
+        self.assertIn("--remark-image", argv)
+        _, body = call(self.base + "/contact-labels", "POST", {"action": "create", "payload": {"name": "新标签"}})
+        self.assertTrue(body["ok"])
+        self.assertIn("create", self.calls()[-1])
+
+        # 好友申请 accept 必须带 expectedVersion，透传幂等键与隐私参数；reject 明确仅本地
+        _, body = call(self.base + "/friend-requests", "POST", {"action": "accept", "payload": {"id": "req-1"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(body["error"]["code"], "invalid")
+        _, body = call(self.base + "/friend-requests", "POST", {"action": "accept", "payload": {"id": "req-1", "expectedVersion": "v1", "chatsOnly": True, "idempotencyKey": "key-1"}})
+        self.assertTrue(body["ok"])
+        argv = self.calls()[-1]
+        self.assertIn("--expected-version", argv)
+        self.assertIn("--chats-only", argv)
+        self.assertIn("--idempotency-key", argv)
+        _, body = call(self.base + "/friend-requests", "POST", {"action": "reject", "payload": {"id": "req-1", "expectedVersion": "v1"}})
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["result"]["remoteApplied"], False)
+        self.assertEqual(body["result"]["remoteRejected"], False)
+        self.assertEqual(body["result"]["localOnly"], True)
+        self.assertIn("delete", self.calls()[-1])
+
+        _, body = call(self.base + "/moments", "POST", {"action": "post", "payload": {"text": "你好", "onlyMe": True, "mentions": ["wxid_a"], "idempotencyKey": "post-1"}})
+        self.assertTrue(body["ok"])
+        argv = self.calls()[-1]
+        self.assertIn("post", argv)
+        self.assertIn("--only-me", argv)
+        self.assertIn("--idempotency-key", argv)
+        _, body = call(self.base + "/moments", "POST", {"action": "media", "payload": {"id": "m-1", "index": 0}})
+        self.assertTrue(body["ok"])
+        self.assertTrue(base64.b64decode(body["result"]["media"]["contentBase64"]).startswith(b"\x89PNG"))
+        self.assertEqual(body["result"]["media"]["contentType"], "image/png")
+        self.assertIn("--output", self.calls()[-1])
+        _, body = call(self.base + "/moments", "POST", {"action": "download", "payload": {"ids": ["m-1"], "format": "dir"}})
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["result"]["files"][0]["name"], "a.jpg")
+
+        _, body = call(self.base + "/groups", "POST", {"action": "find", "payload": {"query": "测试群"}})
+        self.assertTrue(body["ok"])
+        argv = self.calls()[-1]
+        self.assertEqual(argv[argv.index("find") + 1], "测试群")
+        _, body = call(self.base + "/groups", "POST", {"action": "lookup", "payload": {"id": "room1@chatroom"}})
+        self.assertTrue(body["ok"])
+        argv = self.calls()[-1]
+        self.assertEqual(argv[argv.index("lookup") + 1], "room1@chatroom")
+        _, body = call(self.base + "/groups", "POST", {"action": "create", "payload": {"members": ["wxid_a", "wxid_b"], "name": "新群", "idempotencyKey": "g-1"}})
+        self.assertTrue(body["ok"])
+        argv = self.calls()[-1]
+        self.assertIn("wxid_a", argv)
+        self.assertIn("--name", argv)
+        _, body = call(self.base + "/groups", "POST", {"action": "qr-code", "payload": {"id": "room-new@chatroom"}})
+        self.assertTrue(body["ok"])
+        self.assertTrue(base64.b64decode(body["result"]["media"]["contentBase64"]).startswith(b"\x89PNG"))
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,6 +13,7 @@ import { CommandService } from './services/commands.js';
 import { EventBus } from './services/events.js';
 import { InsightsService } from './services/insights.js';
 import { MessageService } from './services/messages.js';
+import { SocialService } from './services/social.js';
 import { MediaArchiveService } from './services/media-archive.js';
 import { OutboxService } from './services/outbox.js';
 import { AccountRuntime } from './services/runtime.js';
@@ -41,6 +42,7 @@ export class Bridge {
   readonly accounts: AccountService;
   readonly messages: MessageService;
   readonly mediaArchive: MediaArchiveService;
+  readonly social: SocialService;
   readonly outbox: OutboxService;
   readonly rules: RuleService;
   readonly users: UserService;
@@ -74,6 +76,7 @@ export class Bridge {
     this.adapters.register(this.mock);
     this.adapters.register(this.sidecar);
     this.mediaArchive = new MediaArchiveService(this.config, this.messages, this.adapters, this.logger);
+    this.social = new SocialService(this.db, this.accounts, this.adapters, this.events, this.clock, this.logger);
     this.agent = new AgentService({
       db: this.db,
       clock: this.clock,
@@ -81,6 +84,7 @@ export class Bridge {
       accounts: this.accounts,
       messages: this.messages,
       users: this.users,
+      social: this.social,
       outbox: this.outbox,
       adapters: this.adapters,
       events: this.events,
@@ -98,6 +102,7 @@ export class Bridge {
       this.commands,
       this.agent,
       this.webhooks,
+      this.events,
       this.clock,
       this.config,
       this.logger,

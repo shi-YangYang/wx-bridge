@@ -18,9 +18,10 @@ wx-bridge 核心不直接实现微信协议。**sidecar** 是运行在微信所�
 ```json
 {
   "ok": true,
-  "version": "1.0",
+  "version": "1.1",
   "driver": "agent-wechat",
-  "account": { "wxid": "wxid_xxx", "nickname": "小桥" }
+  "account": { "wxid": "wxid_xxx", "nickname": "小桥" },
+  "capabilities": { "contacts": true, "contactLabels": true, "friendRequests": true, "moments": true, "groups": true, "events": ["friend_request.updated", "moment_feed.updated", "moment_notice.committed"] }
 }
 ```
 
@@ -40,7 +41,7 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 
 - 注释行（以 `:` 开头，例如 `: ping`）会被忽略，可用于心跳。
 - `data` 为单行 JSON；核心也支持多行 `data:` 拼接。
-- 事件类型：`message`、`risk`、`status`。未知事件类型、非法 JSON、缺少 `conversationId` 的消息会被忽略，不会中断连接。
+- 事件类型：`message`、`risk`、`status`、`social`。未知事件类型、非法 JSON、缺少 `conversationId` 的消息会被忽略，不会中断连接。
 - 核心在连接建立后立即把账号置为在线；SSE 断开（包括服务端主动关闭连接）时账号离线，并进入重连循环（1s 起指数退避至 30s；成功连接后退避重置）。
 
 #### `message` 事件
@@ -185,6 +186,20 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 
 核心对应端点：`GET /api/stickers`、`GET /api/stickers/:id/preview`、`POST /api/stickers/send`、`GET /api/chats/info`、`POST /api/chats/action`、`GET /api/groups/members`、`POST /api/messages/recall`；这些均为可选能力，自建 sidecar 可按需实现。
 
+### 社交扩展端点（协议 1.1，向后兼容 v1）
+
+统一请求格式为 `POST /contacts`、`POST /contact-labels`、`POST /friend-requests`、`POST /moments`、`POST /groups`，请求体 `{ "action": "<白名单动作>", "payload": {...} }`，成功统一返回 `{ "ok": true, "action": "...", "result": {...} }`；错误保留上游 daemon 原始 `error.code`（如 `contact_request_not_actionable`、`stale_contact_request`、`moment_post_uncertain`、`moment_media_unavailable`、`forbidden`、`unsupported`），sidecar 不重试写操作、不吞掉“结果未知”。显式 action 白名单由 `sidecars/agent_wechat/social.py` 构造 argv，**不提供任意命令透传**。
+
+| 端点 | 动作（action） | 说明 |
+| --- | --- | --- |
+| `/contacts` | `list / find / get / search / lookup / refresh / sync / set / remove` | `list` 支持 `limit/cursor`，带 `search` 时转 `contacts find`（wx 4.15 的 `contacts list --search` 不过滤）；`find` 按名字/备注/拼音/ID/标签/描述本地匹配；`search` 返回账号绑定的 opaque `recipientRef`；`set` 支持隐私 flags、备注/描述、标签、星标、黑名单、`remarkImage` 路径与 clear 标志；`remove` 解除好友关系保留聊天记录 |
+| `/contact-labels` | `list / refresh / create / rename / delete` | 标签 ID 来自 `list`；重命名/删除接收 `id` 与 `name` |
+| `/friend-requests` | `list / get / accept / send / reject / cancel / ignore / delete-local` | `accept`/`delete-local` 必须带 `expectedVersion`；`accept`/`send` 支持 `chatsOnly`/`hideMyPosts`/`hideTheirPosts` 与 `idempotencyKey`；**上游 wx 4.15 没有远端 reject/cancel**，sidecar 的 `reject`/`cancel` 映射 `contacts requests delete` 并返回 `remoteApplied:false, remoteRejected:false, remoteCanceled:false, localOnly:true`，绝不伪称远端已拒绝 |
+| `/moments` | `list / get / status / read / article / media / download / notices / notices-read / like / unlike / comment / uncomment / post / delete / pin / unpin` | `post` 支持 text/link/article/title/brandType/photoCount/photoCover/cover/card/图片路径列表/视频、`onlyMe`、`visibleTo`/`hiddenFrom`、标签与 `mentions`；`comment`/`post` 支持 `idempotencyKey`；`media` 返回 `{media:{contentBase64,contentType,size}}`；`download` 支持 zip（媒体 Base64）或 dir（`files[]`）与 dryRun；`media` 按文件魔数返回真实 Content-Type（PNG/JPEG/GIF/WebP/MP4/MOV/ZIP） |
+| `/groups` | `list / find / lookup / get / refresh / sync / create / rename / remark / my-name / leave / join-approval / announce / clear-announcement / admins-add / admins-remove / members-add / members-remove / members-list / members-get / pins-list / pins-add / pins-remove / qr-code / save-to-contacts / remove-from-contacts` | `list` 带 `search` 时转 `groups find`；`lookup` 实时取成员名册；`create` 需 2–40 个初始成员；`pin` 使用 saved message ID；`qr-code` 返回图片 media；成员/管理员写入按上游权限执行，不绕过管理员/群主限制 |
+
+SSE `social` 事件 `{ "kind": "friend_request.updated|contact.updated|contacts.labels.updated|group.updated|moment_feed.updated|moment_notice.committed|moment_notice.removed|moment_notice.read", "data": {...} }` 转发 daemon 的账号事件，核心触发 `social` 总线事件刷新控制台。协议版本为 `1.1`，新增字段/端点保持 v1 兼容。
+
 ## 2. 连接生命周期
 
 ```text
@@ -217,5 +232,5 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 
 ## 4. 版本与兼容
 
-- 当前仅有 `v1`；字段新增保持向后兼容（核心忽略未知字段）。破坏性变更将使用 `/v2` 前缀或新的协议版本号并在 `CHANGELOG` 记录。
-- 当前适配器 `sidecars/agent_wechat` 已通过 18 项单元测试，并在 macOS arm64 上通过真实 Agent WeChat 账号联调（健康检查、SSE 入站/回声、经 outbox 发送文本/图片/视频，以及表情包列表/PNG 预览/GIF 表情外发与回显）；完整验证记录见 [real-device-test.md](real-device-test.md)。
+- 当前协议 `1.1`（兼容 v1）；字段新增保持向后兼容（核心忽略未知字段）。破坏性变更将使用 `/v2` 前缀或新的协议版本号并在 `CHANGELOG` 记录。
+- 当前适配器 `sidecars/agent_wechat` 已通过 20 项单元测试，并在 macOS arm64 上通过真实 Agent WeChat 账号联调（健康检查、SSE 入站/回声、经 outbox 发送文本/图片/视频，以及表情包列表/PNG 预览/GIF 表情外发与回显）；完整验证记录见 [real-device-test.md](real-device-test.md)。

@@ -221,6 +221,7 @@ export interface AdapterHandlers {
   onStatus(accountId: string, online: boolean, info?: AdapterAccountInfo): void | Promise<void>;
   onRisk(accountId: string, signal: RiskSignal): void | Promise<void>;
   onContacts?(accountId: string, contacts: AdapterContact[]): void | Promise<void>;
+  onSocial?(accountId: string, event: unknown): void | Promise<void>;
 }
 
 export type SendErrorCode = 'risk' | 'transient' | 'invalid' | 'offline' | 'unsupported';
