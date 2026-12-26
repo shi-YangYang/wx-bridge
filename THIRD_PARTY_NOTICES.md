@@ -9,9 +9,13 @@ wx-bridge 项目拥有，仍适用各自许可；本项目的许可不改变、�
 - 项目：<https://github.com/thisnick/agent-wechat>
 - 使用版本：`v4.15.0`（release 源码提交 `0e4e24956dba537790fde2021f7874b998ffe0e1`）
 - 使用方式：`scripts/install-agent-wechat.sh` 从上游官方 GitHub Release
-  下载对应平台的 `wx` 二进制并在本机运行；本仓库不包含其源码或二进制。
+  下载对应平台的 `wx` 二进制并在本机运行；本仓库不包含其完整源码或二进制。
   仓库内 `sidecars/agent_wechat/agent_wechat_sidecar.py` 是 wx-bridge
   自己编写的适配器，不复制上游代码。
+- 协议增强补丁：`patches/agent-wechat/0001-contact-request-native-reject.patch`
+  是针对上游 `v4.16.0`（源码提交 `7d761b35da6f47dee052b20f5b4770592264c807`）
+  的修改版 diff，由 `scripts/build-agent-wechat-patched.sh` 在本地拉取上游源码、
+  应用补丁并编译；补丁与上游源码同样适用上述 MIT 许可，构建产物只安装到本机私有目录。
 - 版权与许可（上游 `LICENSE`）：
 
 ```text

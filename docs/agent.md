@@ -110,7 +110,7 @@ curl -s -X POST http://127.0.0.1:8789/api/agent/chat \
 | `GET /api/agent/runs?accountId=&sessionId=&limit=` | 最近运行列表（默认 30，最多 200），按时间倒序，可按账号/会话过滤 |
 | `GET /api/agent/runs/:id` | 单次运行状态（queued/running/completed/failed）、回复、步数、outboxId、deliveryError |
 
-**社交扩展能力与限制**：`SocialService` 复用 sidecar 显式动作白名单，不向 Agent 暴露任意 wx argv。写动作经过 `social_actions` 审计与幂等键；上游返回 `*_uncertain`、`*_unknown` 或超时时标记 `unknown`，同一幂等键再次调用返回 409，不自动重试，需核实上游相册/申请/群状态后再决定。好友同意使用 `expectedVersion` 乐观并发；上游 wx 4.15 不支持远端拒绝/取消好友申请，因此 `wx_friend_requests` 的 `reject`/`cancel`/`ignore` 仅本地清理、`remoteApplied:false`，并写入 `friend_request_rejections` 仅隐藏同版本申请；新版本申请会重新显示。朋友圈发帖支持文本/图片（≤9）/视频/卡片/可见范围/@；工具输入的文件必须位于 Agent workspace，核心校验后再交给 sidecar。
+**社交扩展能力与限制**：`SocialService` 复用 sidecar 显式动作白名单，不向 Agent 暴露任意 wx argv。写动作经过 `social_actions` 审计与幂等键；上游返回 `*_uncertain`、`*_unknown` 或超时时标记 `unknown`，同一幂等键再次调用返回 409，不自动重试，需核实上游相册/申请/群状态后再决定。好友同意使用 `expectedVersion` 乐观并发；好友拒绝通过侧车能力探测区分：连接已安装原生补丁的上游（verifyuser opcode 4）时，`reject` 提交真实远端拒绝并仅在 confirmed accepted 后返回 `remoteApplied:true, remoteRejected:true, localOnly:false`，写入 `friend_request_rejections.remote_applied=1`；stock 上游没有 reject 时明确回退本地删除，返回 `remoteApplied:false, remoteRejected:false, localOnly:true` 与 `fallbackReason`。`cancel`/`ignore` 始终仅本地清理（`remoteCanceled:false`）；没有已证实的撤回出站申请原语，不向微信发送未验证 opcode。新版本申请不会被旧本地记录隐藏。朋友圈发帖支持文本/图片（≤9）/视频/卡片/可见范围/@；工具输入的文件必须位于 Agent workspace，核心校验后再交给 sidecar。
 
 微信入站触发的运行是异步的：`messages.ingest` 后调用 `AgentService.acceptInbound` 入队，同一 `(accountId, conversationId)` 串行执行；不同会话可并行。入站与手动运行记录可用 `/api/agent/runs`、`/api/agent/sessions`、`/api/agent/runs/:id` 查看；控制台已移除聊天/Agent 页签与 Agent 详情/工具区域，统一消息页只展示单一时间线；会话自动回复在「回复管理」表格中按会话控制，Agent 设置页以单栏摘要、自动回复 Switch 和提示词/模型表单集中管理全局配置。进程重启时，仍为 `queued/running` 的记录会被标记为失败（`进程重启，运行中断`）。
 

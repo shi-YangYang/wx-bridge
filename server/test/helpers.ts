@@ -171,6 +171,7 @@ export class FakeSidecar {
   connections: ServerResponse[] = [];
   account: { wxid: string; nickname: string } = { wxid: 'wxid_sidecar_1', nickname: '侧车号' };
   healthOk = true;
+  capabilities: Record<string, unknown> = { contacts: true, contactLabels: true, friendRequests: true, friendRequestRemoteReject: false, friendRequestRemoteCancel: false, moments: true, groups: true, events: ['friend_request.updated', 'moment_feed.updated', 'moment_notice.committed'] };
   sendHandler: (body: any) => { status: number; body: unknown } = () => ({ status: 200, body: { ok: true, messageId: 'sc_msg_1' } });
   avatarHandler: (body: any) => { status: number; body: unknown } = () => {
     const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x61, 0x76, 0x61, 0x74, 0x61, 0x72]);
@@ -218,7 +219,7 @@ export class FakeSidecar {
     }
     this.requests.push({ method: req.method ?? 'GET', path: pathName, headers: req.headers, rawBody, json });
     if (req.method === 'GET' && pathName === '/health') {
-      if (this.healthOk) sendJson(res, 200, { ok: true, account: this.account, version: 'test', capabilities: { contacts: true, contactLabels: true, friendRequests: true, moments: true, groups: true, events: ['friend_request.updated', 'moment_feed.updated', 'moment_notice.committed'] } });
+      if (this.healthOk) sendJson(res, 200, { ok: true, account: this.account, version: 'test', capabilities: this.capabilities });
       else sendJson(res, 503, { ok: false });
       return;
     }

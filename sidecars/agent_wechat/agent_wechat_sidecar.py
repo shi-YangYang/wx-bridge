@@ -517,6 +517,7 @@ class AgentWechatDriver:
         self._chats_at = 0.0
         self._contact_names = {}
         self._names_lock = threading.Lock()
+        self._friend_reject_cap = None
 
     # ---- CLI 调用 ---------------------------------------------------------
     def _command(self, args, use_account=True):
@@ -565,6 +566,32 @@ class AgentWechatDriver:
             message = (proc.stderr or proc.stdout or "wx 返回了非 JSON 内容").strip()
             raise CliFailure("transient", message[:800])
         return payload, proc.returncode
+
+    def supports_friend_reject(self) -> bool:
+        """真实探测当前 wx 二进制是否带有 contacts requests reject（本地补丁）。
+
+        stock 4.15/4.16 没有该子命令；打补丁的二进制会输出带 --expected-version 的
+        reject 帮助。仅探测本地 CLI help，不触网、不需要账号 token；缓存结果。
+        """
+        if self._friend_reject_cap is not None:
+            return self._friend_reject_cap
+        supported = False
+        try:
+            proc = subprocess.run(
+                [self.wx_bin, "contacts", "requests", "reject", "--help"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=min(6.0, self.command_timeout),
+            )
+            output = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            supported = proc.returncode == 0 and "reject" in output.lower() and "--expected-version" in output
+        except Exception:
+            supported = False
+        self._friend_reject_cap = supported
+        return supported
 
     # ---- 账号信息与名称缓存 ------------------------------------------------
     def _auth_status(self):
@@ -1229,7 +1256,13 @@ class SidecarApp:
                         "version": PROTOCOL_VERSION,
                         "driver": app.driver.name,
                         "account": account or {},
-                        "capabilities": dict(SOCIAL_CAPABILITIES),
+                        "capabilities": {
+                            **SOCIAL_CAPABILITIES,
+                            "friendRequestRemoteReject": bool(
+                                getattr(app.driver, "supports_friend_reject", lambda: False)()
+                            ),
+                            "friendRequestRemoteCancel": False,
+                        },
                     })
                     return
                 if path == "/events":

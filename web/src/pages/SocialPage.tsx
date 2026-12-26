@@ -125,7 +125,7 @@ function SocialContent({ accountId }: { accountId: string }) {
       </div>
       {unsupported ? <div className="wb-state"><Empty description="当前账号适配器不支持社交扩展（仅 sidecar）" /></div> : (
         <>
-          {tab === 'requests' && <FriendRequestsTab accountId={accountId} />}
+          {tab === 'requests' && <FriendRequestsTab accountId={accountId} remoteReject={caps?.friendRequestRemoteReject === true} />}
           {tab === 'contacts' && <ContactsTab accountId={accountId} />}
           {tab === 'moments' && <MomentsTab accountId={accountId} accountWxid={account?.wxid ?? ''} />}
           {tab === 'groups' && <GroupsTab accountId={accountId} accountWxid={account?.wxid ?? ''} />}
@@ -136,7 +136,7 @@ function SocialContent({ accountId }: { accountId: string }) {
 }
 
 // ---------------------------------------------------------------- 好友申请
-function FriendRequestsTab({ accountId }: { accountId: string }) {
+function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; remoteReject: boolean }) {
   const { message: toast } = App.useApp();
   const queryClient = useQueryClient();
   const [direction, setDirection] = useState('all');
@@ -167,7 +167,11 @@ function FriendRequestsTab({ accountId }: { accountId: string }) {
     mutationFn: (item: JsonRecord) => api(`/api/friend-requests/${encodeURIComponent(item.id)}/reject`, {
       method: 'POST', body: { accountId, expectedVersion: item.version, idempotencyKey: uniqId() },
     }),
-    onSuccess: () => { toast.success('已本地拒绝并隐藏该申请（微信端不会收到拒绝通知）'); refresh(); },
+    onSuccess: (res: any) => {
+      if (remoteReject && res?.remoteRejected === true) toast.success('已向微信真实提交拒绝（verifyuser opcode 4）并清理本地申请');
+      else toast.success('已本地拒绝并隐藏该申请（微信端不会收到拒绝通知）');
+      refresh();
+    },
     onError: (e) => toast.error(err(e)),
   });
   const cancelMutation = useMutation({
@@ -240,7 +244,7 @@ function FriendRequestsTab({ accountId }: { accountId: string }) {
                 <div className="wb-social-row-actions">
                   {incoming && item.actionable ? <Button type="primary" size="small" onClick={() => { setAccepting(item); setPrivacy({ chatsOnly: false, hideMyPosts: false, hideTheirPosts: false }); }}>同意</Button> : null}
                   {incoming && item.actionable ? (
-                    <Popconfirm title="拒绝这条好友申请？" description="上游 wx 4.15 不支持远端拒绝：此操作只清除本地申请并隐藏，不会向对方发送拒绝通知。" okText="本地拒绝" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => rejectMutation.mutateAsync(item)}>
+                    <Popconfirm title={remoteReject ? '真实拒绝这条好友申请？' : '拒绝这条好友申请？'} description={remoteReject ? '将通过原生协议 verifyuser opcode 4 向微信服务端提交真实拒绝，成功后清理本地申请。' : '当前上游二进制不支持远端拒绝：此操作只清除本地申请并隐藏，不会向对方发送拒绝通知。'} okText={remoteReject ? '真实拒绝' : '本地拒绝'} cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => rejectMutation.mutateAsync(item)}>
                       <Button size="small" danger loading={rejectMutation.isPending}>拒绝</Button>
                     </Popconfirm>
                   ) : null}

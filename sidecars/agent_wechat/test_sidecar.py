@@ -28,6 +28,18 @@ if log:
         fh.write(json.dumps(args, ensure_ascii=False) + "\n")
 def opt(name):
     return args[args.index(name) + 1] if name in args else None
+if "contacts" in args and "requests" in args and "--help" in args and "reject" in args:
+    if os.environ.get("FAKE_WX_NO_REJECT") == "1":
+        print("Usage: wx contacts requests [OPTIONS] <COMMAND>\n\nCommands:\n  accept\n  delete\n  get\n  list\n  send\n", file=sys.stderr)
+        sys.exit(2)
+    print("Usage: wx contacts requests reject <ID> --expected-version <EXPECTED_VERSION> [OPTIONS]\n\nOptions:\n      --idempotency-key <KEY>\n      --wait <N>\n")
+    sys.exit(0)
+if "contacts" in args and "requests" in args and "reject" in args:
+    if os.environ.get("FAKE_WX_REJECT_FAILED") == "1":
+        print(json.dumps({"id": "op-reject-failed", "state": "failed", "result": {"action": "reject_request", "remoteOutcome": "rejected", "serviceCode": 5}}))
+    else:
+        print(json.dumps({"id": "op-reject", "state": "succeeded", "result": {"action": "reject_request", "remoteOutcome": "accepted", "profileProjection": "complete", "serviceCode": 0, "requestId": "req-1", "scope": "remote_rejected"}}))
+    sys.exit(0)
 if "auth" in args and "status" in args:
     if os.environ.get("FAKE_WX_OFFLINE") == "1":
         print(json.dumps({"authenticated": False, "connection": "disconnected", "ownUsername": None}))
@@ -761,35 +773,61 @@ class SocialProtocolTest(unittest.TestCase):
         with open(self.log, encoding="utf-8") as fh:
             return [json.loads(line) for line in fh if line.strip()]
 
+    def last_command(self, *needles, allow_help=False):
+        # 后台 watch 线程也会并发写 CLI 日志；按内容定位目标调用，忽略能力探测的 --help。
+        for argv in reversed(self.calls()):
+            if not allow_help and "--help" in argv:
+                continue
+            if all(needle in argv for needle in needles):
+                return argv
+        raise AssertionError("未找到 CLI 调用 {}，最近调用：{}".format(needles, self.calls()[-4:]))
+
+    def test_stock_binary_reject_falls_back_to_local_delete_only(self):
+        os.environ["FAKE_WX_NO_REJECT"] = "1"
+        try:
+            _, body = call(self.base + "/friend-requests", "POST", {"action": "reject", "payload": {"id": "req-stock", "expectedVersion": "v3"}})
+            self.assertTrue(body["ok"])
+            self.assertEqual(body["result"]["remoteApplied"], False)
+            self.assertEqual(body["result"]["remoteRejected"], False)
+            self.assertEqual(body["result"]["localOnly"], True)
+            self.assertEqual(body["result"]["fallbackReason"], "upstream_reject_unavailable_local_delete")
+            argv = self.last_command("contacts", "requests", "delete")
+            self.assertIn("--expected-version", argv)
+            self.assertFalse(any("reject" in call and "--help" not in call for call in self.calls()))
+        finally:
+            os.environ.pop("FAKE_WX_NO_REJECT", None)
+
     def test_health_declares_social_capabilities(self):
         status, body = call(self.base + "/health")
         self.assertEqual(status, 200)
         self.assertEqual(body["version"], "1.1")
         self.assertTrue(body["capabilities"]["moments"])
         self.assertTrue(body["capabilities"]["friendRequests"])
+        self.assertTrue(body["capabilities"]["friendRequestRemoteReject"])
+        self.assertFalse(body["capabilities"]["friendRequestRemoteCancel"])
 
     def test_contacts_friend_request_moments_and_groups_protocol(self):
         _, body = call(self.base + "/contacts", "POST", {"action": "list", "payload": {"limit": 5, "search": "wxid"}})
         self.assertTrue(body["ok"])
         self.assertEqual(body["result"]["items"][0]["id"], "wxid_a")
-        self.assertIn("find", self.calls()[-1])
+        self.assertIn("find", self.last_command("contacts", "find"))
         _, body = call(self.base + "/contacts", "POST", {"action": "list", "payload": {"limit": 5}})
         self.assertTrue(body["ok"])
-        self.assertIn("list", self.calls()[-1])
-        self.assertNotIn("--search", self.calls()[-1])
+        list_argv = self.last_command("contacts", "list")
+        self.assertIn("list", list_argv)
+        self.assertNotIn("--search", list_argv)
         _, body = call(self.base + "/groups", "POST", {"action": "list", "payload": {"search": "找到"}})
         self.assertTrue(body["ok"])
         self.assertEqual(body["result"]["items"][0]["id"], "room-found@chatroom")
-        self.assertIn("find", self.calls()[-1])
+        self.assertIn("find", self.last_command("groups", "find"))
         _, body = call(self.base + "/contacts", "POST", {"action": "set", "payload": {"id": "wxid_a", "remark": "朋友", "starred": True, "remarkImage": "/tmp/a.png"}})
         self.assertTrue(body["ok"])
-        argv = self.calls()[-1]
-        self.assertIn("set", argv)
+        argv = self.last_command("contacts", "set")
         self.assertIn("--starred", argv)
         self.assertIn("--remark-image", argv)
         _, body = call(self.base + "/contact-labels", "POST", {"action": "create", "payload": {"name": "新标签"}})
         self.assertTrue(body["ok"])
-        self.assertIn("create", self.calls()[-1])
+        self.assertIn("create", self.last_command("contacts", "labels"))
 
         # 好友申请 accept 必须带 expectedVersion，透传幂等键与隐私参数；reject 明确仅本地
         _, body = call(self.base + "/friend-requests", "POST", {"action": "accept", "payload": {"id": "req-1"}})
@@ -797,43 +835,48 @@ class SocialProtocolTest(unittest.TestCase):
         self.assertEqual(body["error"]["code"], "invalid")
         _, body = call(self.base + "/friend-requests", "POST", {"action": "accept", "payload": {"id": "req-1", "expectedVersion": "v1", "chatsOnly": True, "idempotencyKey": "key-1"}})
         self.assertTrue(body["ok"])
-        argv = self.calls()[-1]
-        self.assertIn("--expected-version", argv)
+        argv = self.last_command("contacts", "requests", "accept")
         self.assertIn("--chats-only", argv)
         self.assertIn("--idempotency-key", argv)
-        _, body = call(self.base + "/friend-requests", "POST", {"action": "reject", "payload": {"id": "req-1", "expectedVersion": "v1"}})
+        _, body = call(self.base + "/friend-requests", "POST", {"action": "reject", "payload": {"id": "req-1", "expectedVersion": "v1", "idempotencyKey": "reject-key-1"}})
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["result"]["remoteApplied"], True)
+        self.assertEqual(body["result"]["remoteRejected"], True)
+        self.assertEqual(body["result"]["localOnly"], False)
+        self.assertEqual(body["result"]["operationId"], "op-reject")
+        argv = self.last_command("contacts", "requests", "reject")
+        self.assertIn("--expected-version", argv)
+        self.assertIn("--idempotency-key", argv)
+        _, body = call(self.base + "/friend-requests", "POST", {"action": "cancel", "payload": {"id": "req-out", "expectedVersion": "v2"}})
         self.assertTrue(body["ok"])
         self.assertEqual(body["result"]["remoteApplied"], False)
-        self.assertEqual(body["result"]["remoteRejected"], False)
+        self.assertEqual(body["result"]["remoteCanceled"], False)
         self.assertEqual(body["result"]["localOnly"], True)
-        self.assertIn("delete", self.calls()[-1])
+        self.assertIn("delete", self.last_command("contacts", "requests", "delete"))
 
         _, body = call(self.base + "/moments", "POST", {"action": "post", "payload": {"text": "你好", "onlyMe": True, "mentions": ["wxid_a"], "idempotencyKey": "post-1"}})
         self.assertTrue(body["ok"])
-        argv = self.calls()[-1]
-        self.assertIn("post", argv)
+        argv = self.last_command("moments", "post")
         self.assertIn("--only-me", argv)
         self.assertIn("--idempotency-key", argv)
         _, body = call(self.base + "/moments", "POST", {"action": "media", "payload": {"id": "m-1", "index": 0}})
         self.assertTrue(body["ok"])
         self.assertTrue(base64.b64decode(body["result"]["media"]["contentBase64"]).startswith(b"\x89PNG"))
         self.assertEqual(body["result"]["media"]["contentType"], "image/png")
-        self.assertIn("--output", self.calls()[-1])
+        self.assertIn("--output", self.last_command("moments", "media"))
         _, body = call(self.base + "/moments", "POST", {"action": "download", "payload": {"ids": ["m-1"], "format": "dir"}})
         self.assertTrue(body["ok"])
         self.assertEqual(body["result"]["files"][0]["name"], "a.jpg")
 
         _, body = call(self.base + "/groups", "POST", {"action": "find", "payload": {"query": "测试群"}})
         self.assertTrue(body["ok"])
-        argv = self.calls()[-1]
-        self.assertEqual(argv[argv.index("find") + 1], "测试群")
+        argv = self.last_command("groups", "find")
         _, body = call(self.base + "/groups", "POST", {"action": "lookup", "payload": {"id": "room1@chatroom"}})
         self.assertTrue(body["ok"])
-        argv = self.calls()[-1]
-        self.assertEqual(argv[argv.index("lookup") + 1], "room1@chatroom")
+        argv = self.last_command("groups", "lookup")
         _, body = call(self.base + "/groups", "POST", {"action": "create", "payload": {"members": ["wxid_a", "wxid_b"], "name": "新群", "idempotencyKey": "g-1"}})
         self.assertTrue(body["ok"])
-        argv = self.calls()[-1]
+        argv = self.last_command("groups", "create")
         self.assertIn("wxid_a", argv)
         self.assertIn("--name", argv)
         _, body = call(self.base + "/groups", "POST", {"action": "qr-code", "payload": {"id": "room-new@chatroom"}})

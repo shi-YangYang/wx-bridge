@@ -254,12 +254,43 @@ def _friend_requests(action: str, body: dict, driver) -> dict:
         _idempotency(args, body)
         _wait(args, 30)
         return driver._run_json(args, timeout=40)[0]
-    if action in ("delete-local", "ignore", "reject", "cancel"):
+    if action in ("reject", "delete-local", "ignore", "cancel"):
         ident = _text(body, "id")
         if not ident:
             raise SocialActionError("invalid", "好友申请 ID 不能为空")
         if "expectedVersion" not in body or body.get("expectedVersion") in (None, ""):
             raise SocialActionError("invalid", "清理/忽略好友申请必须提供 expectedVersion")
+        if action == "reject" and getattr(driver, "supports_friend_reject", lambda: False)():
+            # 本地协议补丁：以原生 verifyuser opcode 4 真正提交拒绝。
+            args = ["contacts", "requests", "reject", ident, "--expected-version", str(body.get("expectedVersion"))]
+            _idempotency(args, body)
+            _wait(args, 35)
+            raw = driver._run_json(args, timeout=50)[0]
+            operation = raw if isinstance(raw, dict) else {}
+            inner = operation.get("result") if isinstance(operation.get("result"), dict) else {}
+            outcome = str(inner.get("remoteOutcome") or "")
+            state = str(operation.get("state") or "")
+            if state == "failed" or outcome == "rejected":
+                code = str(inner.get("code") or "contact_request_remote_rejected")
+                raise SocialActionError(code, "微信协议拒绝了本次好友申请拒绝操作（remoteOutcome=rejected）")
+            if state not in ("succeeded", "") or (outcome and outcome not in ("accepted",)):
+                raise SocialActionError(
+                    "contact_request_reject_uncertain",
+                    "真实拒绝操作尚未确认（state={} remoteOutcome={}），请刷新好友申请状态".format(state or "unknown", outcome or "unknown"),
+                )
+            result = dict(inner) if inner else dict(operation)
+            result.update({
+                "state": state or "succeeded",
+                "operationId": operation.get("id") or raw.get("id"),
+                "action": "reject",
+                "remoteApplied": True,
+                "remoteRejected": True,
+                "remoteCanceled": False,
+                "localOnly": False,
+                "serviceCode": inner.get("serviceCode"),
+            })
+            return result
+        # 上游 stock 4.15/4.16 没有 reject/cancel；取消/忽略只在本地清理，绝不伪称远端成功。
         args = ["contacts", "requests", "delete", ident, "--expected-version", str(body.get("expectedVersion"))]
         result = driver._run_json(args, timeout=30)[0]
         result = dict(result)
@@ -268,6 +299,8 @@ def _friend_requests(action: str, body: dict, driver) -> dict:
         result["remoteCanceled"] = False
         result["localOnly"] = True
         result["action"] = action
+        if action == "reject":
+            result["fallbackReason"] = "upstream_reject_unavailable_local_delete"
         return result
     if action == "send":
         recipient_ref = _text(body, "recipientRef")

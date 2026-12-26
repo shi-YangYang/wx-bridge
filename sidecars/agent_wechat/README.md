@@ -25,6 +25,12 @@
 | 适配器 | `sidecars/agent_wechat/agent_wechat_sidecar.py`（Python 3.9+，仅标准库） |
 
 上游保持 MIT 许可，可审计、可 fork、可自行修改；不依赖厂商授权码或付费后端。
+
+### 原生好友拒绝补丁（真实 reject）
+
+stock `wx`（4.15.0 及 4.16.0）只有 `contacts requests accept/delete`，没有远端拒绝入口；但原生协议 `verifyuser` 支持 **opcode 4 = 拒绝好友申请**。仓库提供 [upstream patch](../../patches/agent-wechat/0001-contact-request-native-reject.patch) 与 [构建脚本](../../scripts/build-agent-wechat-patched.sh)：脚本稀疏拉取上游 `v4.16.0` 源码（当前补丁基线，上游版本号仍为 4.16.0）、应用补丁（新增真实 `contacts requests reject` CLI 与 daemon `/contact-requests/{id}/reject`）、需要 Rust ≥1.93.1 与 cmake，编译后校验并原子安装到 `~/.local/share/wx-bridge/agent-wechat/wx`（自动备份 stock 二进制）。
+
+sidecar 启动后会探测当前二进制是否带 `reject` 子命令并暴露 `capabilities.friendRequestRemoteReject`：有补丁时 `reject` 提交真实远端拒绝，只有 confirmed accepted 才返回 `remoteRejected:true`；没有补丁时回退本地删除并明确 `localOnly:true, remoteRejected:false, fallbackReason`。`cancel`/`ignore` 仍只本地清理（`remoteCanceled:false`）。真实探测过程、证据与验证边界见 [docs/upstream-protocol-probe.md](../../docs/upstream-protocol-probe.md)。
 当前适配器只在 **macOS arm64** 上做了真实账号验证；其他平台（Linux/Windows）使用相同的
 `wx --json` CLI 契约，仍需按下方步骤实机确认。
 
@@ -43,7 +49,7 @@ wx-bridge 核心
 ```
 
 所有外发仍必须经过 wx-bridge 的 **outbox → SendGovernor → SidecarAdapter → 本适配器**；
-本适配器不自行重试、不做风控判断、不绕过队列，只返回 Sidecar Protocol v1.1 的错误分类；社交扩展写操作保留上游原始错误码与 `uncertain/unknown` 语义。上游 wx 4.15 无远端好友拒绝/取消，sidecar 仅做本地删除并明确 `remoteApplied:false, remoteRejected:false, localOnly:true`。
+本适配器不自行重试、不做风控判断、不绕过队列，只返回 Sidecar Protocol v1.1 的错误分类；社交扩展写操作保留上游原始错误码与 `uncertain/unknown` 语义。stock 上游没有远端好友拒绝入口；安装仓库补丁后走真实原生 verifyuser opcode 4，否则明确回退本地删除并标记 `remoteApplied:false, remoteRejected:false, localOnly:true`。取消/忽略始终仅本地清理（`remoteCanceled:false`）。
 
 ## 1. 安装 `wx`
 
@@ -187,7 +193,7 @@ curl -X POST http://127.0.0.1:8787/api/accounts \
 ### 已知限制（如实说明）
 
 - **媒体范围**：本适配器支持发送文本、表情包、图片、文件、语音与视频（本地媒体的扩展名/签名由核心校验；表情包以 Saved sticker ID + 可选 pack 发送，不经过本地文件校验但同样经过 outbox 防重/群发守卫与 Governor；OneBot record→voice、video→video）。入站图片由核心自动经 `/media` 下载并送入多模态 Agent；入站表情/文件/语音/视频在 Agent 启用时自动保存到 Agent `inbox/`，`wx_get_media` 仍可按需下载；表情包在消息页直接内联展示（GIF/图片或 MP4 回退）。媒体 caption 由核心作为独立文本 outbox 项发送，不随媒体请求；wx-bridge 的 outbox 支持 `kind=text|sticker|image|file|voice|video`。
-- **依赖 `wx` CLI 的 JSON 契约**：上游 CLI 字段改变时需要更新 `AgentWechatDriver` 的映射与测试；版本固定为 4.15.0。
+- **依赖 `wx` CLI 的 JSON 契约**：上游 CLI 字段改变时需要更新 `AgentWechatDriver` 的映射与测试；stock 安装脚本固定为 4.15.0，原生拒绝补丁构建基于上游 v4.16.0（实际运行版本可由 `wx version --json` 查看，sidecar 能力按 CLI help 实测而非仅看版本号）。
 - **SSE 无事件回放**：消息 watcher 的游标文件保证 sidecar 进程重启后能从游标续读；但如果只有 SSE 客户端短暂断开、
   sidecar 进程仍存活，断开期间的实时事件不会重播。核心重连后会依靠健康检查恢复账号在线；短暂窗口内的消息可能
   需要通过下一次 `messages watch` 游标重放或重新查询消息历史补齐。

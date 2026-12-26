@@ -168,6 +168,62 @@ test('好友申请：同意透传版本/隐私/幂等；拒绝与取消明确为
   }
 });
 
+test('好友拒绝：补丁上游真实远端提交成功持久化 remote_applied，超时标 unknown 且同幂等键不重发', async () => {
+  const { sidecar, ctx, accountId } = await setup();
+  try {
+    let rejectCalls = 0;
+    sidecar.protocolHandler = (_method, pathName, body) => {
+      if (pathName !== '/friend-requests') return { status: 404, body: { ok: false, error: { code: 'unsupported', message: 'not found' } } };
+      if (body.action === 'list') {
+        return { status: 200, body: { ok: true, action: 'list', result: { items: [
+          { id: 'req-remote', direction: 'incoming', peerId: 'wxid_peer', displayName: '甲', message: '你好', actionable: true, state: 'pending', version: 'v1' },
+          { id: 'req-timeout', direction: 'incoming', peerId: 'wxid_timeout', displayName: '乙', message: '在吗', actionable: true, state: 'pending', version: 'v2' },
+        ], pendingIncomingCount: 2 } } };
+      }
+      if (body.action === 'reject') {
+        rejectCalls += 1;
+        if (body.payload.id === 'req-remote') {
+          return { status: 200, body: { ok: true, action: 'reject', result: { state: 'succeeded', operationId: 'op-reject-123', serviceCode: 0, remoteApplied: true, remoteRejected: true, remoteCanceled: false, localOnly: false } } };
+        }
+        return { status: 200, body: { ok: false, error: { code: 'timeout', message: '等待拒绝回复超时' } } };
+      }
+      return { status: 404, body: { ok: false, error: { code: 'unsupported', message: 'not found' } } };
+    };
+    const real = await ctx.api('POST', '/api/friend-requests/req-remote/reject', { accountId, expectedVersion: 'v1', idempotencyKey: 'reject-real-1' });
+    assert.equal(real.statusCode, 200, real.body);
+    assert.equal(real.json().remoteApplied, true);
+    assert.equal(real.json().remoteRejected, true);
+    assert.equal(real.json().localOnly, false);
+    assert.equal(real.json().operationId, 'op-reject-123');
+    assert.match(real.json().actionId, /^soc_/);
+    const row = (ctx.bridge as any).db.prepare('SELECT remote_applied FROM friend_request_rejections WHERE account_id = ? AND request_id = ?').get(accountId, 'req-remote');
+    assert.equal(row.remote_applied, 1);
+    const state = await ctx.api('GET', `/api/social/actions/${real.json().actionId}?accountId=${accountId}`);
+    assert.equal(state.json().action.status, 'completed');
+    assert.equal(state.json().action.result.remoteRejected, true);
+
+    const timedOut = await ctx.api('POST', '/api/friend-requests/req-timeout/reject', { accountId, expectedVersion: 'v2', idempotencyKey: 'reject-timeout-1' });
+    assert.equal(timedOut.statusCode, 503, timedOut.body);
+    assert.equal(timedOut.json().error.code, 'timeout');
+    assert.equal(timedOut.json().error.details.outcomeUnknown, true);
+    assert.equal(timedOut.json().error.details.status, 'unknown');
+    const callsBeforeRetry = rejectCalls;
+    const retry = await ctx.api('POST', '/api/friend-requests/req-timeout/reject', { accountId, expectedVersion: 'v2', idempotencyKey: 'reject-timeout-1' });
+    assert.equal(retry.statusCode, 409, retry.body);
+    assert.equal(rejectCalls, callsBeforeRetry);
+    const unknownAction = await ctx.api('GET', `/api/social/actions/${timedOut.json().error.details.actionId}?accountId=${accountId}`);
+    assert.equal(unknownAction.json().action.status, 'unknown');
+    const localRow = (ctx.bridge as any).db.prepare('SELECT remote_applied FROM friend_request_rejections WHERE account_id = ? AND request_id = ?').get(accountId, 'req-timeout');
+    assert.equal(localRow, undefined);
+    const list = await ctx.api('GET', `/api/friend-requests?accountId=${accountId}`);
+    assert.equal(list.json().items.some((item: any) => item.id === 'req-remote'), false);
+    assert.equal(list.json().items.some((item: any) => item.id === 'req-timeout'), true);
+  } finally {
+    await sidecar.close();
+    await ctx.close();
+  }
+});
+
 test('朋友圈：发布/评论幂等审计、结果未知不盲重试、媒体与文章代理、下载与通知', async () => {
   const { sidecar, ctx, accountId } = await setup();
   try {

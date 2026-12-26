@@ -52,7 +52,7 @@ const IDEMPOTENT_ACTION_KEYS = new Set([
 ]);
 
 const UNCERTAIN_ACTIONS = new Set([
-  'friend-requests:accept', 'friend-requests:send',
+  'friend-requests:accept', 'friend-requests:send', 'friend-requests:reject',
   'moments:comment', 'moments:post', 'moments:delete',
   'groups:create', 'groups:rename', 'groups:leave', 'groups:announce', 'groups:members-add', 'groups:members-remove',
 ]);
@@ -147,6 +147,8 @@ export class SocialService {
       contacts: raw.contacts === true,
       contactLabels: raw.contactLabels === true,
       friendRequests: raw.friendRequests === true,
+      friendRequestRemoteReject: raw.friendRequestRemoteReject === true,
+      friendRequestRemoteCancel: raw.friendRequestRemoteCancel === true,
       moments: raw.moments === true,
       groups: raw.groups === true,
       events: Array.isArray(raw.events) ? raw.events : [],
@@ -277,13 +279,25 @@ export class SocialService {
       const result = await this.call(account, 'friend-requests', action, { ...payload, idempotencyKey });
       const peerId = typeof (result as any).peerId === 'string' ? (result as any).peerId : null;
       const finishedAt = this.clock.now();
+      // 只有 sidecar 报告真实远端提交（补丁协议 verifyuser opcode 4）时才标记 remoteRejected；
+      // stock 上游本地清理或 cancel/ignore 永远为 false，绝不把本地隐藏伪装成远端成功。
+      const remoteRejected = action === 'reject' && result.remoteApplied === true && result.remoteRejected === true;
+      const remoteApplied = remoteRejected ? 1 : 0;
       this.db.prepare(`
         INSERT INTO friend_request_rejections (account_id, request_id, peer_id, expected_version, rejected_at, remote_applied)
-        VALUES (?, ?, ?, ?, ?, 0)
+        VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(account_id, request_id) DO UPDATE SET peer_id = excluded.peer_id,
-          expected_version = excluded.expected_version, rejected_at = excluded.rejected_at, remote_applied = 0
-      `).run(account.id, requestId, peerId, expectedVersion, finishedAt);
-      const finalResult = { ...result, requestId, remoteApplied: false, remoteRejected: false, remoteCanceled: false, localOnly: true, action };
+          expected_version = excluded.expected_version, rejected_at = excluded.rejected_at, remote_applied = excluded.remote_applied
+      `).run(account.id, requestId, peerId, expectedVersion, finishedAt, remoteApplied);
+      const finalResult = {
+        ...result,
+        requestId,
+        remoteApplied: remoteRejected,
+        remoteRejected,
+        remoteCanceled: false,
+        localOnly: !remoteRejected,
+        action,
+      };
       this.db.prepare("UPDATE social_actions SET status = 'completed', result_json = ?, updated_at = ? WHERE id = ?")
         .run(JSON.stringify(finalResult), finishedAt, actionId);
       this.events.emit('social', { accountId: account.id, domain: 'friend-requests', action, actionId, status: 'completed' });
@@ -291,9 +305,11 @@ export class SocialService {
     } catch (error) {
       const code = error instanceof ProtocolCapabilityError ? error.code : 'invalid';
       const message = error instanceof Error ? error.message : String(error);
-      this.db.prepare("UPDATE social_actions SET status = 'failed', error_code = ?, error_message = ?, updated_at = ? WHERE id = ?")
-        .run(code, message.slice(0, 1000), this.clock.now(), actionId);
-      throw new AppError(statusForCode(code), code, message, { actionId, status: 'failed' });
+      const uncertain = action === 'reject' && isUncertainCode(code);
+      const status = uncertain ? 'unknown' : 'failed';
+      this.db.prepare('UPDATE social_actions SET status = ?, error_code = ?, error_message = ?, updated_at = ? WHERE id = ?')
+        .run(status, code, message.slice(0, 1000), this.clock.now(), actionId);
+      throw new AppError(statusForCode(code), code, message, { actionId, status, outcomeUnknown: uncertain });
     }
   }
 
