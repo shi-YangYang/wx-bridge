@@ -9,7 +9,10 @@ import type { Account } from '../domain/types.js';
 import type { AccountService } from './accounts.js';
 import type { EventBus } from './events.js';
 
-export type SocialDomain = 'contacts' | 'contact-labels' | 'friend-requests' | 'moments' | 'groups';
+export type SocialDomain = 'contacts' | 'contact-labels' | 'friend-requests' | 'moments' | 'groups'
+  | 'native/me' | 'native/favorites' | 'native/transfers' | 'native/miniprogram' | 'native/account-operations';
+
+export const NATIVE_EXTENSION_DOMAINS = ['me', 'favorites', 'transfers', 'miniprogram', 'account-operations'] as const;
 export type SocialAction = string;
 
 interface ActionRow {
@@ -43,18 +46,29 @@ const READ_ACTIONS: Record<SocialDomain, Set<string>> = {
   'friend-requests': new Set(['list', 'get']),
   moments: new Set(['list', 'get', 'status', 'article', 'media', 'download', 'notices']),
   groups: new Set(['list', 'find', 'lookup', 'get', 'search', 'refresh', 'sync', 'members-list', 'members-get', 'pins-list', 'qr-code']),
+  'native/me': new Set(['get', 'qr']),
+  'native/favorites': new Set(['list', 'get', 'tags', 'article']),
+  'native/transfers': new Set(['list']),
+  'native/miniprogram': new Set(['info']),
+  'native/account-operations': new Set(['get']),
 };
 
 const IDEMPOTENT_ACTION_KEYS = new Set([
   'friend-requests:accept', 'friend-requests:send',
   'moments:comment', 'moments:post',
   'groups:create', 'groups:rename', 'groups:leave', 'groups:announce', 'groups:members-add', 'groups:members-remove',
+  'native/me:set', 'native/me:qr-reset',
+  'native/favorites:remove', 'native/favorites:star', 'native/favorites:set-tags', 'native/favorites:tags-rename', 'native/favorites:tags-remove',
+  'native/account-operations:cancel',
 ]);
 
 const UNCERTAIN_ACTIONS = new Set([
   'friend-requests:accept', 'friend-requests:send', 'friend-requests:reject',
   'moments:comment', 'moments:post', 'moments:delete',
   'groups:create', 'groups:rename', 'groups:leave', 'groups:announce', 'groups:members-add', 'groups:members-remove',
+  'native/me:set', 'native/me:qr-reset',
+  'native/favorites:remove', 'native/favorites:star', 'native/favorites:set-tags', 'native/favorites:tags-rename', 'native/favorites:tags-remove',
+  'native/account-operations:cancel',
 ]);
 
 function parseJson<T>(value: unknown, fallback: T): T {
@@ -85,7 +99,7 @@ function statusForCode(code: string): number {
 
 /**
  * 社交域服务：联系人、好友申请、朋友圈、群组。
- * 读操作直通 sidecar；写操作先落 social_actions 审计与幂等记录，再调用 sidecar，保留上游的“结果未知”状态。
+ * 读操作直通 sidecar；写操作先落 social_actions 审计与幂等记录，再调用 sidecar，保留原生内核的“结果未知”状态。
  */
 export class SocialService {
   constructor(
@@ -152,6 +166,7 @@ export class SocialService {
       moments: raw.moments === true,
       groups: raw.groups === true,
       events: Array.isArray(raw.events) ? raw.events : [],
+      nativeExtensions: raw.nativeExtensions && typeof raw.nativeExtensions === 'object' ? raw.nativeExtensions : null,
     };
   }
 
@@ -204,7 +219,7 @@ export class SocialService {
           return { ...(parseJson<Record<string, unknown>>(existing.result_json, {})), actionId: existing.id, replayed: true };
         }
         if (existing.status === 'unknown') {
-          throw new AppError(409, existing.error_code || 'outcome_unknown', '上次操作结果未知，请先核对上游状态后再决定是否重试', {
+          throw new AppError(409, existing.error_code || 'outcome_unknown', '上次操作结果未知，请先核对原生内核状态后再决定是否重试', {
             actionId: existing.id, status: 'unknown',
           });
         }
@@ -280,7 +295,7 @@ export class SocialService {
       const peerId = typeof (result as any).peerId === 'string' ? (result as any).peerId : null;
       const finishedAt = this.clock.now();
       // 只有 sidecar 报告真实远端提交（补丁协议 verifyuser opcode 4）时才标记 remoteRejected；
-      // stock 上游本地清理或 cancel/ignore 永远为 false，绝不把本地隐藏伪装成远端成功。
+      // 旧版内核本地清理或 cancel/ignore 永远为 false，绝不把本地隐藏伪装成远端成功。
       const remoteRejected = action === 'reject' && result.remoteApplied === true && result.remoteRejected === true;
       const remoteApplied = remoteRejected ? 1 : 0;
       this.db.prepare(`
@@ -339,7 +354,7 @@ export class SocialService {
   }
 
   private targetId(domain: SocialDomain, action: string, payload: Record<string, unknown>): string | null {
-    const id = payload.id ?? payload.requestId ?? payload.messageId ?? payload.pinId;
+    const id = payload.id ?? payload.requestId ?? payload.messageId ?? payload.pinId ?? payload.operationId ?? payload.tagId;
     if (id !== undefined && id !== null && String(id).trim()) return String(id).trim();
     if (domain === 'groups' && action === 'create' && Array.isArray(payload.members)) return null;
     return null;
@@ -379,6 +394,9 @@ export class SocialService {
   }
 
   private timeoutFor(domain: SocialDomain, action: string): number {
+    if (domain === 'native/favorites' && ['remove', 'set-tags'].includes(action)) return 100_000;
+    if (domain === 'native/favorites' && action === 'article') return 70_000;
+    if (domain.startsWith('native/') && (action === 'cancel' || action === 'qr-reset' || action === 'star' || action === 'tags-rename' || action === 'tags-remove')) return 55_000;
     if (domain === 'moments' && (action === 'post' || action === 'download')) return 130_000;
     if (domain === 'moments' && (action === 'media' || action === 'article')) return 70_000;
     if (domain === 'groups' && ['create', 'members-add', 'members-remove', 'announce', 'qr-code'].includes(action)) return 70_000;

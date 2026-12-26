@@ -16,7 +16,7 @@ h1{font-size:21px;margin:0 0 4px}p.sub{margin:0 0 18px;color:#557067;font-size:1
 .done .qrwrap{display:none}
 .badge{display:inline-block;font-size:11px;background:#e8f4ec;color:#0b6e52;border-radius:999px;padding:3px 9px;margin-left:6px;vertical-align:middle}
 </style></head><body><div class="card" id="card">
-<h1>wx-bridge 登录 <span class="badge">wx-bridge CLI · Agent WeChat 原生协议</span></h1>
+<h1>wx-bridge 登录 <span class="badge">wx-bridge CLI · wx-bridge 原生内核 原生协议</span></h1>
 <p class="sub">这是本机一次性登录页，仅在本次扫码期间可访问；登录成功后会把设备信任保存到本机，之后用 wx-bridge up 即可恢复，不必重复扫码。</p>
 <div class="qrwrap"><img id="qr" alt="微信登录二维码"></div>
 <div id="status">正在加载登录二维码…</div>

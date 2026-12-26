@@ -34,7 +34,7 @@ export async function ensureAgent(config) {
   }
   if (!fs.existsSync(config.wxBin)) {
     throw new Error(
-      `未找到 Agent WeChat wx：${config.wxBin}\n请先运行 bash scripts/install-agent-wechat.sh，或设置 WX_BRIDGE_WX_BIN。`,
+      `未找到 wx-bridge 原生内核 wx：${config.wxBin}\n请先运行 bash scripts/install-wx-bridge-native.sh，或设置 WX_BRIDGE_WX_BIN。`,
     );
   }
   try {
@@ -78,7 +78,7 @@ export async function ensureSidecar(config) {
       // 继续尝试新启动
     }
   }
-  const script = path.join(REPO_ROOT, 'sidecars', 'agent_wechat', 'agent_wechat_sidecar.py');
+  const script = path.join(REPO_ROOT, 'sidecars', 'native_core', 'native_core_sidecar.py');
   if (!fs.existsSync(script)) throw new Error(`未找到 sidecar 脚本：${script}`);
   const python = process.env.WX_BRIDGE_PYTHON || 'python3';
   const pid = spawnDetached(
@@ -163,7 +163,7 @@ export async function ensureCore(config) {
       WX_BRIDGE_LOCAL_WX_BIN: config.wxBin,
       WX_BRIDGE_LOCAL_AGENT_URL: config.agent.url,
       WX_BRIDGE_LOCAL_AGENT_TOKEN_FILE: config.agent.tokenFile,
-      WX_BRIDGE_LOCAL_SIDECAR_SCRIPT: path.join(REPO_ROOT, 'sidecars', 'agent_wechat', 'agent_wechat_sidecar.py'),
+      WX_BRIDGE_LOCAL_SIDECAR_SCRIPT: path.join(REPO_ROOT, 'sidecars', 'native_core', 'native_core_sidecar.py'),
       WX_BRIDGE_LOCAL_PYTHON: process.env.WX_BRIDGE_PYTHON || 'python3',
       ...(reverseWs ? { WX_BRIDGE_ONEBOT_REVERSE_WS: reverseWs } : {}),
       WX_BRIDGE_LOG_LEVEL: process.env.WX_BRIDGE_LOG_LEVEL || 'warn',

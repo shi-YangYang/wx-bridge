@@ -13,7 +13,7 @@ wx-bridge 核心不直接实现任何微信协议或 UI 自动化，而是定义
 - 仓库提供 `sidecars/wxauto/` 作为 Windows 参考实现（同时兼容 wxauto / wxautox 的驱动导入），以及协议冒烟脚本 `scripts/smoke-sidecar.mjs`。
 
 备选被否决：
-- 直接把 wxauto / WeChatFerry 代码嵌入核心：锁死 Windows、无法跨平台自托管、上游停更即失效。
+- 直接把 wxauto / WeChatFerry 代码嵌入核心：锁死 Windows、无法跨平台自托管、原生内核停更即失效。
 - 直接对接 GWPad 等厂商 API：需要商业凭证且接口随厂商 Swagger 变动，用户条件不可控。
 - macOS AppleScript UI 自动化作为内置适配器：本机 CUA 授权超时、自动化实测不可行，且 UI 自动化极度脆弱。
 

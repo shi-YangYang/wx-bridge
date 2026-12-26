@@ -1,11 +1,11 @@
 # Sidecar Protocol v1
 
-wx-bridge 核心不直接实现微信协议。**sidecar** 是运行在微信所在环境中的小服务，负责登录、收消息、发消息；核心服务作为 HTTP 客户端主动连接 sidecar。本协议版本为 `v1`，当前原生协议适配器见 [`sidecars/agent_wechat/`](../sidecars/agent_wechat/)。
+wx-bridge 核心不直接实现微信协议。**sidecar** 是运行在微信所在环境中的小服务，负责登录、收消息、发消息；核心服务作为 HTTP 客户端主动连接 sidecar。本协议版本为 `v1`，当前原生协议适配器见 [`sidecars/native_core/`](../sidecars/native_core/)。
 
 - 传输：HTTP/1.1 + Server-Sent Events（SSE）。
 - 认证：可选 Bearer。账号配置里的 `adapterConfig.apiKey` 会作为 `Authorization: Bearer <apiKey>` 发送到 sidecar：`/health`、`/events`、`/messages`、`/media`、`/avatar`，以及可选的 `/stickers`、`/stickers/preview`、`/chats`、`/group-members`、`/messages/recall`。
 - 编码：JSON UTF-8；时间戳为 Unix 毫秒。
-- 核心侧实现：`server/src/adapters/sidecar.ts`；协议级测试：`server/test/sidecar.test.ts`、`sidecars/agent_wechat/test_sidecar.py`。
+- 核心侧实现：`server/src/adapters/sidecar.ts`；协议级测试：`server/test/sidecar.test.ts`、`sidecars/native_core/test_sidecar.py`。
 
 ## 1. 端点
 
@@ -19,7 +19,7 @@ wx-bridge 核心不直接实现微信协议。**sidecar** 是运行在微信所�
 {
   "ok": true,
   "version": "1.1",
-  "driver": "agent-wechat",
+  "driver": "native-core",
   "account": { "wxid": "wxid_xxx", "nickname": "小桥" },
   "capabilities": { "contacts": true, "contactLabels": true, "friendRequests": true, "moments": true, "groups": true, "events": ["friend_request.updated", "moment_feed.updated", "moment_notice.committed"] }
 }
@@ -119,7 +119,7 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 **原生适配器消息映射（type 49 appMessageType）**：`57`（引用回复）→ `kind=text`，正文在 `content`，引用发送者与引用内容在 `meta.quote`；`6`（文件）→ `kind=file`，`content=[文件]`，下载时经 `/media` 返回真实文件名与类型并缓存到 `meta.file`；`19`（合并转发的聊天记录）→ `kind=chat_history`，`meta.chatHistory={title,items:[{kind,senderName,text,sentAt?}],truncated,count?}`。type 47 表情包 → `kind=sticker`，`content=[表情]`。其他未知 type 49 归为 `other`。
 - 其他 `kind`（如 `other`）返回 `unsupported`。
 - 媒体发送超时：核心对媒体请求的 fetch 超时 45 秒，sidecar 对媒体的 `wx` 子进程超时最少 30 秒（`--command-timeout` 更大时取其值，最大 45 秒）。
-- `requestId` 复用：核心使用 outbox 记录 ID 作为同一条任务的 `requestId`，重试时保持不变；sidecar 将它作为 `wx --idempotency-key`。因此网络超时/5xx 重试不会在 Agent WeChat daemon 侧产生重复消息；新的独立消息使用新的 outbox ID。
+- `requestId` 复用：核心使用 outbox 记录 ID 作为同一条任务的 `requestId`，重试时保持不变；sidecar 将它作为 `wx --idempotency-key`。因此网络超时/5xx 重试不会在 wx-bridge 原生内核 daemon 侧产生重复消息；新的独立消息使用新的 outbox ID。
 
 成功响应（HTTP 200）：
 
@@ -188,15 +188,30 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 
 ### 社交扩展端点（协议 1.1，向后兼容 v1）
 
-统一请求格式为 `POST /contacts`、`POST /contact-labels`、`POST /friend-requests`、`POST /moments`、`POST /groups`，请求体 `{ "action": "<白名单动作>", "payload": {...} }`，成功统一返回 `{ "ok": true, "action": "...", "result": {...} }`；错误保留上游 daemon 原始 `error.code`（如 `contact_request_not_actionable`、`stale_contact_request`、`moment_post_uncertain`、`moment_media_unavailable`、`forbidden`、`unsupported`），sidecar 不重试写操作、不吞掉“结果未知”。显式 action 白名单由 `sidecars/agent_wechat/social.py` 构造 argv，**不提供任意命令透传**。
+统一请求格式为 `POST /contacts`、`POST /contact-labels`、`POST /friend-requests`、`POST /moments`、`POST /groups`，请求体 `{ "action": "<白名单动作>", "payload": {...} }`，成功统一返回 `{ "ok": true, "action": "...", "result": {...} }`；错误保留原生内核 daemon 原始 `error.code`（如 `contact_request_not_actionable`、`stale_contact_request`、`moment_post_uncertain`、`moment_media_unavailable`、`forbidden`、`unsupported`），sidecar 不重试写操作、不吞掉“结果未知”。显式 action 白名单由 `sidecars/native_core/social.py` 构造 argv，**不提供任意命令透传**。
 
 | 端点 | 动作（action） | 说明 |
 | --- | --- | --- |
 | `/contacts` | `list / find / get / search / lookup / refresh / sync / set / remove` | `list` 支持 `limit/cursor`，带 `search` 时转 `contacts find`（wx 4.15 的 `contacts list --search` 不过滤）；`find` 按名字/备注/拼音/ID/标签/描述本地匹配；`search` 返回账号绑定的 opaque `recipientRef`；`set` 支持隐私 flags、备注/描述、标签、星标、黑名单、`remarkImage` 路径与 clear 标志；`remove` 解除好友关系保留聊天记录 |
 | `/contact-labels` | `list / refresh / create / rename / delete` | 标签 ID 来自 `list`；重命名/删除接收 `id` 与 `name` |
-| `/friend-requests` | `list / get / accept / send / reject / cancel / ignore / delete-local` | `accept`/`delete-local` 必须带 `expectedVersion`；`accept`/`send` 支持 `chatsOnly`/`hideMyPosts`/`hideTheirPosts` 与 `idempotencyKey`；`reject` 先由 sidecar 实测二进制（`contacts requests reject --help`）：有补丁时调用真实原生 **verifyuser opcode 4**，成功返回 `remoteApplied:true, remoteRejected:true, remoteCanceled:false, localOnly:false, operationId`，失败/未确认不降级成功；stock 无补丁时明确回退 `contacts requests delete` 并返回 `remoteApplied:false, remoteRejected:false, localOnly:true, fallbackReason=upstream_reject_unavailable_local_delete`。`cancel`/`ignore`/`delete-local` 永远仅本地清理（`remoteCanceled:false`），无已证实的撤回原语，绝不伪称远端成功 |
+| `/friend-requests` | `list / get / accept / send / reject / cancel / ignore / delete-local` | `accept`/`delete-local` 必须带 `expectedVersion`；`accept`/`send` 支持 `chatsOnly`/`hideMyPosts`/`hideTheirPosts` 与 `idempotencyKey`；`reject` 先由 sidecar 实测二进制（`contacts requests reject --help`）：有补丁时调用真实原生 **verifyuser opcode 4**，成功返回 `remoteApplied:true, remoteRejected:true, remoteCanceled:false, localOnly:false, operationId`，失败/未确认不降级成功；旧版内核缺失该子命令时明确回退 `contacts requests delete` 并返回 `remoteApplied:false, remoteRejected:false, localOnly:true, fallbackReason=native_core_reject_capability_missing_local_delete`。`cancel`/`ignore`/`delete-local` 永远仅本地清理（`remoteCanceled:false`），无已证实的撤回原语，绝不伪称远端成功 |
 | `/moments` | `list / get / status / read / article / media / download / notices / notices-read / like / unlike / comment / uncomment / post / delete / pin / unpin` | `post` 支持 text/link/article/title/brandType/photoCount/photoCover/cover/card/图片路径列表/视频、`onlyMe`、`visibleTo`/`hiddenFrom`、标签与 `mentions`；`comment`/`post` 支持 `idempotencyKey`；`media` 返回 `{media:{contentBase64,contentType,size}}`；`download` 支持 zip（媒体 Base64）或 dir（`files[]`）与 dryRun；`media` 按文件魔数返回真实 Content-Type（PNG/JPEG/GIF/WebP/MP4/MOV/ZIP） |
-| `/groups` | `list / find / lookup / get / refresh / sync / create / rename / remark / my-name / leave / join-approval / announce / clear-announcement / admins-add / admins-remove / members-add / members-remove / members-list / members-get / pins-list / pins-add / pins-remove / qr-code / save-to-contacts / remove-from-contacts` | `list` 带 `search` 时转 `groups find`；`lookup` 实时取成员名册；`create` 需 2–40 个初始成员；`pin` 使用 saved message ID；`qr-code` 返回图片 media；成员/管理员写入按上游权限执行，不绕过管理员/群主限制 |
+| `/groups` | `list / find / lookup / get / refresh / sync / create / rename / remark / my-name / leave / join-approval / announce / clear-announcement / admins-add / admins-remove / members-add / members-remove / members-list / members-get / pins-list / pins-add / pins-remove / qr-code / save-to-contacts / remove-from-contacts` | `list` 带 `search` 时转 `groups find`；`lookup` 实时取成员名册；`create` 需 2–40 个初始成员；`pin` 使用 saved message ID；`qr-code` 返回图片 media；成员/管理员写入按原生内核权限执行，不绕过管理员/群主限制 |
+
+
+#### 自有内核扩展协议域（Sidecar Protocol 1.1，向后兼容 v1）
+
+统一为 `POST /native/<domain>`，请求体 `{ "action": "<白名单动作>", "payload": {...} }`，成功返回 `{ok:true, action, result}`，错误保留内核原始 `error.code`。核心对应通用 `POST /api/native/{domain}/{action}`（`accountId` 在 query 或 body，业务字段可放在 `payload` 或平铺），写操作复用 `social_actions` 审计/幂等/未知状态。
+
+| 域 | 动作 | 说明 |
+| --- | --- | --- |
+| `me` | `get / set / qr / qr-reset` | 读取/更新个人资料（昵称、性别、签名、国家/省/市与 clear 标志），读取个人二维码（classic/colorful）或重新签发 |
+| `favorites` | `list / get / tags / article / remove / star / set-tags / tags-rename / tags-remove` | 收藏列表（limit/type/tag/cursor）、详情/标签/公众号文章，删除、星标、增删标签、重命名/删除标签；写操作均需显式调用 |
+| `transfers` | `list` | 仅只读查询未收款转账（direction=sent/received）；不开放自动收款/拒收 |
+| `miniprogram` | `info` | 仅只读查询小程序信息（appId 必须为 `wx`+16 位小写十六进制）；不在控制面下载/解包 |
+| `account-operations` | `get / cancel` | 查询或取消当前账号操作（同步/撤回/转发/联系人/群变更/媒体修复等） |
+
+`/api/native/capabilities` 返回上述域清单与 sidecar 声明的 `nativeExtensions`；真实内核只读验收见 [real-device-test.md](real-device-test.md)。
 
 SSE `social` 事件 `{ "kind": "friend_request.updated|contact.updated|contacts.labels.updated|group.updated|moment_feed.updated|moment_notice.committed|moment_notice.removed|moment_notice.read", "data": {...} }` 转发 daemon 的账号事件，核心触发 `social` 总线事件刷新控制台。协议版本为 `1.1`，新增字段/端点保持 v1 兼容。
 
@@ -228,9 +243,9 @@ SSE `social` 事件 `{ "kind": "friend_request.updated|contact.updated|contacts.
 3. `/events` 保持长连接，建议每 15 秒发送 `: ping` 注释；每条事件以空行结束，`data` 内不能有未转义的换行。
 4. 发送失败时给出最具体的 `error.code`：风控相关务必返回 `risk`，让核心及时熔断，而不是让 sidecar 自己无限重试；同一失败不要再额外发布 SSE `risk`。
 5. 入站消息给出稳定的 `externalId`（例如消息 hash/ID），避免断线重连后重复触发自动回复。
-6. 用 `node scripts/smoke-sidecar.mjs --url http://HOST:PORT --api-key KEY` 做连通性冒烟；无真实微信环境时运行 `cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py` 验证协议适配器。
+6. 用 `node scripts/smoke-sidecar.mjs --url http://HOST:PORT --api-key KEY` 做连通性冒烟；无真实微信环境时运行 `cd sidecars/native_core && python3 -m unittest -v test_sidecar.py` 验证协议适配器。
 
 ## 4. 版本与兼容
 
 - 当前协议 `1.1`（兼容 v1）；字段新增保持向后兼容（核心忽略未知字段）。破坏性变更将使用 `/v2` 前缀或新的协议版本号并在 `CHANGELOG` 记录。
-- 当前适配器 `sidecars/agent_wechat` 已通过 21 项单元测试，并在 macOS arm64 上通过真实 Agent WeChat 账号联调（健康检查、SSE 入站/回声、经 outbox 发送文本/图片/视频，以及表情包列表/PNG 预览/GIF 表情外发与回显）；完整验证记录见 [real-device-test.md](real-device-test.md)。
+- 当前适配器 `sidecars/native_core` 已通过 25 项单元测试，并在 macOS arm64 上通过真实自有原生内核账号联调（健康检查、SSE 入站/回声、经 outbox 发送文本/图片/视频，以及表情包列表/PNG 预览/GIF 表情外发与回显）；完整验证记录见 [real-device-test.md](real-device-test.md)。

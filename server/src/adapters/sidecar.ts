@@ -117,7 +117,10 @@ export class ProtocolCapabilityError extends Error {
   }
 }
 
-const SOCIAL_REQUEST_PATHS = new Set(['/contacts', '/contact-labels', '/friend-requests', '/moments', '/groups']);
+const SOCIAL_REQUEST_PATHS = new Set([
+  '/contacts', '/contact-labels', '/friend-requests', '/moments', '/groups',
+  '/native/me', '/native/favorites', '/native/transfers', '/native/miniprogram', '/native/account-operations',
+]);
 
 /**
  * Sidecar Protocol v1 客户端（核心主动连接 sidecar）：

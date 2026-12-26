@@ -3,7 +3,7 @@
 wx-bridge 由两部分组成：
 
 - **核心服务**：Node.js 24 单进程（HTTP API + 管理控制台静态文件 + SQLite + 调度器），可运行在 macOS / Linux / Windows。
-- **sidecar**：`sidecars/agent_wechat`（Python 标准库）连接 Agent WeChat 原生协议 daemon；核心主动通过 HTTP + SSE 连接它。日常推荐使用 `wx-bridge` CLI 一键管理（见 [cli/README.md](../cli/README.md)）。
+- **sidecar**：`sidecars/native_core`（Python 标准库）连接 wx-bridge 原生内核协议 daemon；核心主动通过 HTTP + SSE 连接它。日常推荐使用 `wx-bridge` CLI 一键管理（见 [cli/README.md](../cli/README.md)）。
 
 ## 1. Docker Compose（推荐用于长期运行）
 
@@ -81,7 +81,7 @@ npm run dev           # 服务端 tsx watch :8787 + Vite :5173（代理 /api 到
   npm test                            # 服务端 node:test（46 项）
   npm run typecheck                   # server + web
   npm run test:cli                                               # CLI 单元与 fake-core 集成测试
-  cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py   # 原生协议 sidecar 单元测试
+  cd sidecars/native_core && python3 -m unittest -v test_sidecar.py   # 原生协议 sidecar 单元测试
   ```
 
 ## 4. 远程访问与反向代理
@@ -132,8 +132,8 @@ server {
 
 ## 5. sidecar 网络与 CLI 管理
 
-默认由 CLI 在本机拉起三层本地服务：Agent WeChat daemon（`127.0.0.1:18990`）、
-agent_wechat sidecar（`127.0.0.1:18991`，Bearer API Key）与 wx-bridge 核心（`127.0.0.1:8789`）。
+默认由 CLI 在本机拉起三层本地服务：wx-bridge 原生内核 daemon（`127.0.0.1:18990`）、
+native_core sidecar（`127.0.0.1:18991`，Bearer API Key）与 wx-bridge 核心（`127.0.0.1:8789`）。
 
 ```bash
 npm run cli -- login     # 首次扫码；之后复用保存的设备信任
@@ -144,7 +144,7 @@ npm run cli -- down      # 停止 CLI 管理的服务
 
 - **同机（推荐）**：保持 `127.0.0.1` 绑定；CLI 自动生成并保存 600 权限 token，sidecar 通过 `--api-key-file` 读取密钥。
 - **跨机 / 远程**：核心经过 HTTP + SSE 连接 sidecar；若必须跨机，只通过 Tailscale/WireGuard 等私有网络并启用 sidecar API Key / TLS 反向代理，不要暴露到公网。
-- sidecar 参数与手动启动方式见 [`sidecars/agent_wechat/README.md`](../sidecars/agent_wechat/README.md)；登录态与数据路径见 [cli/README.md](../cli/README.md)。
+- sidecar 参数与手动启动方式见 [`sidecars/native_core/README.md`](../sidecars/native_core/README.md)；登录态与数据路径见 [cli/README.md](../cli/README.md)。
 
 ## 6. 备份、恢复与升级
 

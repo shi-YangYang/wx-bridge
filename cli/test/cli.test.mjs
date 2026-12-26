@@ -107,7 +107,7 @@ test('loadConfig：在私有目录创建配置和 600 secret，重复加载保�
   assert.ok(first.secrets.agentToken.startsWith('aw_'));
   assert.ok(first.secrets.adminToken.startsWith('br_'));
   assert.ok(first.secrets.sidecarKey.startsWith('sc_'));
-  assert.equal(first.config.wxBin, path.join(first.paths.dataDir, 'agent-wechat', 'wx'));
+  assert.equal(first.config.wxBin, path.join(first.paths.dataDir, 'native-core', 'wx'));
   assert.equal(first.config.sidecar.url, 'http://127.0.0.1:18991');
   const second = loadConfig({ env, home: root, create: true });
   assert.equal(second.secrets.agentToken, first.secrets.agentToken);

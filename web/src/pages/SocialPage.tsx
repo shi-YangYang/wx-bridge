@@ -244,12 +244,12 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
                 <div className="wb-social-row-actions">
                   {incoming && item.actionable ? <Button type="primary" size="small" onClick={() => { setAccepting(item); setPrivacy({ chatsOnly: false, hideMyPosts: false, hideTheirPosts: false }); }}>同意</Button> : null}
                   {incoming && item.actionable ? (
-                    <Popconfirm title={remoteReject ? '真实拒绝这条好友申请？' : '拒绝这条好友申请？'} description={remoteReject ? '将通过原生协议 verifyuser opcode 4 向微信服务端提交真实拒绝，成功后清理本地申请。' : '当前上游二进制不支持远端拒绝：此操作只清除本地申请并隐藏，不会向对方发送拒绝通知。'} okText={remoteReject ? '真实拒绝' : '本地拒绝'} cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => rejectMutation.mutateAsync(item)}>
+                    <Popconfirm title={remoteReject ? '真实拒绝这条好友申请？' : '拒绝这条好友申请？'} description={remoteReject ? '将通过原生协议 verifyuser opcode 4 向微信服务端提交真实拒绝，成功后清理本地申请。' : '当前原生内核二进制不支持远端拒绝：此操作只清除本地申请并隐藏，不会向对方发送拒绝通知。'} okText={remoteReject ? '真实拒绝' : '本地拒绝'} cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => rejectMutation.mutateAsync(item)}>
                       <Button size="small" danger loading={rejectMutation.isPending}>拒绝</Button>
                     </Popconfirm>
                   ) : null}
                   {!incoming && item.actionable ? (
-                    <Popconfirm title="取消这条申请跟踪？" description="上游不支持远端撤回申请，此操作仅清理本地记录。" okText="本地取消" cancelText="保留" onConfirm={() => cancelMutation.mutateAsync(item)}>
+                    <Popconfirm title="取消这条申请跟踪？" description="原生内核不支持远端撤回申请，此操作仅清理本地记录。" okText="本地取消" cancelText="保留" onConfirm={() => cancelMutation.mutateAsync(item)}>
                       <Button size="small" loading={cancelMutation.isPending}>取消</Button>
                     </Popconfirm>
                   ) : null}

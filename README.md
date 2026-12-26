@@ -20,7 +20,7 @@ English | [简体中文](README.zh-CN.md)
 
 > **Status · v0.1.0**
 >
-> - Automated tests: 99 core, 13 CLI, 21 native sidecar; `npm run typecheck` and `npm run build` pass.
+> - Automated tests: 102 core, 13 CLI, 25 native sidecar; `npm run typecheck` and `npm run build` pass.
 > - Verified on a real WeChat account on macOS arm64: QR login, governed outbound through `outbox → Governor → sidecar`, echo ingestion, a real private inbound message triggering an auto-reply, CLI sends and login reuse across restarts, read-only OneBot v11 calls, image/file delivery and multimodal Agent follow-ups. Full checklist and steps: [docs/real-device-test.md](docs/real-device-test.md).
 > - Not yet verified on a real account: group @ mention/command triggers, offline/reconnect/circuit-breaker/session-expiry drills, in-chat slash commands, OneBot-triggered outbound to a real contact, and Agent replies triggered by a real inbound message from another account. These are covered by automated tests only.
 > - Anti-ban rules are heuristics based on rate and behaviour pacing and **cannot guarantee** an account will not be restricted; see [docs/anti-ban.md](docs/anti-ban.md).
@@ -28,13 +28,13 @@ English | [简体中文](README.zh-CN.md)
 ## What it does
 
 - **One governed outbound path** — rule replies, commands, Agent replies/tool calls and CLI/API/console sends all pass through `outbox → SendScheduler → SendGovernor → sidecar`. Rate limits, reply windows and minimum gaps, quiet hours, warm-up ramp, duplicate/broadcast guards, a risk circuit breaker (1h → 4h → 16h → 24h) and manual pause are decided before delivery and leave an auditable reason.
-- **Server-side Agent** — built-in `AgentService` with OpenAI-compatible / DeepSeek Chat Completions and a deterministic mock provider. Per-conversation sessions and run history are persisted; 31 tools by default (32 with `bash`) cover DSH-style file/web tools and `wx_*` tools, including `wx_social_capabilities`, `wx_contacts`, `wx_contact_labels`, `wx_friend_requests`, `wx_moments` and `wx_groups` for contacts, friend requests, Moments and groups. Inbound text, images, files, voice, video, stickers and forwarded chat history are accepted; images are sent as `image_url` and recent images are replayed on text-only follow-ups.
-- **Social extensions** — Sidecar Protocol v1.1 and the core add complete contacts/labels, friend requests, Moments and group workflows: explicit action allowlists at `/contacts`, `/contact-labels`, `/friend-requests`, `/moments`, `/groups`; corresponding `/api/contacts*`, `/api/friend-requests*`, `/api/moments*`, `/api/groups*` routes; Agent tools (`wx_social_capabilities`, `wx_contacts`, `wx_contact_labels`, `wx_friend_requests`, `wx_moments`, `wx_groups`); and a four-tab Social console. Writes are audited in `social_actions` with idempotency keys and `unknown` outcome handling, and social SSE events refresh the UI. Friend rejection is now real: the repository ships an upstream patch ([0001-contact-request-native-reject.patch](patches/agent-wechat/0001-contact-request-native-reject.patch)) and [patch build script](scripts/build-agent-wechat-patched.sh) that add native verifyuser **opcode 4** reject; the sidecar probes the binary, calls the patched CLI when available and reports true `remoteApplied`/`remoteRejected`, while stock binaries fall back to local delete with explicit `localOnly:true, remoteRejected:false, fallbackReason`. `cancel`/`ignore` remain local-only (`remoteCanceled:false`) because no verified withdraw primitive exists; evidence and probe methodology are in [docs/upstream-protocol-probe.md](docs/upstream-protocol-probe.md).
+- **Server-side Agent** — built-in `AgentService` with OpenAI-compatible / DeepSeek Chat Completions and a deterministic mock provider. Per-conversation sessions and run history are persisted; 32 tools by default (33 with `bash`) cover DSH-style file/web tools and `wx_*` tools, including `wx_social_capabilities`, `wx_contacts`, `wx_contact_labels`, `wx_friend_requests`, `wx_moments`, `wx_groups` and `wx_native_protocol` for contacts, friend requests, Moments, groups, profile, favorites, transfers, mini programs and account operations. Inbound text, images, files, voice, video, stickers and forwarded chat history are accepted; images are sent as `image_url` and recent images are replayed on text-only follow-ups.
+- **Social extensions** — Sidecar Protocol v1.1 plus the core ship complete contacts/labels, friend requests, Moments and groups workflows with explicit action allowlists, admin APIs, Agent tools and the four-tab Social console. Writes are audited in `social_actions` with idempotency keys and `unknown` handling; uncertain remote submissions are never blindly retried, and SSE `social` events refresh the UI. Friend rejection is executed by our native core with `verifyuser opcode 4`: only a confirmed accepted reply becomes `remoteRejected:true` / `remote_applied=1`; a legacy binary without the capability falls back explicitly to local deletion. Cancel/ignore stay local-only.
 - **Reply management** — Agent Settings uses one flat canvas with a compact scope/status/model summary and two sections: an immediately saved Auto Reply switch and an explicitly saved Prompt & Model form. Unsaved changes surface only in the topbar as `未保存 / 放弃 / 保存修改`, discard asks for confirmation, and leaving with unsaved edits is guarded. Reply Management lists the effective state for every conversation with per-chat `follow global / on / off` controls, search and bulk actions. Overrides live in SQLite `agent_reply_overrides`; since v15 the first message of a new private chat or group seeds an explicit `off` override (closed by default), while existing chats and explicit choices stay untouched. Legacy rule fallback follows the same precedence.
-- **WeChat message fidelity** — the Python standard-library sidecar talks to an MIT-licensed Agent WeChat `wx` native daemon (stock install pinned to v4.15.0; the native-reject patched build is based on v4.16.0 via `scripts/build-agent-wechat-patched.sh`). Quote replies, @ mentions, images/files/voice/video/stickers, merged chat history, Official Account/web link share cards (`kind=link`: source, title, description and external URL), recall and group-member lookup are supported. Inbound media is copied immediately into the project data directory under `media/inbound/` by `MediaArchiveService`, and media downloaded while viewing is cached too, so a later WeChat recall or expiry no longer removes the original message or attachment. Recall events only merge `meta.recall` onto the original row and show a “已撤回” marker while preserving its body, kind and archived attachment; legacy `[Link]` text rows from older sidecars are also upgraded to share cards by the frontend. Type 10000/10002 notices render as centered system messages, and WeChat emoji shortcodes such as `[旺柴]` and `[得意]` render as inline color emoji.
-- **Management console** — React 19 + Ant Design SPA with beUI motion components vendored from the public registry. A compact topbar carries route context and page actions; the right-hand canvas fills the whole area beside the sidebar and below the topbar edge to edge with consistent inner padding. It includes Overview, a unified Messages timeline, Outbox, Accounts, Agent Settings, Reply Management and Risk Center. Accounts support editing the display name and built-in sending strategy. Agent Settings is a single-column canvas instead of an inner two-column sidebar. Clicking message images, stickers or Outbox image thumbnails opens beUI `ImageViewer` (`morphing-lightbox`) as a dimmed lightbox with zoom, mask and Esc close — never a new browser tab. Reply Management stays a single full-width table; Outbox accepts image/file/voice/video uploads with previews and a custom HTTP Range video player. The Social page exposes friend requests, contacts/labels, Moments (feed, pinned filter, masked media preview, publish text/link/article/images/video with visibility and mentions, like/comment/delete comment/delete/pin/download/notices/articles) and groups (list/find/lookup via API and tools, create, members, admins, announcements, pins, approval, QR, leave, remarks, sync).
+- **WeChat message fidelity & owned native core** — the Python standard-library sidecar talks to our in-repo native protocol kernel `native-core` (Rust product `wx-bridge-native`, built from source by `scripts/build-native-core.sh`; protocol, CLI and daemon are maintained in this repository, with required MIT attribution in `native-core/LICENSE`). Message direction follows sender identity: messages whose `senderId` equals the account `wxid` — including phone-sent messages — are canonical `direction=out`; schema v17 repairs historical rows. Quote replies, @ mentions, media, stickers, merged chat history, share links, recall and archiving remain supported.
+- **Management console** — React 19 + Ant Design SPA with beUI motion components and a full-width, line-separated canvas. It includes Overview, unified Messages, Outbox, Accounts, Agent Settings, Reply Management, Risk Center and the Social tabs (requests / contacts / Moments / groups). Conversation previews, overview rows and bubbles all classify outgoing messages through the same sender-identity rule, so phone-sent messages show as “发出/我：” and align to the right. Moments now use a multi-column masonry flow: every card grows naturally with its content, images sit on a transparent background without fixed-height frames, full images fall back to thumbnails and then to a compact transparent placeholder, and valid images still open in the beUI lightbox.
 - **Open integrations** — `/api/v1` Bot API (bearer tokens, idempotency keys), `message.inbound` / `risk.triggered` webhooks (HMAC-SHA256, backoff retries, persistent delivery records), and a built-in OneBot v11 gateway (HTTP API, forward/reverse WebSocket, numeric ID mapping and governed send actions).
-- **Local-first storage** — Node.js 24 + TypeScript + Fastify 5 with built-in `node:sqlite` (WAL, foreign keys, schema version 16). Messages, rules, queue, risk events, user profiles/memories, Agent sessions, webhook deliveries and social action audit/local friend-request rejection records stay in local SQLite, with inbound attachments archived under `dataDir/media/inbound/`; no external database is required.
+- **Local-first storage** — Node.js 24 + TypeScript + Fastify 5 with built-in `node:sqlite` (WAL, foreign keys, schema version 17). Core data stays in local SQLite; the native kernel and login data live under `~/.local/share/wx-bridge/native-core/`, runtime state under `~/.local/state/wx-bridge/`, with no external database.
 
 ## Architecture and constraints
 
@@ -55,7 +55,7 @@ CLI (cli/) / console (web/) / Bot API / OneBot v11 / Agent API
                      ▼
           Adapter.send ─▶ Sidecar Protocol v1
                      │
-   sidecars/agent_wechat ─▶ Agent WeChat wx daemon ─▶ WeChat
+   sidecars/native_core ─▶ wx-bridge Native Core daemon ─▶ WeChat
 ```
 
 - **Single outbound path**: rule replies, command replies, Agent final replies, Agent `wx_send_message`/`wx_send_image`/`wx_send_file`/`wx_send_voice`/`wx_send_video` tool calls, CLI/API/Bot API/console sends (including images/files/voice/video and separately queued captions) all enter `outbox → SendScheduler → SendGovernor → adapter`; neither adapters nor routes send directly.
@@ -65,7 +65,7 @@ CLI (cli/) / console (web/) / Bot API / OneBot v11 / Agent API
 
 ## Quick start
 
-Requires Node.js ≥ 24 and npm (workspaces). The native Agent WeChat path is currently verified on macOS arm64.
+Requires Node.js ≥ 24 and npm (workspaces). The wx-bridge Native Core path is currently verified on macOS arm64.
 
 ### Core + management console
 
@@ -97,14 +97,13 @@ The demo prints the console URL and admin token; press Ctrl+C to stop. It uses o
 ```bash
 npm install
 npm run build
-bash scripts/install-agent-wechat.sh   # first time only: pinned Agent WeChat wx v4.15.0, SHA-256 checked
-bash scripts/build-agent-wechat-patched.sh  # optional: v4.16.0 + native reject patch (Rust/cmake; backs up stock)
+bash scripts/build-native-core.sh   # first build/upgrade: compile and install our in-repo native-core kernel (Rust ≥1.93.1 + cmake)
 npm run cli -- login                   # first run: QR login, device trust is saved
-npm run cli -- status                  # core + Agent WeChat + sidecar + account online
+npm run cli -- status                  # core + native kernel + sidecar + account online
 npm run cli -- down && npm run cli -- up   # subsequent restarts reuse saved login
 ```
 
-CLI configuration, secrets, Agent WeChat login data and runtime state use the XDG private directories `~/.config/wx-bridge`, `~/.local/share/wx-bridge` and `~/.local/state/wx-bridge`. See [cli/README.md](cli/README.md) for all commands (`login`, `up`, `down`, `status`, `send`, `messages`, `chats`, `users`, `rules`, `logs`, `db`, `onebot`). The optional web console remains available through `npm start` or Docker.
+CLI configuration, secrets, native-core login data and runtime state use the XDG private directories `~/.config/wx-bridge`, `~/.local/share/wx-bridge` and `~/.local/state/wx-bridge`. See [cli/README.md](cli/README.md) for all commands (`login`, `up`, `down`, `status`, `send`, `messages`, `chats`, `users`, `rules`, `logs`, `db`, `onebot`). The optional web console remains available through `npm start` or Docker.
 
 ### OneBot v11
 
@@ -148,7 +147,7 @@ docker compose exec wx-bridge cat /data/admin-token.txt
 # open http://127.0.0.1:8787 and sign in with the web password (default 1234); use the token for API/CLI
 ```
 
-Docker runs the core and management console. The native Agent WeChat daemon and CLI run on the host; see [Deployment & operations](docs/deployment.md) for sidecar connectivity (`host.docker.internal`).
+Docker runs the core and management console. The wx-bridge Native Core daemon and CLI run on the host; see [Deployment & operations](docs/deployment.md) for sidecar connectivity (`host.docker.internal`).
 
 ### Real-device verification
 
@@ -180,7 +179,7 @@ Webhook requests carry `X-WxBridge-Signature: sha256=HMAC_SHA256(secret, timesta
 - [Sidecar Protocol v1](docs/sidecar-protocol.md) — build or attach your own sidecar
 - [Deployment & operations](docs/deployment.md) — Docker, systemd, reverse proxy, backups, troubleshooting
 - [Real-device test runbook](docs/real-device-test.md) — executed/unexecuted checks, steps and recording template
-- [Agent WeChat native protocol sidecar](sidecars/agent_wechat/README.md) — pinned MIT Rust protocol daemon, install/QR login and adapter guide
+- [Owned native protocol kernel](docs/native-core-protocol.md) and [sidecar adapter guide](sidecars/native_core/README.md) — native-core Rust source, extensions, build/probe workflow and QR login
 
 ## Common commands, development and tests
 
@@ -202,14 +201,14 @@ Additional checks and entry points:
 npm run cli -- help    # CLI entry; see cli/README.md
 npm run test:cli       # CLI tests (13 tests)
 npm run smoke:sidecar  # Sidecar Protocol smoke script
-cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py  # native sidecar tests (21 tests)
+cd sidecars/native_core && python3 -m unittest -v test_sidecar.py  # native sidecar tests (21 tests)
 ```
 
-Current automated baseline: 99 server tests + 13 CLI tests + 21 sidecar tests, with `npm run typecheck` and `npm run build` passing. Real WeChat checks are tracked separately in [docs/real-device-test.md](docs/real-device-test.md); automated coverage is not a claim of real-device verification.
+Current automated baseline: 102 server tests + 13 CLI tests + 25 sidecar tests, with `npm run typecheck` and `npm run build` passing. Real WeChat checks are tracked separately in [docs/real-device-test.md](docs/real-device-test.md); automated coverage is not a claim of real-device verification.
 
 The default development branch is `dev`; `main` is the main branch and `origin` is the remote. Local commits use `<type>: <中文说明>` and are not pushed without authorization.
 
-The project follows the SDD governance structure in [AGENTS.md](AGENTS.md) (`constitution/`, `specs/`, `.ai/`). The current spec lives at [`specs/spec-001-wx-bridge-core/`](specs/spec-001-wx-bridge-core/spec.md); later additions (CLI, Agent WeChat native sidecar, self-owned SQLite user directory, user profiles/memories and command system, OneBot v11 gateway, server-side Agent) are documented in this README, [cli/README.md](cli/README.md) and [docs/architecture.md](docs/architecture.md).
+The project follows the SDD governance structure in [AGENTS.md](AGENTS.md) (`constitution/`, `specs/`, `.ai/`). The current spec lives at [`specs/spec-001-wx-bridge-core/`](specs/spec-001-wx-bridge-core/spec.md); later additions (CLI, wx-bridge Native Core native sidecar, self-owned SQLite user directory, user profiles/memories and command system, OneBot v11 gateway, server-side Agent) are documented in this README, [cli/README.md](cli/README.md) and [docs/architecture.md](docs/architecture.md).
 
 ## Contributing & security
 
@@ -221,6 +220,4 @@ The project follows the SDD governance structure in [AGENTS.md](AGENTS.md) (`con
 
 [wx-bridge Proprietary License](LICENSE) © 2026 小洋 / wx-bridge project. All rights reserved.
 
-Third-party components remain under their own licenses: the Agent WeChat daemon downloaded by
-[`scripts/install-agent-wechat.sh`](scripts/install-agent-wechat.sh) is MIT-licensed by its authors
-(see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)); npm dependencies retain their package licenses.
+The initial code in `native-core/` was based on MIT-licensed code; original copyright and permission notices are retained in [`native-core/LICENSE`](native-core/LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). npm dependencies retain their package licenses.

@@ -12,6 +12,7 @@ export const DEFAULT_AGENT_TOOL_NAMES: readonly string[] = [
   'web_fetch',
   'wx_send_message',
   'wx_social_capabilities',
+  'wx_native_protocol',
   'wx_contacts',
   'wx_contact_labels',
   'wx_friend_requests',

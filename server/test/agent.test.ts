@@ -313,7 +313,7 @@ test('Agent LLM 重试：5xx 自动重试后成功，最终只记录一次回复
       calls += 1;
       if (calls === 1) {
         response.writeHead(500, { 'content-type': 'application/json' });
-        response.end(JSON.stringify({ error: 'temporary upstream failure' }));
+        response.end(JSON.stringify({ error: 'temporary provider failure' }));
         return;
       }
       response.writeHead(200, { 'content-type': 'application/json' });

@@ -83,7 +83,7 @@ export class MessageService {
     let content = String(inbound.content ?? '');
     let externalId = inbound.externalId ? String(inbound.externalId) : null;
     // 规范身份：发送者 ID 等于当前账号 wxid 即为本账号发出（手机端发出也一样）。
-    // 上游/旧侧车只按 direction=outgoing 给出的 isSelf 仅作为补充，不再作为唯一依据。
+    // 原生内核/旧侧车只按 direction=outgoing 给出的 isSelf 仅作为补充，不再作为唯一依据。
     const accountRow = this.db.prepare('SELECT wxid FROM accounts WHERE id = ?').get(accountId) as { wxid?: unknown } | undefined;
     const ownWxid = typeof accountRow?.wxid === 'string' ? accountRow.wxid.trim() : '';
     const isSelf = Boolean(inbound.isSelf) || (ownWxid !== '' && senderId === ownWxid);

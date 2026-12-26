@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Bridge } from '../bridge.js';
 import { badRequest, notFound } from '../domain/errors.js';
 import { resolveSendableMedia } from '../services/media.js';
-import type { SocialDomain } from '../services/social.js';
+import { NATIVE_EXTENSION_DOMAINS, type SocialDomain } from '../services/social.js';
 import { accountIdFromQuery, parseBody, queryInt, queryString } from './helpers.js';
 
 const accountIdSchema = z.object({ accountId: z.string().trim().min(1).max(128) });
@@ -25,7 +25,7 @@ function queryAccount(bridge: Bridge, request: FastifyRequest): string {
 function mediaFromResult(raw: Record<string, unknown>): { bytes: Buffer; contentType: string; filename: string } {
   const media = raw.media && typeof raw.media === 'object' ? raw.media as Record<string, unknown> : null;
   if (!media || typeof media.contentBase64 !== 'string' || !media.contentBase64) {
-    throw notFound('media_not_found', '上游没有返回媒体内容');
+    throw notFound('media_not_found', '原生内核没有返回媒体内容');
   }
   return {
     bytes: Buffer.from(media.contentBase64, 'base64'),
@@ -54,6 +54,46 @@ export function registerSocialRoutes(app: FastifyInstance, bridge: Bridge): void
   app.get('/api/social/actions/:id', async (request) => {
     const { id } = request.params as { id: string };
     return { action: bridge.social.getAction(queryAccount(bridge, request), id) };
+  });
+
+
+  // ---------- 自有原生内核扩展协议域（个人资料/收藏/转账/小程序/账户操作） ----------
+  app.get('/api/native/capabilities', async (request) => {
+    const caps = bridge.social.capabilities(queryAccount(bridge, request));
+    return {
+      capabilities: caps,
+      domains: NATIVE_EXTENSION_DOMAINS,
+      describe: {
+        me: 'get / set / qr / qr-reset',
+        favorites: 'list / get / tags / article / remove / star / set-tags / tags-rename / tags-remove',
+        transfers: 'list（只读；不开放自动收款/拒收）',
+        miniprogram: 'info（只读）',
+        'account-operations': 'get / cancel',
+      },
+    };
+  });
+  app.post('/api/native/:domain/:action', async (request) => {
+    const params = request.params as { domain: string; action: string };
+    if (!(NATIVE_EXTENSION_DOMAINS as readonly string[]).includes(params.domain)) {
+      throw notFound('native_domain_not_found', '未知的原生扩展协议域');
+    }
+    if (!/^[a-z][a-z0-9-]{0,39}$/.test(params.action)) {
+      throw badRequest('invalid_native_action', '动作名不合法');
+    }
+    const body = (request.body && typeof request.body === 'object' && !Array.isArray(request.body))
+      ? request.body as Record<string, unknown>
+      : {};
+    const rawPayload = body.payload;
+    if (rawPayload !== undefined && (rawPayload === null || typeof rawPayload !== 'object' || Array.isArray(rawPayload))) {
+      throw badRequest('invalid_native_payload', 'payload 必须是对象');
+    }
+    const payload: Record<string, unknown> = rawPayload ? { ...(rawPayload as Record<string, unknown>) } : {};
+    // 允许直接平铺字段（不含控制字段）作为便捷调用方式。
+    for (const [key, value] of Object.entries(body)) {
+      if (!['accountId', 'payload', 'idempotencyKey'].includes(key) && !(key in payload)) payload[key] = value;
+    }
+    if (typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()) payload.idempotencyKey = body.idempotencyKey;
+    return call(queryAccount(bridge, request), `native/${params.domain}` as SocialDomain, params.action, payload);
   });
 
   // ---------- 联系人 ----------

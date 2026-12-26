@@ -2,23 +2,23 @@
 
 `wx-bridge` 是 wx-bridge 的终端主入口：用一个命令完成扫码登录、保存登录态、启动本地原生协议栈、发消息、看消息、管理自动回复规则和查看日志。
 
-核心服务（Fastify + SQLite，负责 outbox、SendGovernor、规则与消息存储）继续作为本地后台引擎运行；默认不需要打开浏览器控制台。所有**外发**仍必须经过 outbox → Governor → sidecar → Agent WeChat 原生协议。
+核心服务（Fastify + SQLite，负责 outbox、SendGovernor、规则与消息存储）继续作为本地后台引擎运行；默认不需要打开浏览器控制台。所有**外发**仍必须经过 outbox → Governor → sidecar → wx-bridge 原生内核协议。
 
 ```text
 wx-bridge CLI
   ├─ 管理 HTTP API ──▶ wx-bridge core (127.0.0.1:8789)  ← outbox / Governor / SQLite
-  ├─ /health + /api/* ─▶ agent_wechat_sidecar.py (127.0.0.1:18991)
-  └─ wx CLI ─────────▶ Agent WeChat `wx serve` (127.0.0.1:18990) ──▶ 微信
+  ├─ /health + /api/* ─▶ native_core_sidecar.py (127.0.0.1:18991)
+  └─ wx CLI ─────────▶ wx-bridge 原生内核 `wx serve` (127.0.0.1:18990) ──▶ 微信
 ```
 
 ## 快速开始
 
-环境要求：Node.js ≥ 24、Python 3.9+；如果没有安装 Agent WeChat，先运行仓库的安装/校验脚本。
+环境要求：Node.js ≥ 24、Python 3.9+；如果没有安装 wx-bridge 原生内核，先运行仓库的安装/校验脚本。
 
 ```bash
 npm install
 npm run build
-bash scripts/install-agent-wechat.sh     # 已安装可跳过；固定 v4.15.0 并校验 SHA-256
+bash scripts/build-native-core.sh     # 已安装可跳过；固定 v4.15.0 并校验 SHA-256
 
 # 首次登录（终端里会打印本机登录页 URL 与二维码图片路径）
 npm run cli -- login
@@ -33,12 +33,12 @@ npm run cli -- status
 
 `wx-bridge login` 的行为：
 
-1. 需要时启动 Agent WeChat 原生协议 daemon；
+1. 需要时启动 wx-bridge 原生内核协议 daemon；
 2. 先尝试用已保存的设备登录状态恢复（`saved-device`，不要求扫码）；
 3. 如果没有可用登录态，则启动一次性本机登录页并打印 URL，调用 `wx auth login --strategy qr` 展示二维码：
    - 登录页只监听 `127.0.0.1`，本次扫码期间可刷新/收藏书签；
    - 二维码 PNG 保存到配置的登录目录（默认 `~/.local/state/wx-bridge/login/qr.png`，自动刷新时生成 `qr-1.png` 等）；
-   - 手机确认后，Agent WeChat 会把设备信任与账号数据保存到 `~/.local/share/wx-bridge/agent-wechat/data`；
+   - 手机确认后，wx-bridge 原生内核会把设备信任与账号数据保存到 `~/.local/share/wx-bridge/native-core/data`；
 4. 启动 sidecar 与核心服务（若尚未运行）；
 5. 自动创建或更新 wx-bridge 的 sidecar 账号，等待上线。
 
@@ -57,7 +57,7 @@ npm run cli -- down    # 停止由 CLI 启动的服务
 | 命令 | 说明 |
 | --- | --- |
 | `wx-bridge login [--force-qr] [--timeout 900]` | 恢复或扫码登录，并确保 sidecar、核心、账号在线；`--force-qr` 强制重新扫码。 |
-| `wx-bridge up` / `start` | 启动 Agent WeChat daemon、sidecar、核心，并创建/更新 sidecar 账号（不重新扫码）。 |
+| `wx-bridge up` / `start` | 启动 wx-bridge 原生内核 daemon、sidecar、核心，并创建/更新 sidecar 账号（不重新扫码）。 |
 | `wx-bridge status` | 检查核心、原生协议、sidecar 与微信账号的在线状态，并打印 OneBot v11 HTTP/WS 地址与 Agent 启用状态；全部正常退出码 0。 |
 | `wx-bridge onebot [--show-token] [--json]` | 查看 OneBot v11 的 HTTP API、正向 WS 地址与 Access Token 文件；`--show-token` 或 `--json` 输出 token 明文。 |
 | `wx-bridge agent [status\|tools] [--json]` | 查看服务端 Agent 启用状态、provider/model、工具列表。 |
@@ -81,7 +81,7 @@ npm run cli -- down    # 停止由 CLI 启动的服务
 | `wx-bridge users memories <wxid> [--search <文本>] [--limit 100] [--json]` | 查看指定用户的记忆。 |
 | `wx-bridge users forget <wxid> <记忆ID或key>` | 删除指定用户的一条记忆。 |
 | `wx-bridge db [path\|info]` | 查看自有 SQLite 数据库文件路径，或 schema 版本与各表行数。 |
-| `wx-bridge chats [--limit 100] [--json]` | 通过 Agent WeChat 查询会话与显示名称（群聊名称会解析为真实群名）。 |
+| `wx-bridge chats [--limit 100] [--json]` | 通过 wx-bridge 原生内核 查询会话与显示名称（群聊名称会解析为真实群名）。 |
 | `wx-bridge rules [list]` | 查看自动回复规则。 |
 | `wx-bridge rules list` | 列出规则。 |
 | `wx-bridge rules add <名称> <关键词或正则> <回复文本> [--match exact\|contains\|prefix\|regex\|any] [--scope all\|private\|group] [--cooldown 0] [--max-per-day 0] [--priority 10]` | 创建规则，例如 `rules add ping ping "pong（{{time}}）" --scope private`。 |
@@ -211,7 +211,7 @@ npm run cli -- agent reset <sessionId>
 
 wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 `~/.local/share/wx-bridge/core/wx-bridge.sqlite`（WAL 模式，使用 Node 24 内置 `node:sqlite`，
-启用了外键与 `busy_timeout=5000`）；Agent WeChat 自己的 profile/数据库只作为协议端数据，
+启用了外键与 `busy_timeout=5000`）；wx-bridge 原生内核 自己的 profile/数据库只作为协议端数据，
 不用于我们的业务查询或用户识别。
 
 - schema 由 `PRAGMA user_version` 驱动迁移，当前版本为 **11**；
@@ -240,11 +240,11 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 | --- | --- | --- |
 | CLI 配置 | `~/.config/wx-bridge/config.json` | 600 |
 | API/密钥 | `~/.config/wx-bridge/secrets/{agent.token,admin.token,sidecar.key,onebot.token}` | 600 |
-| Agent WeChat 登录数据（设备信任、账号） | `~/.local/share/wx-bridge/agent-wechat/data` | 700 |
-| Agent WeChat `wx` 可执行文件 | `~/.local/share/wx-bridge/agent-wechat/wx` | 755 |
+| wx-bridge 原生内核登录数据（设备信任、账号） | `~/.local/share/wx-bridge/native-core/data` | 700 |
+| wx-bridge 原生内核 `wx` 可执行文件 | `~/.local/share/wx-bridge/native-core/wx` | 755 |
 | wx-bridge 核心数据库（消息、规则、队列） | `~/.local/share/wx-bridge/core` | 700 |
 | pid 文件 | `~/.local/state/wx-bridge/run` | 700 |
-| 日志 | `~/.local/state/wx-bridge/logs/{agent-wechat.log,sidecar.log,core.log}` | — |
+| 日志 | `~/.local/state/wx-bridge/logs/{native-core.log,sidecar.log,core.log}` | — |
 | 登录页二维码 | `~/.local/state/wx-bridge/login/qr*.png` | 仅登录期间生成/展示 |
 
 可用环境变量覆盖：
@@ -257,9 +257,9 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 
 - CLI 生成的 token / API Key 只保存在 600 权限的私有文件里，不打印、不写入仓库；
 - sidecar 通过 `--api-key-file` 读取密钥，避免密钥出现在进程命令行；
-- Agent WeChat daemon token 传给 `wx` CLI 的参数是私密 token 文件路径；
+- wx-bridge 原生内核 daemon token 传给 `wx` CLI 的参数是私密 token 文件路径；
 - 不把 `~/.config/wx-bridge`、`~/.local/share/wx-bridge` 或日志目录复制进仓库。
-- 不要手动移动 Agent WeChat 的登录数据目录：其 `registry.sqlite` 的 `accounts.profile_path` 与
+- 不要手动移动 wx-bridge 原生内核的登录数据目录：其 `registry.sqlite` 的 `accounts.profile_path` 与
   `account_settings.keys_file` 记录绝对路径。如需迁移旧目录，请先停止 daemon，再同步更新这两个路径字段
   并把目录权限保持为 700；否则 daemon 会提示 `worker pass stopped: No such file or directory`。
 
@@ -267,14 +267,14 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 
 - `up` / `login` 会检查已有服务：端口/健康检查已通过就直接复用；不是由当前 CLI 启动的进程不会被 `down` 擅自杀掉（没有对应 pid 文件时只报告未运行）。
 - `down` 按 `sidecar → 核心 → 原生协议 daemon` 顺序 SIGTERM，等待退出后清理 pid 文件；若进程不退出再 SIGKILL。
-- 停止/重启后再次 `up`，Agent WeChat 会根据保存的设备信任自动恢复登录；wx-bridge 核心继续使用原来的 SQLite 数据（规则、消息、outbox 状态保留）。
+- 停止/重启后再次 `up`，wx-bridge 原生内核会根据保存的设备信任自动恢复登录；wx-bridge 核心继续使用原来的 SQLite 数据（规则、消息、outbox 状态保留）。
 - 默认单账号 `wxbridge`；多账号/多实例可通过不同 `WX_BRIDGE_CLI_CONFIG_DIR`、端口来隔离。
 
 ## 测试
 
 ```bash
 npm run test:cli     # 13 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置、fake 核心发送、db path、users、onebot、agent、图片/语音/视频发送、help/version）
-cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py   # 18 项 sidecar 测试
+cd sidecars/native_core && python3 -m unittest -v test_sidecar.py   # 18 项 sidecar 测试
 npm test             # 94 项服务端测试（apply_patch、wx 工具、Agent 全媒体入站/历史图片/多模态、消息自身回声乱序去重、本机多账号扫码登录编排、视频 Range 预览、Agent 全局自动回复开关与全聊天默认接入、表情包 sticker 入站/外发与协议工具、引用/文件/合并聊天记录映射与文件下载、Agent role 标记、按会话回复策略（单会话覆盖/批量/规则回退）、引用/提及、会话状态/群成员/撤回、系统通知与自然小时概览序列、runs API、文本格式化/分段、媒体与 caption 独立入队、哈希/签名守卫、Base64 上传、sidecar 媒体请求、OneBot 混排/多图/语音/视频/文件段/远程 URL SSRF 防护、v6→v13 迁移、仅名称本地多账号建号、独立 wx alias/端口/sidecar 扫码登录、视频预览与 Range、稳定 requestId 重试测试）
 npm run typecheck
 ```

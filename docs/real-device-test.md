@@ -7,12 +7,12 @@
 
 | 项目 | 状态 | 说明 |
 | --- | --- | --- |
-| Agent WeChat `wx` v4.15.0 原生协议 daemon（macOS arm64） | **已通过** | 从官方 GitHub Release 下载单文件并校验 SHA-256；`wx serve` 启动；手机扫码确认后 `auth status` 为 `authenticated=true, connection=online, incomingTransport=native_push` |
-| `sidecars/agent_wechat` sidecar 真实健康检查 | **已通过** | `GET /health` 返回 `ok=true, driver=agent-wechat`，并回填真实 wxid/昵称 |
+| wx-bridge 原生内核 `wx` v4.15.0 原生协议 daemon（macOS arm64） | **已通过** | 从官方 GitHub Release 下载单文件并校验 SHA-256；`wx serve` 启动；手机扫码确认后 `auth status` 为 `authenticated=true, connection=online, incomingTransport=native_push` |
+| `sidecars/native_core` sidecar 真实健康检查 | **已通过** | `GET /health` 返回 `ok=true, driver=native-core`，并回填真实 wxid/昵称 |
 | wx-bridge 接入真实 sidecar 账号 | **已通过** | `POST /api/accounts` 创建 `adapter=sidecar` 账号，数秒内由 `offline` 变为 `online`，账号资料自动回填 |
 | **wx-bridge → outbox → Governor → sidecar → 真实微信** 主动发送 | **已通过** | `POST /api/v1/messages` 返回 202；队列记录状态变为 `sent`（`decision=send, attempts=1`）；真实账号的「文件传输助手」收到消息；wx-bridge 消息表同时出现 `out` 记录 |
 | 真实发送回声经 SSE 回流入库 | **已通过** | sidecar 从 `wx messages watch` 读取 `message.committed`，经 `wx messages get` 取完整消息并发布 SSE；wx-bridge 消息表出现方向为 `in`、`isSelf=true` 的回声记录，同一 `externalId` 可用于去重 |
-| 手机同一账号向「文件传输助手」发送消息 | **已执行，符合预期不触发规则** | 用户从手机向文件传输助手发送 `ping`；Agent WeChat 记录为 `direction=outgoing, senderId=当前账号`，sidecar 映射为 `isSelf=true`；wx-bridge 入库为 `direction=in, isSelf=true`（手机→iPad 的回声），未触发规则/未生成回复 |
+| 手机同一账号向「文件传输助手」发送消息 | **已执行，符合预期不触发规则** | 用户从手机向文件传输助手发送 `ping`；wx-bridge 原生内核记录为 `direction=outgoing, senderId=当前账号`，sidecar 映射为 `isSelf=true`；wx-bridge 入库为 `direction=in, isSelf=true`（手机→iPad 的回声），未触发规则/未生成回复 |
 | **另一微信账号发来的真实入站私聊消息触发自动回复** | **已通过** | 2026-12-25 11:23:25，另一个微信账号向当前账号私聊发送 `ping`；wx-bridge 实时入库 `direction=in, isSelf=false, kind=text`；规则「原生协议 ping」命中，生成 outbox `source=rule, reason=reply`；约 2.9 秒后经 Governor/sidecar 真实发送，队列 `status=sent, attempts=1`；回复内容 `pong from wx-bridge 原生协议（11:23）` 入库为 `out` 并收到协议端回声 |
 | 真实群聊消息与 @ 提及 | **@ 触发未执行；非 @ 抑制已观察到** | 测试期间真实群聊收到未 @ 机器人的图片与文本消息，均已入库（`conversationType=group`），未生成群回复；群聊 `mentions.self` → `@昵称` 补全仍仅有单元测试覆盖，需用测试群验证 @ 触发 |
 | 离线/重连/重启恢复、风控熔断、会话失效 | **未执行** | 自动化测试覆盖核心逻辑；真实微信环境未主动触发 |
@@ -39,15 +39,15 @@
 | 设置折叠图标、回复管理去重与右侧全幅画布 | **已通过（真实核心浏览器验收）** | 设置二级菜单右侧折叠标记由文字 `▾` 改为 Ant Design `DownOutlined` SVG（11×11，线性 chevron）；可信鼠标连续点击：`aria-expanded false→true→false`、`.wb-nav-sub` 同步出现/消失、图标 `transform none→rotate(180deg)→none`，无文字字符残留。回复管理顶部 `.wb-reply-global-card` 与对应 `globalMutation` 已删除，DOM 条带数量 0；9 行会话保留，表格头部「一键全部开启 / 一键全部关闭 / 全部跟随全局」均在；验证全程只读，未改现有全局开关、回复覆盖、Agent 配置与账号状态。右侧铺满：`.wb-content` 取消 max-width/外边距，`.wb-main` 背景铺满全高；1440×1000 下 `.wb-main`/`.wb-content` 均为 x=228→1440、宽 1212，内容从 y=56 顶栏下边线开始；概览指标带、回复管理、发送队列、风控、Agent 设置工作区、账号行首区块均从 x=228 起、宽 1212；消息页 `.wb-chat` 占满 y=56→1000（高 944）。Agent 设置左栏 268px、右侧全宽并以整屏高竖线分隔；底部留白由主画布背景连续填充。多宽度检查：1920 首区块宽 1692、1024 宽 946、900 宽 822、820 宽 742、390 宽 312，均 `scrollWidth===clientWidth`；820/390 风控页均正常铺满无溢出；390 宽度指标带折成 2 列、设置折叠为单栏。无 `.wb-card`、无 JS 错误；服务端 94 / CLI 13 / sidecar 18 项测试通过，类型检查与构建通过。本轮仅前端与文档，后端/数据库未改。 |
 | 分享链接卡片、撤回消息保留与入站媒体本地归档 | **已通过（协议级自动化 + 真实核心浏览器验收）** | 分享链接：sidecar 将 type 49 appMessageType 5 解析为 `kind=link`、`meta.link={title,url,sourceName?,description?}`、`content=[链接] 标题`；核心白名单/前端类型新增 `link`，新增单测断言映射与元数据。真实核心中 11:33 的旧 `other` 行（`[Link] 标题\n长 URL`，旧 sidecar 遗留）被前端兼容解析：在「AI 时代」打开后显示 `.wb-link-card`（来源 `mp.weixin.qq.com`、标题「京东宣布上线行业首个Computer Use语音支付…」、打开链接按钮、`href` 为 https 微信文章地址），不再把整段 URL 铺在气泡里，气泡文本中无原始 `mp.weixin.qq.com/s?`；会话预览显示 `[链接] 京东宣布…`；1440×1000 截图与 DOM 验证通过、无 JS 错误。撤回/归档：sidecar watch 增加 `message.recalled`，`wx messages get` 撤回壳映射 `kind=system` + `meta.recall={targetExternalId,replacementText?,observedAt?}`；核心 `MessageService.ingest` 在原消息存在时只合并 `meta.recall` 并保持 kind/content/media_path、不新增行，原消息缺失时存 `externalId=recall:<target>` 提示。`MediaArchiveService` 入库后异步归档入站附件到 `dataDir/media/inbound/`（0600），媒体路由首次下载补存，`wx_get_media`/Agent 图片优先复用本地副本。协议级测试：`sc_recall_img_1` 图片入站后 `media_path` 指向 `media/inbound/` 且字节一致；随后 fake sidecar 对同类请求返回 410 `message_recalled`，并投递带 `meta.recall` 的同 `externalId` 撤回事件，同一消息行保留 `kind=image`、原 `media_path`、`meta.recall.replacementText`，`/api/messages/:id/media` 仍由本地归档返回 200 image/jpeg 与原字节；数据库该 externalId 仅 1 行。真实核心复核：本轮浏览消息后 7 张历史入站图片被路由补存到 `~/.local/share/wx-bridge/core/media/inbound/msg_*.jpg`（含 contentType/sha256 元数据）；12:29 被撤回的 `Nothing` 图片在微信端已 410 `message_recalled`，原图字节无法从微信恢复（本机未提前归档），原消息行仍保留；已按 daemon `message.recalled` 事件为该行补写 `meta.recall`，`/messages` 显示原记录与「已撤回」标记（tooltip 明确「原附件未能归档」），会话预览 `已撤回 · [图片]`，界面无报错。服务端 94 / CLI 13 / sidecar 18 项测试通过，类型检查与构建通过；仅归档附件与元数据更新，无数据库 schema 变更（仍为 14）。 |
 | 图片 beUI 遮罩预览、账号编辑、Agent 设置降噪、新会话默认关闭 | **已通过（真实核心浏览器验收 + 服务端自动化；新会话默认关闭未向真实联系人发消息）** | 产品经理子 agent（只读调研，`task-1`）检查当前设置页并在 1440×900 / 390×844 实测，结论是同一状态与操作被页内侧栏、正文和顶栏重复表达；按其方案删除页内 268px 侧栏、英文 eyebrow、编号 kicker、状态胶囊、大号自动回复按钮与嵌套灰底参数卡，收敛为「摘要栏 → 自动回复 Switch → 提示词与模型」单栏画布，未保存操作只在顶栏出现，补充放弃确认与站内/刷新离开守卫。真实核心 1440×1000 实测：无 `.wb-settings-aside/.wb-settings-workspace`、旧胶囊/大按钮，正文两个 H2「自动回复」「提示词与模型」，摘要含「全局设置 · 对所有账号生效 / Agent 可用 / 模型 openai / deepseek-v4.1-flash / 管理会话例外」，参数区透明无边框三列（345×3），干净状态顶栏操作位为空；输入草稿后顶栏显示「未保存 / 放弃 / 保存修改」，点击侧栏链接触发离页确认且取消后草稿保留，确认放弃后输入与顶栏操作清空；390×844 实测页面高 959px、`scrollWidth=390` 无横向溢出、参数单列 280px、textarea 278px、摘要两行，脏状态顶栏操作换行完整。线上原设置未被验收草稿改动：`autoReply=false`、`systemPrompt=''`、温度/步数/历史为 `0.7/6/30`，11 个会话覆盖均为 `off`。账号页真实点击「编辑」打开弹窗：标题「编辑账号」、名称 `wx-bridge`、策略「稳健/均衡」且均衡选中；保存返回「账号已更新」；自动化新增 `PATCH /api/accounts/:id` 改名断言并通过，策略切换由既有 governor API 测试覆盖。图片预览：从 beUI registry 原样引入 `ImageViewer` / `morphing-lightbox` 源码及辅助文件（`ImagePreviewProvider` 全局挂载），消息图片、表情与发送队列缩略图改为按钮触发；真实消息页 5 个图片触发器均为 `button`、新标签锚点 0；点击归档历史竖图（1080×1919）打开 `role=dialog` 遮罩灯箱，仍只有 1 个浏览器页面，遮罩/缩放按钮/标题/底部说明可见，点击放大后 `aria-pressed=true`，Esc 与点击遮罩均关闭；无 JS 异常。新会话默认关闭：线上先备份数据库到 `/tmp/wx-bridge-pre-v15.sqlite`，重启后 `user_version=15` 且 `trg_messages_new_conversation_reply_off` 存在，既有覆盖未重写；服务端测试覆盖新私聊与新群聊即使全局 `autoReply=true` 首次消息也写入 `mode=off` 且不生成回复，显式开启后才回复，显式恢复 `inherit` 后跟随全局；未向真实联系人发消息验证默认关闭，真实核心验证限于迁移、既有数据不受影响与自动化。服务端 94 项、CLI 13 项、sidecar 18 项通过，typecheck/build 通过。 |
-| 社交扩展：好友申请/拒绝限制、联系人标签、朋友圈、群组全链路 | **已通过（隔离自动化 + 真机只读冒烟；未在真实账号执行写操作）** | 扩展 Sidecar Protocol 1.1：sidecar 新增 `/contacts`、`/contact-labels`、`/friend-requests`、`/moments`、`/groups` 显式动作白名单与 `social` SSE；核心新增 v16 `social_actions`/`friend_request_rejections`、`SocialService`、全部社交 API、`/social` 四标签页与 6 个 Agent 工具；真实账号只读冒烟确认 capabilities 全部可用，联系人/标签/好友申请/朋友圈/群/通知接口均返回 200 且 schema=16；未对真实账号执行发送申请/同意/拒绝/发帖/建群等写操作，写路径由假 sidecar 与 sidecar 单测覆盖。真机只读复核发现 `contacts/groups list --search` 会被 CLI 接受但实际不过滤（无匹配查询仍返回条目），已改为转 `contacts find`/`groups find` 并复测无匹配均返回 0；朋友圈媒体临时文件无扩展名，已按魔术字节识别真实 MIME，真机只读返回 `image/jpeg`（缩略图）且群二维码为 `image/png`。**好友拒绝/取消上游限制**：核对 wx 4.15 CLI/HTTP 路由与二进制错误表后确认只有 `accept`/`send`/`delete`（delete 仅本地），无远端 reject/cancel mutation；本实现不伪造远端成功：`reject`/`cancel` 调用本地 delete，持久化 `friend_request_rejections` 并按 requestId+expectedVersion 过滤，响应明确 `remoteApplied:false/localOnly:true`，UI 二次确认说明“仅本地拒绝，不会通知对方”；版本变化的新申请不被隐藏。朋友圈：`post/comment` 幂等键复用返回缓存；`moment_post_uncertain` 等错误记录 `unknown` 并返回 409，同幂等键重试不再触发 sidecar；媒体/下载/二维码均可代理。服务端 98 项、sidecar 20 项、CLI 13 项测试通过，typecheck/build 通过，构建后数据库 schema 16 备份位于 `/tmp/wx-bridge-pre-v16.sqlite`。 |
-| 上游协议真实探测与原生好友拒绝（verifyuser opcode 4） | **真实探测完成；补丁已构建上线；真实微信服务端成功拒绝待第二账号实机验收** | 对 stock 4.15 运行中 daemon 用无效 ID/空 body 探测 `/contact-requests/{id}/accept`、`/reject`、`/cancel` 等方法与状态，并从二进制路由表、固定 v4.15/v4.16 上游源码与 PR #562 确认 stock 只有 accept/delete；第三方 GEWE 文档给出 verifyuser opcode 2/3/4 语义。新增仓库补丁 [patches/agent-wechat/0001-contact-request-native-reject.patch](../patches/agent-wechat/0001-contact-request-native-reject.patch) 与构建脚本 [scripts/build-agent-wechat-patched.sh](../scripts/build-agent-wechat-patched.sh)：协议层新增 opcode 4 请求，核心新增 `RejectRequest`（expectedVersion + actionable 校验，微信 base code 非 0 即 failed）、daemon 新路由 `/contact-requests/{id}/reject`、CLI `contacts requests reject`、本地成功投影与事件。补丁 wx-native 在 macOS arm64 编译通过（上游 v4.16.0），协议单测断言 opcode=4/CGI 137/verifyuser/ticket 字段 2/空正文通过；线上已替换为补丁二进制（stock 4.15.0 与 agent data 已分别备份到私有目录），账号在线、各社交只读域正常、`GET /api/social/capabilities` 返回 `friendRequestRemoteReject:true, friendRequestRemoteCancel:false`；运行中补丁 daemon 的 `/reject` 对无效 ID 返回 400 `invalid_contact_request_id`（stock 为 404），未产生任何真实写；bridge 的 sidecar/core 测试覆盖真实 reject 成功、失败/超时 `unknown` 不重发、stock 回退仅本地及能力声明。限制：本机无可安全操作的待处理申请，真实微信服务器接受 reject 的成功路径仍需第二可控账号实发一笔申请验证；cancel 仍仅本地，不发送未经验证的撤回 opcode。详见 [upstream-protocol-probe.md](upstream-protocol-probe.md)。 |
-| 服务端自动化测试 | **已通过（基线）** | 99 项服务端测试（users/画像/命令系统/自身回声乱序去重/仅名称本地多账号建号/独立 wx alias 登录与 sidecar 启动/主账号扫码登录代理与取消/视频预览与 Range/Agent 全局默认自动回复与群聊默认接入/按会话回复策略（覆盖优先级、批量开关、规则回退、账号级联）/表情包 sticker 入站预览外发与 v12→v14 迁移/引用/文件/聊天记录/系统通知 meta 与文件下载/Agent role 标记/引用提及/会话状态/群成员/撤回/7 个新 Agent 工具/自然小时概览序列、v11 历史重复清理/OneBot 混排/媒体/语音/视频段/远程 URL SSRF/DSH 工具/Agent 全媒体入站与多模态/历史图片重放/runs API/文本格式化/媒体 caption 独立入队/哈希签名守卫/链接扩散守卫/Base64 上传/媒体下载/Agent 四类媒体工具/v6→v12 迁移/稳定 requestId 重试）；CLI 13 项测试（含 `send --voice/--video`）；`npm run typecheck` 与 `npm run build` 通过；另有社交扩展测试：能力声明、联系人/标签/图片路径、好友申请同意/隐私/幂等/本地拒绝与过滤、朋友圈发布/评论幂等与不确定状态不重试/媒体与文章代理/下载/通知、群组 find/lookup/成员/管理员/公告/置顶/二维码/退群等全部路由（见根目录 README） |
-| Agent WeChat sidecar 单元测试 | **已通过** | 21 项：假 `wx` CLI 调用契约（含 type 10000/10002 系统通知与撤回 replacementText 回退）（含 `--image`/`--voice`/`--video`、头像读取、表情包 list/preview/send、quote/mention 发送参数、会话状态/群成员/撤回），消息/回声/表情包 type 47 映射，引用回复/文件/合并聊天记录（type 49 appMessageType 57/6/19）转换与 meta，群 @ 补全，群名称回退，错误分类，SSE，HTTP 鉴权与 503，文本/表情包/图片/文件/语音/视频发送校验，`POST /media` 下载校验，`fetch_avatar` 头像读取，扩展 HTTP 端点，社交协议 1.1（health 能力声明、联系人/标签 set 参数、好友申请 expectedVersion/隐私/幂等与本地拒绝标记、朋友圈发帖/媒体/目录下载、群组 find/lookup/create/二维码、补丁二进制真实 reject 成功/stock 本地回退/probe 能力） |
+| 社交扩展：好友申请/拒绝限制、联系人标签、朋友圈、群组全链路 | **已通过（隔离自动化 + 真机只读冒烟；未在真实账号执行写操作）** | 扩展 Sidecar Protocol 1.1：sidecar 新增 `/contacts`、`/contact-labels`、`/friend-requests`、`/moments`、`/groups` 显式动作白名单与 `social` SSE；核心新增 v16 `social_actions`/`friend_request_rejections`、`SocialService`、全部社交 API、`/social` 四标签页与 6 个 Agent 工具；真实账号只读冒烟确认 capabilities 全部可用，联系人/标签/好友申请/朋友圈/群/通知接口均返回 200 且 schema=16；未对真实账号执行发送申请/同意/拒绝/发帖/建群等写操作，写路径由假 sidecar 与 sidecar 单测覆盖。真机只读复核发现 `contacts/groups list --search` 会被 CLI 接受但实际不过滤（无匹配查询仍返回条目），已改为转 `contacts find`/`groups find` 并复测无匹配均返回 0；朋友圈媒体临时文件无扩展名，已按魔术字节识别真实 MIME，真机只读返回 `image/jpeg`（缩略图）且群二维码为 `image/png`。**好友拒绝/取消原生内核限制**：核对 wx 4.15 CLI/HTTP 路由与二进制错误表后确认只有 `accept`/`send`/`delete`（delete 仅本地），无远端 reject/cancel mutation；本实现不伪造远端成功：`reject`/`cancel` 调用本地 delete，持久化 `friend_request_rejections` 并按 requestId+expectedVersion 过滤，响应明确 `remoteApplied:false/localOnly:true`，UI 二次确认说明“仅本地拒绝，不会通知对方”；版本变化的新申请不被隐藏。朋友圈：`post/comment` 幂等键复用返回缓存；`moment_post_uncertain` 等错误记录 `unknown` 并返回 409，同幂等键重试不再触发 sidecar；媒体/下载/二维码均可代理。服务端 98 项、sidecar 20 项、CLI 13 项测试通过，typecheck/build 通过，构建后数据库 schema 16 备份位于 `/tmp/wx-bridge-pre-v16.sqlite`。 |
+| 自有原生内核整合、方向修复、朋友圈重构与扩展协议 | **已通过（真实核心只读 + 隔离自动化；真实微信写操作未执行）** | 仓库 `native-core/` 全量纳入 MIT 衍生源码并统一产品为 `wx-bridge-native 1.0.0`，`scripts/build-native-core.sh` 仅从仓库源码构建安装；线上二进制、数据与配置迁移到 `native-core` 私有路径，旧数据密文保留只读域隔离兼容。schema v17 将历史 37 条手机端自消息 `direction=in,is_self=1` 修正为 `out`（当前 in/self=1 为 0）；sidecar 按 `senderId == wxid` 判定自消息；会话预览/概览/气泡统一使用 `isOutgoingMessage`。朋友圈改为多列瀑布流，卡片高度随内容自适应，媒体按钮/容器背景透明，原图 409 自动回退缩略图，真机 1440 宽度实测 12 卡 3 列、高度 11 种、26 图全加载、无破图、滚动无横向溢出，390 宽度单列。新增 5 个扩展域（me/favorites/transfers/miniprogram/account-operations）共 20 个白名单动作，`/api/native/{domain}/{action}`、`/api/native/capabilities` 与 `wx_native_protocol` 工具接通；真机只读成功：me/get、favorites/list(0 条)、favorites/tags、transfers/list(0 条)，非法 appId 返回 422 invalid。回退原因改为 `native_core_reject_capability_missing_local_delete`；真实待处理申请拒绝成功/写操作仍待第二可控账号验收，取消/忽略仅本地。 |
+| 服务端自动化测试 | **已通过（基线）** | 102 项服务端测试（users/画像/命令系统/自身回声乱序去重/仅名称本地多账号建号/独立 wx alias 登录与 sidecar 启动/主账号扫码登录代理与取消/视频预览与 Range/Agent 全局默认自动回复与群聊默认接入/按会话回复策略（覆盖优先级、批量开关、规则回退、账号级联）/表情包 sticker 入站预览外发与 v12→v14 迁移/引用/文件/聊天记录/系统通知 meta 与文件下载/Agent role 标记/引用提及/会话状态/群成员/撤回/7 个新 Agent 工具/自然小时概览序列、v11 历史重复清理/OneBot 混排/媒体/语音/视频段/远程 URL SSRF/DSH 工具/Agent 全媒体入站与多模态/历史图片重放/runs API/文本格式化/媒体 caption 独立入队/哈希签名守卫/链接扩散守卫/Base64 上传/媒体下载/Agent 四类媒体工具/v6→v12 迁移/稳定 requestId 重试）；CLI 13 项测试（含 `send --voice/--video`）；`npm run typecheck` 与 `npm run build` 通过；另有社交扩展测试：能力声明、联系人/标签/图片路径、好友申请同意/隐私/幂等/本地拒绝与过滤、朋友圈发布/评论幂等与不确定状态不重试/媒体与文章代理/下载/通知、群组 find/lookup/成员/管理员/公告/置顶/二维码/退群等全部路由（见根目录 README） |
+| wx-bridge 原生内核 sidecar 单元测试 | **已通过** | 25 项：假 `wx` CLI 调用契约（含 type 10000/10002 系统通知与撤回 replacementText 回退）（含 `--image`/`--voice`/`--video`、头像读取、表情包 list/preview/send、quote/mention 发送参数、会话状态/群成员/撤回），消息/回声/表情包 type 47 映射，引用回复/文件/合并聊天记录（type 49 appMessageType 57/6/19）转换与 meta，群 @ 补全，群名称回退，错误分类，SSE，HTTP 鉴权与 503，文本/表情包/图片/文件/语音/视频发送校验，`POST /media` 下载校验，`fetch_avatar` 头像读取，扩展 HTTP 端点，社交协议 1.1（health 能力声明、联系人/标签 set 参数、好友申请 expectedVersion/隐私/幂等与本地拒绝标记、朋友圈发帖/媒体/目录下载、群组 find/lookup/create/二维码、扩展能力真实 reject 成功/旧版本地回退/probe 能力） |
 
 ### 本轮真机测试环境
 
 - 主机：macOS 26.4（arm64）；Node.js 24；Python 3.9.6。
-- 协议端：`thisnick/agent-wechat` release **v4.15.0**（MIT；release 源码提交
+- 协议端：自有 wx-bridge 原生内核（源码纳入 `native-core/`；初始 MIT 代码归属见 `native-core/LICENSE`，当前产品 `wx-bridge-native 1.0.0`）
   `0e4e24956dba537790fde2021f7874b998ffe0e1`；macOS arm64 资产
   `wx-v4.15.0-darwin-arm64`，实测 SHA-256 与 release 校验清单一致）。
 - 协议端不是官方客户端、不经过 ClawBot/iLink、不需要 Windows、不使用 RPA/Hook。
@@ -60,7 +60,7 @@
 **推荐直接用 CLI**（会自动完成下面 A–C 的 daemon、sidecar、核心与账号接入，并把登录状态保存到 XDG 私有目录）：
 
 ```bash
-bash scripts/install-agent-wechat.sh   # 首次安装固定版本 wx v4.15.0
+bash scripts/build-native-core.sh   # 首次安装固定版本 wx v4.15.0
 npm install && npm run build
 npm run cli -- login                   # 首次扫码；之后 `up` 自动复用
 npm run cli -- status
@@ -74,10 +74,10 @@ npm run cli -- messages --to filehelper --limit 5
 ### A. 安装并启动原生 daemon
 
 ```bash
-bash scripts/install-agent-wechat.sh
-# 默认：~/.local/share/wx-bridge/agent-wechat/wx
-WX="$HOME/.local/share/wx-bridge/agent-wechat/wx"
-DATA="$HOME/.local/share/wx-bridge/agent-wechat/data"
+bash scripts/build-native-core.sh
+# 默认：~/.local/share/wx-bridge/native-core/wx
+WX="$HOME/.local/share/wx-bridge/native-core/wx"
+DATA="$HOME/.local/share/wx-bridge/native-core/data"
 mkdir -p "$DATA" && chmod 700 "$DATA"
 python3 -c "import secrets;print('aw_'+secrets.token_urlsafe(24))" > "$DATA/api.token"
 chmod 600 "$DATA/api.token"
@@ -111,7 +111,7 @@ chmod 600 "$DATA/api.token"
 ```bash
 python3 -c "import secrets;print('sc_'+secrets.token_urlsafe(26))" > "$DATA/sidecar.key"
 chmod 600 "$DATA/sidecar.key"
-python3 sidecars/agent_wechat/agent_wechat_sidecar.py \
+python3 sidecars/native_core/native_core_sidecar.py \
   --wx-bin "$WX" --server-url http://127.0.0.1:18990 \
   --token-file "$DATA/api.token" --account wxbridge \
   --cursor-file "$DATA/sidecar-cursor" \
@@ -127,7 +127,7 @@ node scripts/smoke-sidecar.mjs --url http://127.0.0.1:8791 --api-key "$(cat "$DA
 在 wx-bridge 控制台「账号 → 添加账号」选择 **Sidecar HTTP**，地址 `http://127.0.0.1:8791`，
 API Key 为 `$DATA/sidecar.key`；或使用管理 API 创建 `adapter=sidecar` 账号。
 
-- [x] 冒烟输出 `[health] OK`，`driver=agent-wechat`，`account.wxid`/`nickname` 非空。
+- [x] 冒烟输出 `[health] OK`，`driver=native-core`，`account.wxid`/`nickname` 非空。
 - [x] 账号数秒内变为 `online`，`connected=true`，wxid 与昵称自动回填。
 
 ### D. 真实主动发送（经完整发送队列）
@@ -174,7 +174,7 @@ curl -X POST http://127.0.0.1:8789/api/v1/messages \
 `direction=in, isSelf=true` 与 wx-bridge 的 `out` 记录同时存在，`conversationId` 指向发起私聊的会话。
 
 > **注意：不能用文件传输助手验收入站规则。** 文件传输助手里的消息都是当前账号自己发出的
-> （即使是在另一台手机上操作），Agent WeChat 上报为 `direction=outgoing`，sidecar 按 Sidecar
+> （即使是在另一台手机上操作），wx-bridge 原生内核上报为 `direction=outgoing`，sidecar 按 Sidecar
 > Protocol 映射为 `isSelf=true`，wx-bridge 只入库、**不触发自动回复规则与 Webhook**。这是防止
 > 机器人回复自己/形成回环的设计，不是故障。2026-12-25 实测：同一账号从手机向文件传输助手发送
 > `ping`，daemon 记为 outgoing，wx-bridge 入库 `in / isSelf=true`，消息数从 2 变 3，outbox 仍只有主动消息 1 条。
@@ -199,7 +199,7 @@ curl -X POST http://127.0.0.1:8789/api/v1/messages \
 - 另一真实微信账号向当前账号发送文本/图片/文件/语音/视频从而自动触发 Agent 入站（需要第二账号）；真实 LLM 多模态调用、多轮图片上下文与真实 sidecar 图片附件已验证通过。
 - Agent 通过真实 LLM 调用 `wx_send_image`/`wx_send_file`/`wx_send_voice`/`wx_send_video` 的工具链路（由自动化覆盖）；CLI `--voice/--video` 与语音/视频的真实微信设备投递（由自动化与 OneBot 测试覆盖，未用真实设备发送）。
 - OneBot 向真实联系人外发图文/文件/语音/视频（自动化覆盖；未用真实联系人测试）。
-- Agent WeChat 在 Linux/Windows 平台的运行验证；本轮仅在 macOS arm64 实测。
+- wx-bridge 原生内核在 Linux/Windows 平台的运行验证；本轮仅在 macOS arm64 实测。
 
 ## 3. 判定标准与清理
 

@@ -34,9 +34,9 @@ export function resolvePaths(env = process.env, home = os.homedir()) {
     logsDir: path.join(stateDir, 'logs'),
     runDir: path.join(stateDir, 'run'),
     loginDir: path.join(stateDir, 'login'),
-    agentDataDir: path.join(dataDir, 'agent-wechat', 'data'),
+    nativeDataDir: path.join(dataDir, 'native-core', 'data'),
     coreDataDir: path.join(dataDir, 'core'),
-    wxBin: envValue(env, 'WX_BRIDGE_WX_BIN', path.join(dataDir, 'agent-wechat', 'wx')),
+    wxBin: envValue(env, 'WX_BRIDGE_WX_BIN', path.join(dataDir, 'native-core', 'wx')),
   };
 }
 
@@ -54,17 +54,17 @@ export function defaultConfig(paths, env = process.env) {
       port: agentPort,
       url: `http://127.0.0.1:${agentPort}`,
       account: 'wxbridge',
-      dataDir: paths.agentDataDir,
+      dataDir: paths.nativeDataDir,
       tokenFile: path.join(paths.secretsDir, 'agent.token'),
-      pidFile: path.join(paths.runDir, 'agent-wechat.pid'),
-      logFile: path.join(paths.logsDir, 'agent-wechat.log'),
+      pidFile: path.join(paths.runDir, 'native-core.pid'),
+      logFile: path.join(paths.logsDir, 'native-core.log'),
     },
     sidecar: {
       host: '127.0.0.1',
       port: sidecarPort,
       url: `http://127.0.0.1:${sidecarPort}`,
       apiKeyFile: path.join(paths.secretsDir, 'sidecar.key'),
-      cursorFile: path.join(paths.agentDataDir, 'sidecar-cursor'),
+      cursorFile: path.join(paths.nativeDataDir, 'sidecar-cursor'),
       pidFile: path.join(paths.runDir, 'sidecar.pid'),
       logFile: path.join(paths.logsDir, 'sidecar.log'),
     },
@@ -191,7 +191,7 @@ export function loadConfig({ env = process.env, create = true, home = os.homedir
       paths.logsDir,
       paths.runDir,
       paths.loginDir,
-      paths.agentDataDir,
+      paths.nativeDataDir,
       paths.coreDataDir,
     ]) {
       ensureDir(dir);

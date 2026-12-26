@@ -135,7 +135,7 @@ async function findBridgeAccount(config) {
 async function ensureAgentSlot(config) {
   let result = await wxJson(config, ['accounts', 'list'], { account: false, timeoutMs: 10000 });
   if (result.code !== 0 || !result.json) {
-    throw new Error(`读取 Agent WeChat 账号列表失败：${(result.stderr || result.stdout || '').trim().slice(-400)}`);
+    throw new Error(`读取 wx-bridge 原生内核 账号列表失败：${(result.stderr || result.stdout || '').trim().slice(-400)}`);
   }
   let accounts = result.json.items || [];
   let account = accounts.find((item) => item.alias === config.agent.account || item.id === config.agent.account);
@@ -150,13 +150,13 @@ async function ensureAgentSlot(config) {
       timeoutMs: 10000,
     });
     if (created.code !== 0) {
-      throw new Error(`创建 Agent WeChat 账号槽位失败：${(created.stderr || created.stdout || '').trim().slice(-400)}`);
+      throw new Error(`创建 wx-bridge 原生内核 账号槽位失败：${(created.stderr || created.stdout || '').trim().slice(-400)}`);
     }
     result = await wxJson(config, ['accounts', 'list'], { account: false, timeoutMs: 10000 });
     accounts = result.json?.items || [];
     account = accounts.find((item) => item.alias === config.agent.account || item.id === config.agent.account) || accounts[0];
   }
-  if (!account) throw new Error('Agent WeChat 账号槽位创建后仍未找到');
+  if (!account) throw new Error('wx-bridge 原生内核 账号槽位创建后仍未找到');
   return account;
 }
 
@@ -334,7 +334,7 @@ async function qrLogin(config, flags) {
     await page.close();
   }
   const status = await waitForAuth(config, 20000);
-  if (!status) throw new Error('扫码流程已结束，但 Agent WeChat 账号仍未在线');
+  if (!status) throw new Error('扫码流程已结束，但 wx-bridge 原生内核 账号仍未在线');
   return status;
 }
 
@@ -370,7 +370,7 @@ async function cmdUp(config) {
   await ensureAgentSlot(config);
   let status = await getAuthStatus(config);
   if (!isOnlineStatus(status)) {
-    // Agent WeChat daemon 启动后会异步恢复已保存设备会话；给它一个短暂窗口。
+    // wx-bridge 原生内核 daemon 启动后会异步恢复已保存设备会话；给它一个短暂窗口。
     status = await waitForAuth(config, agentStart.started ? 15000 : 4000);
     if (!status) status = await getAuthStatus(config);
   }
@@ -980,7 +980,7 @@ function printHelp() {
   users memories <wxid> [--limit 100] [--search 文本] [--json]
   users forget <wxid> <记忆ID或key>
   db [path|info]        查看自有 SQLite 数据库路径/表统计
-  chats                 查看 Agent WeChat 会话与名称
+  chats                 查看 wx-bridge 原生内核 会话与名称
   rules [list|add|remove]
                         查看 / 创建 / 删除自动回复规则
   logs [agent|sidecar|core] [--lines 80] [--follow]

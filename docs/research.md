@@ -1,6 +1,6 @@
 # 调研：2026 年个人微信机器人方案盘点与 wx-bridge 的选型
 
-> 说明（2026-12-25 更新）：本文是 2026-12-24 的初版调研记录，保留当时的备选方案对比。当前已实现并验证的传输路线为 **Agent WeChat 原生协议（MIT，Rust）+ `sidecars/agent_wechat` + wx-bridge CLI**；早期 Windows/wxauto 适配器已移除。实际接入与验证状态以 [cli/README.md](../cli/README.md) 和 [real-device-test.md](real-device-test.md) 为准。
+> 说明（2026-12-25 更新）：本文是 2026-12-24 的初版调研记录，保留当时的备选方案对比。当前已实现并验证的传输路线为 **wx-bridge 原生内核协议（MIT，Rust）+ `sidecars/native_core` + wx-bridge CLI**；早期 Windows/wxauto 适配器已移除。实际接入与验证状态以 [cli/README.md](../cli/README.md) 和 [real-device-test.md](real-device-test.md) 为准。
 
 > 调研日期：2026-12-24。以下仓库数据来自 GitHub 页面 / API 与官方文档的实时抓取，生态变化快，接入前请再次核对。
 

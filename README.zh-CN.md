@@ -20,7 +20,7 @@
 
 > **当前状态 · v0.1.0**
 >
-> - 自动化测试：核心 99 项、CLI 13 项、原生 sidecar 21 项；`npm run typecheck` 与 `npm run build` 通过。
+> - 自动化测试：核心 102 项、CLI 13 项、原生 sidecar 25 项；`npm run typecheck` 与 `npm run build` 通过。
 > - 已在 macOS arm64 的真实微信账号上验证：扫码上线、经 `outbox → Governor → sidecar` 的受治理外发、回声入库、真实私聊触发自动回复、CLI 发送与重启复用登录、OneBot v11 只读调用、图片/文件及多模态 Agent 追问。完整清单与步骤见 [docs/real-device-test.md](docs/real-device-test.md)。
 > - 尚未在真实账号上验证：群聊 @ 提及/命令触发、离线/重连/熔断/会话失效演练、聊天内斜杠命令、OneBot 触发的真实联系人外发，以及另一真实账号的入站消息触发 Agent 回复；这些目前由自动化测试覆盖。
 > - 防封策略是基于频率与行为节奏的经验规则，**不保证账号不被限制或封禁**；请阅读 [docs/anti-ban.md](docs/anti-ban.md)。
@@ -28,13 +28,13 @@
 ## 核心能力
 
 - **所有外发只有一条路** — 规则、命令、Agent 回复与工具调用、CLI/API/控制台发送都经过 `outbox → SendScheduler → SendGovernor → sidecar`。频率限额、回复窗口与最小间隔、免打扰时段、养号爬坡、重复与跨会话群发拦截、风控熔断（1h → 4h → 16h → 24h）以及手动暂停，全部在发送前统一判定并留下可审计原因。
-- **服务端 Agent** — 内置 `AgentService`，支持 OpenAI-compatible / DeepSeek Chat Completions 与确定性 mock provider；按会话持久化上下文与运行记录，默认 31 个工具（开启 `bash` 为 32 个），包含 DSH 风格文件/网页工具和 `wx_*` 微信工具；新增 `wx_social_capabilities`、`wx_contacts`、`wx_contact_labels`、`wx_friend_requests`、`wx_moments`、`wx_groups` 覆盖联系人、好友申请、朋友圈与群组扩展动作。入站支持文本、图片、文件、语音、视频、表情包与合并聊天记录；图片会作为 `image_url` 传入并在后续纯文本追问中自动重放最近图片。
-- **社交扩展** — Sidecar Protocol v1.1 与核心新增联系人/标签、好友申请、朋友圈、群组完整链路：`/contacts`、`/contact-labels`、`/friend-requests`、`/moments`、`/groups` 显式 action 白名单，配套 `/api/contacts*`、`/api/friend-requests*`、`/api/moments*`、`/api/groups*` 与 `wx_*` Agent 工具；好友申请/朋友圈/群组等写操作写入 `social_actions`（幂等键、结果未知 `unknown` 不盲重试、审计），联系人/朋友圈/群组变更通过 SSE `social` 事件实时刷新。好友拒绝支持真实远端协议：仓库附带上游补丁（[0001-contact-request-native-reject.patch](patches/agent-wechat/0001-contact-request-native-reject.patch)）与[补丁构建脚本](scripts/build-agent-wechat-patched.sh)，通过原生 verifyuser **opcode 4** 提交拒绝；sidecar 实测能力后走补丁 CLI 并返回真实 `remoteApplied`/`remoteRejected`，没有补丁的 stock 二进制则明确回退本地删除并标记 `localOnly:true, remoteRejected:false, fallbackReason`。`cancel`/`ignore` 只做本地清理（`remoteCanceled:false`），不发送未经验证的撤回协议。真实探测证据见 [docs/upstream-protocol-probe.md](docs/upstream-protocol-probe.md)。
+- **服务端 Agent** — 内置 `AgentService`，支持 OpenAI-compatible / DeepSeek Chat Completions 与确定性 mock provider；按会话持久化上下文与运行记录，默认 32 个工具（开启 `bash` 为 33 个），包含 DSH 风格文件/网页工具和 `wx_*` 微信工具；新增 `wx_social_capabilities`、`wx_contacts`、`wx_contact_labels`、`wx_friend_requests`、`wx_moments`、`wx_groups` 覆盖联系人、好友申请、朋友圈与群组扩展动作，新增 `wx_native_protocol` 接入个人资料、收藏、转账只读、小程序只读与账户操作扩展协议域。入站支持文本、图片、文件、语音、视频、表情包与合并聊天记录；图片会作为 `image_url` 传入并在后续纯文本追问中自动重放最近图片。
+- **社交扩展** — Sidecar Protocol v1.1 与核心内置联系人/标签、好友申请、朋友圈、群组完整链路：`/contacts`、`/contact-labels`、`/friend-requests`、`/moments`、`/groups` 显式 action 白名单及管理 API、Agent 工具与控制台「社交」四标签页。写操作统一写 `social_actions` 审计/幂等；结果未知（`uncertain`/`unknown`/超时）不盲重试，SSE `social` 事件实时刷新。好友拒绝由自有原生协议内核使用 `verifyuser opcode 4` 真实提交，只有 confirmed accepted 才标记 `remoteRejected:true` 并持久化 `remote_applied=1`；旧版二进制缺失能力时明确回退本地删除。取消/忽略仅本地清理，不伪造远端成功。
 - **回复管理** — Agent 设置页以单栏摘要和两个分区管理全局设置：摘要展示作用域、Agent 可用状态、模型与回复管理入口；「自动回复」是即时保存的 Switch；「提示词与模型」是显式保存表单，未保存时顶栏才出现「未保存 / 放弃 / 保存修改」，放弃需确认，离开有未保存提示。回复管理页按会话/群聊列出当前生效状态，可单独设为「跟随全局 / 开启 / 关闭」，并支持搜索与批量开关。每个会话的覆盖设置单独存放在 SQLite `agent_reply_overrides`；v15 起新会话与新群聊首次出现默认写入 `off`（默认关闭），已有会话与显式设置不受影响，手动开启后仍遵循同一优先级。
-- **微信消息完整性** — 本地 sidecar 使用 Python 标准库对接 MIT 开源的 Agent WeChat `wx` 原生协议 daemon（stock 安装固定 v4.15.0；原生好友拒绝补丁构建基于 v4.16.0，通过 `scripts/build-agent-wechat-patched.sh` 安装）。支持引用回复、@ 提及、图片/文件/语音/视频/表情包、合并转发聊天记录、公众号/网页分享卡片（`kind=link`：来源、标题、摘要与外部链接）、消息撤回与群成员查询。入站媒体在到达时由 `MediaArchiveService` 立即复制到项目数据目录 `media/inbound/`，查看时下载的附件也会补存；微信端之后撤回或过期不会再让原文/附件消失。撤回事件只给原消息合并 `meta.recall` 并显示「已撤回」标记，原正文、类型与已归档附件保持不变；历史旧侧车留下的 `[Link]` 文本消息也会在前端兼容为分享卡片。type 10000/10002 系统通知居中显示，微信表情短码（如 `[旺柴]`、`[得意]`）渲染为内联彩色 emoji。
-- **管理控制台** — React 19 + Ant Design 单页应用，并源码引入 beUI 动效组件：顶栏承载当前路由与页面主操作；右侧画布从侧栏边到窗口右边、从顶栏下边线到区域底部全幅铺满，没有外层留白、最大宽度画框或页级 padding，各分区、表格、聊天工作区和账号行以一致的内边距撑满全宽，分区间只用全宽细线。含概览、统一消息时间线、发送队列、账号、Agent 设置、回复管理与风控中心；账号支持编辑名称与内置发送策略；Agent 设置为单栏全幅布局而非页内双栏侧栏；消息图片、表情与发送队列图片缩略图点击后用 beUI `ImageViewer`（`morphing-lightbox`）的遮罩灯箱预览，支持缩放，点击遮罩或按 Esc 关闭，不再新开标签页；新增「社交」页（好友申请 / 联系人 / 朋友圈 / 群组四个标签）：支持好友搜索与申请、同意（可设仅聊天/朋友圈隐私）、本地拒绝与取消、忽略；联系人检索、备注/描述/标签/星标/拉黑、标签管理与通讯录同步；朋友圈 feed、图片遮罩预览、点赞/评论/删除评论、发帖（图片/视频/可见范围/@）、置顶/删除/通知与文章；群列表/详情、建群、成员/管理员/公告/置顶/审批/备注/二维码/退群等全部动作。回复管理只用一张全宽表格，表头保留「一键全部开启 / 一键全部关闭 / 全部跟随全局」；发送队列支持图片/文件/语音/视频入队与预览，视频使用仿微信自定义播放器并支持 HTTP Range。
+- **微信消息完整性与自有内核** — 本地 sidecar 使用 Python 标准库对接仓库内自有原生协议内核 `native-core`（Rust，产品 `wx-bridge-native`，`scripts/build-native-core.sh` 从仓库源码编译安装，源码、CLI、daemon 与协议层均由 wx-bridge 维护；MIT 许可归属见 `native-core/LICENSE`）。消息方向以发送者身份为准：`senderId` 属于当前账号 `wxid` 的消息（包括手机端发出）统一归为 `direction=out`，不再误判为收到；schema v17 已修复历史记录。支持引用回复、@ 提及、图片/文件/语音/视频/表情包、合并转发聊天记录、公众号/网页分享卡片（`kind=link`）、消息撤回与群成员查询；入站媒体立即归档，撤回/过期不再丢失本地附件。
+- **管理控制台** — React 19 + Ant Design 单页应用，并源码引入 beUI 动效组件：顶栏承载路由标题与页面操作，右侧画布全幅铺满、细线分区无卡片堆叠。含概览、统一消息时间线、发送队列、账号、Agent 设置、回复管理、风控中心与「社交」四标签页（好友申请/联系人/朋友圈/群组）。消息页会话预览、概览最近消息和气泡方向统一按本账号发出判定（手机微信发出的消息同样显示「发出/我：」并右对齐）。朋友圈采用多列瀑布流，每张卡片随内容/图片自然撑高，不再有固定高度造成的空洞；图片预览不铺灰色背景，原图不可缓存时无感回退缩略图，仍失败则显示透明紧凑占位而非破图；点击图片仍使用 beUI 遮罩灯箱。
 - **开放接入** — `/api/v1` Bot API（Bearer 令牌、幂等键）、`message.inbound` / `risk.triggered` Webhook（HMAC-SHA256、退避重试、持久化投递记录），以及内置 OneBot v11 兼容网关（HTTP API、正向/反向 WebSocket、数字 ID 映射与受治理的发送动作）。
-- **本地优先** — Node.js 24 + TypeScript + Fastify 5，使用内置 `node:sqlite`（WAL、外键、迁移版本 16）。消息、规则、队列、风控事件、用户画像/记忆、Agent 会话、Webhook 投递以及社交动作审计/好友申请本地拒绝记录都在本地 SQLite，入站附件归档在 `dataDir/media/inbound/`；不依赖外部数据库。
+- **本地优先** — Node.js 24 + TypeScript + Fastify 5，使用内置 `node:sqlite`（WAL、外键、迁移版本 17）。消息、规则、队列、风控事件、用户画像/记忆、Agent 会话、Webhook 投递以及社交动作审计/好友申请本地拒绝记录都在本地 SQLite；原生内核与登录态位于 `~/.local/share/wx-bridge/native-core/`，运行状态位于 `~/.local/state/wx-bridge/`，不依赖外部数据库。
 
 ## 架构与约束
 
@@ -55,7 +55,7 @@ CLI (cli/) / 控制台 (web/) / Bot API / OneBot v11 / Agent API
                      ▼
           Adapter.send ─▶ Sidecar Protocol v1
                      │
-   sidecars/agent_wechat ─▶ Agent WeChat wx daemon ─▶ 微信
+   sidecars/native_core ─▶ 原生内核 daemon ─▶ 微信
 ```
 
 - **发送路径唯一**：规则回复、命令回复、Agent 最终回复、Agent `wx_send_message`/`wx_send_image`/`wx_send_file`/`wx_send_voice`/`wx_send_video` 工具外发、CLI/API/Bot API/控制台发送（含图片/文件/语音/视频与独立排队的 caption）都必须经过 `outbox → SendScheduler → SendGovernor → adapter`；适配器或路由不得直接发送。
@@ -65,7 +65,7 @@ CLI (cli/) / 控制台 (web/) / Bot API / OneBot v11 / Agent API
 
 ## 快速开始
 
-需要 Node.js ≥ 24 与 npm（workspaces）。原生 Agent WeChat 路径目前已在 macOS arm64 验证。
+需要 Node.js ≥ 24 与 npm（workspaces）。原生内核路径目前已在 macOS arm64 验证。
 
 ### 核心 + 管理控制台
 
@@ -97,14 +97,13 @@ npm run demo         # 临时数据目录（默认 .demo-data/），创建模拟
 ```bash
 npm install
 npm run build
-bash scripts/install-agent-wechat.sh   # 仅首次：固定版本 Agent WeChat wx v4.15.0，校验 SHA-256
-bash scripts/build-agent-wechat-patched.sh  # 可选：v4.16.0 + 原生 reject 补丁（需要 Rust/cmake，自动备份 stock）
+bash scripts/build-native-core.sh   # 首次/升级：从仓库内 native-core/ 编译并安装自有原生内核（Rust ≥1.93.1 + cmake）
 npm run cli -- login                   # 首次扫码登录，设备信任会保存
-npm run cli -- status                  # 核心 + Agent WeChat + sidecar + 账号是否在线
+npm run cli -- status                  # 核心 + 原生内核 + sidecar + 账号是否在线
 npm run cli -- down && npm run cli -- up   # 后续重启自动复用已保存登录态
 ```
 
-CLI 配置、密钥、Agent WeChat 登录数据与运行状态分别位于 XDG 私有目录 `~/.config/wx-bridge`、`~/.local/share/wx-bridge` 与 `~/.local/state/wx-bridge`。完整命令（`login`、`up`、`down`、`status`、`send`、`messages`、`chats`、`users`、`rules`、`logs`、`db`、`onebot`）见 [cli/README.md](cli/README.md)。可选网页控制台仍可通过 `npm start` 或 Docker 使用。
+CLI 配置、密钥、原生内核登录数据与运行状态分别位于 XDG 私有目录 `~/.config/wx-bridge`、`~/.local/share/wx-bridge` 与 `~/.local/state/wx-bridge`。完整命令（`login`、`up`、`down`、`status`、`send`、`messages`、`chats`、`users`、`rules`、`logs`、`db`、`onebot`）见 [cli/README.md](cli/README.md)。可选网页控制台仍可通过 `npm start` 或 Docker 使用。
 
 ### OneBot v11
 
@@ -148,7 +147,7 @@ docker compose exec wx-bridge cat /data/admin-token.txt
 # 打开 http://127.0.0.1:8787 ，输入管理密码登录（默认 1234）；API/CLI 使用管理令牌
 ```
 
-Docker 只运行核心与管理控制台；原生 Agent WeChat daemon 与 CLI 运行在宿主机上，sidecar 连接方式（`host.docker.internal`）见[部署与运维](docs/deployment.md)。
+Docker 只运行核心与管理控制台；原生内核 daemon 与 CLI 运行在宿主机上，sidecar 连接方式（`host.docker.internal`）见[部署与运维](docs/deployment.md)。
 
 ### 真实设备验证
 
@@ -180,7 +179,7 @@ Webhook 请求头带 `X-WxBridge-Signature: sha256=HMAC_SHA256(secret, timestamp
 - [Sidecar Protocol v1](docs/sidecar-protocol.md)：如何实现或接入自己的 sidecar
 - [部署与运维](docs/deployment.md)：Docker、systemd、反向代理、备份、排障
 - [真实设备测试手册](docs/real-device-test.md)：已执行/未执行检查、操作步骤与记录模板
-- [Agent WeChat 原生协议 sidecar](sidecars/agent_wechat/README.md)：固定版本 MIT Rust 协议 daemon、安装/扫码登录与适配器说明
+- [自有原生协议内核说明](docs/native-core-protocol.md) 与 [sidecar 适配指南](sidecars/native_core/README.md)：native-core Rust 源码、能力扩展、构建/探测与扫码登录
 
 ## 常用命令、开发与测试
 
@@ -202,14 +201,14 @@ npm run demo           # 使用临时数据目录启动带模拟账号的演示�
 npm run cli -- help    # CLI 入口，见 cli/README.md
 npm run test:cli       # CLI 测试（13 项）
 npm run smoke:sidecar  # Sidecar Protocol 冒烟脚本
-cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py  # 原生 sidecar 单测（21 项）
+cd sidecars/native_core && python3 -m unittest -v test_sidecar.py  # 原生 sidecar 单测（25 项）
 ```
 
-当前自动化基线：服务端 99 项 + CLI 13 项 + sidecar 21 项测试，`npm run typecheck` 与 `npm run build` 通过。真实微信检查单独记录在 [docs/real-device-test.md](docs/real-device-test.md)；自动化覆盖不等同于真实设备验证。
+当前自动化基线：服务端 102 项 + CLI 13 项 + sidecar 25 项测试，`npm run typecheck` 与 `npm run build` 通过。真实微信检查单独记录在 [docs/real-device-test.md](docs/real-device-test.md)；自动化覆盖不等同于真实设备验证。
 
 默认开发分支为 `dev`，`main` 为主分支，远端为 `origin`。本地提交信息使用 `<type>: <中文说明>`，未授权不 push。
 
-项目遵循 [AGENTS.md](AGENTS.md) 中的 SDD 治理结构（`constitution/`、`specs/`、`.ai/`）。当前 Spec 为 [`specs/spec-001-wx-bridge-core/`](specs/spec-001-wx-bridge-core/spec.md)；后续加入的 CLI、Agent WeChat 原生 sidecar、自有 SQLite 用户目录、用户画像/记忆与命令系统、OneBot v11 网关、服务端 Agent 记录在本 README、[cli/README.md](cli/README.md) 与 [docs/architecture.md](docs/architecture.md)。
+项目遵循 [AGENTS.md](AGENTS.md) 中的 SDD 治理结构（`constitution/`、`specs/`、`.ai/`）。当前 Spec 为 [`specs/spec-001-wx-bridge-core/`](specs/spec-001-wx-bridge-core/spec.md)；后续加入的 CLI、wx-bridge 原生内核 sidecar、自有 SQLite 用户目录、用户画像/记忆与命令系统、OneBot v11 网关、服务端 Agent 记录在本 README、[cli/README.md](cli/README.md) 与 [docs/architecture.md](docs/architecture.md)。
 
 ## 贡献与安全
 
@@ -221,6 +220,4 @@ cd sidecars/agent_wechat && python3 -m unittest -v test_sidecar.py  # 原生 sid
 
 [wx-bridge 自有许可协议](LICENSE) © 2026 小洋 / wx-bridge 项目。保留所有权利。
 
-第三方组件仍适用其各自许可：由 [`scripts/install-agent-wechat.sh`](scripts/install-agent-wechat.sh)
-下载的 Agent WeChat daemon 归其作者所有并采用 MIT 许可（见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）；
-npm 依赖保留各自包内的许可文件。
+`native-core/` 的初始实现基于 MIT 许可代码，原版权声明与许可文本保留在 [`native-core/LICENSE`](native-core/LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；其余 npm 依赖保留各自包内许可文件。

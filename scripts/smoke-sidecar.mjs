@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Sidecar Protocol v1 冒烟脚本（用于验证 sidecars/agent_wechat 等适配器的连通性）。
+ * Sidecar Protocol v1 冒烟脚本（用于验证 sidecars/native_core 等适配器的连通性）。
  *
  * 用法：
  *   node scripts/smoke-sidecar.mjs --url http://127.0.0.1:8790 --api-key <KEY>

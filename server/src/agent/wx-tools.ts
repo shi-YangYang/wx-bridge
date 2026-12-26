@@ -721,7 +721,7 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
   );
   const friendRequestsTool = socialTool(
     'wx_friend_requests', 'friend-requests',
-    'Inspect incoming/outgoing friend requests, send a request with an opaque recipientRef, accept an exact expectedVersion (optional chatsOnly/hideMyPosts/hideTheirPosts), or locally ignore/reject/cancel a request. IMPORTANT: upstream wx 4.15 has no remote reject/cancel; reject/cancel/ignore call local delete and explicitly return remoteApplied=false/localOnly=true; never claim the peer was remotely rejected. Writes accept idempotencyKey.',
+    'Inspect incoming/outgoing friend requests, send a request with an opaque recipientRef, accept an exact expectedVersion (optional chatsOnly/hideMyPosts/hideTheirPosts), or reject/cancel/ignore. reject submits the real remote rejection via our native core verifyuser opcode 4 and reports remoteRejected=true only on confirmed acceptance; cancel/ignore are local-only. Legacy binaries fall back to local deletion and report localOnly=true. Writes accept idempotencyKey.',
     ['list', 'get', 'send', 'accept', 'reject', 'cancel', 'ignore'],
   );
   const momentsTool = socialTool(
@@ -731,13 +731,47 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
   );
   const groupsTool = socialTool(
     'wx_groups', 'groups',
-    'Read and manage WeChat groups: list/get/refresh/sync, create (2-40 initial members), rename, remark, my-name, leave, join-approval, announce/clear-announcement, admins add/remove, members list/get/add/remove, pins list/add/remove, qr-code, save-to-contact/remove-from-contacts. Group mutations are audited and idempotencyKey is supported where upstream accepts it.',
+    'Read and manage WeChat groups: list/get/refresh/sync, create (2-40 initial members), rename, remark, my-name, leave, join-approval, announce/clear-announcement, admins add/remove, members list/get/add/remove, pins list/add/remove, qr-code, save-to-contact/remove-from-contacts. Group mutations are audited and idempotencyKey is supported where the native core accepts it.',
     ['list', 'find', 'lookup', 'get', 'search', 'refresh', 'sync', 'create', 'rename', 'remark', 'my-name', 'leave', 'join-approval', 'announce', 'clear-announcement', 'admins-add', 'admins-remove', 'members-add', 'members-remove', 'members-list', 'members-get', 'pins-list', 'pins-add', 'pins-remove', 'qr-code', 'save-to-contacts', 'remove-from-contacts'],
   );
+
+  const nativeProtocolTool: AgentToolDefinition = {
+    name: 'wx_native_protocol',
+    description: 'Invoke allowlisted extensions of the owned native core: profile get/set/qr/qr-reset; favorites list/get/tags/article/remove/star/set-tags/tags-rename/tags-remove; transfers list (read-only); miniprogram info (read-only); account-operations get/cancel. Writes are audited with idempotency and unknown-outcome protection; only perform profile/favorites mutations when the user explicitly asked. Transfers never expose automatic accept/refuse.',
+    parameters: {
+      type: 'object',
+      properties: {
+        domain: { type: 'string', enum: ['me', 'favorites', 'transfers', 'miniprogram', 'account-operations'] },
+        action: { type: 'string', description: 'Action for the selected domain.' },
+        payload: { type: 'object', additionalProperties: true, description: 'Action payload, e.g. {nickname}, {id, starred}, {ids}, {addTags, removeTags}, {appId} or {id}.' },
+        idempotency_key: { type: 'string', description: 'Optional idempotency key for write actions.' },
+      },
+      required: ['domain', 'action'],
+    },
+    source: 'wx-bridge',
+    async execute(args: JsonObject, context: AgentToolContext): Promise<string> {
+      const nativeActions: Record<string, readonly string[]> = {
+        me: ['get', 'set', 'qr', 'qr-reset'],
+        favorites: ['list', 'get', 'tags', 'article', 'remove', 'star', 'set-tags', 'tags-rename', 'tags-remove'],
+        transfers: ['list'],
+        miniprogram: ['info'],
+        'account-operations': ['get', 'cancel'],
+      };
+      const domain = toolArgString(args, 'domain')!.trim();
+      const action = toolArgString(args, 'action')!.trim();
+      if (!nativeActions[domain]?.includes(action)) throw new Error(`不支持的 native 动作：${domain}/${action}`);
+      const payload = toolArgObject(args, 'payload');
+      const idempotencyKey = toolArgString(args, 'idempotency_key', false);
+      if (idempotencyKey) payload.idempotencyKey = idempotencyKey;
+      const result = await deps.social.perform(context.accountId, `native/${domain}` as SocialDomain, action, payload);
+      return json(result);
+    },
+  };
 
   return [
     sendMessage,
     socialCapabilities,
+    nativeProtocolTool,
     contactsTool,
     contactLabelsTool,
     friendRequestsTool,

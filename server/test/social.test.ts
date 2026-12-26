@@ -168,7 +168,7 @@ test('好友申请：同意透传版本/隐私/幂等；拒绝与取消明确为
   }
 });
 
-test('好友拒绝：补丁上游真实远端提交成功持久化 remote_applied，超时标 unknown 且同幂等键不重发', async () => {
+test('好友拒绝：补丁原生内核真实远端提交成功持久化 remote_applied，超时标 unknown 且同幂等键不重发', async () => {
   const { sidecar, ctx, accountId } = await setup();
   try {
     let rejectCalls = 0;
