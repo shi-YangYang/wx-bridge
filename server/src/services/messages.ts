@@ -305,6 +305,55 @@ export class MessageService {
     `).run(accountId, contact.id, contact.name || contact.id, contact.remark ?? null, contact.kind, contact.memberCount ?? null, this.clock.now());
   }
 
+  /**
+   * 把实时联系人目录同步进本地缓存：备注名只在这里覆盖，并回写到已存消息的
+   * conversation_name / sender_name，保证消息、概览、风控排行、Agent/OneBot 等
+   * 所有读取面都优先显示备注名，而不是真实微信昵称。
+   */
+  syncDirectoryContacts(
+    accountId: string,
+    contacts: Array<{ id: string; name?: string | null; remark?: string | null; kind?: string | null }>,
+  ): number {
+    const now = this.clock.now();
+    let changed = 0;
+    const upsert = this.db.prepare(`
+      INSERT INTO contacts (account_id, id, name, remark, kind, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(account_id, id) DO UPDATE SET
+        name = excluded.name,
+        remark = excluded.remark,
+        kind = excluded.kind,
+        updated_at = excluded.updated_at
+    `);
+    const updateConversation = this.db.prepare(
+      "UPDATE messages SET conversation_name = ? WHERE account_id = ? AND conversation_id = ? AND COALESCE(conversation_name, '') <> ?",
+    );
+    const updateSender = this.db.prepare(
+      "UPDATE messages SET sender_name = ? WHERE account_id = ? AND sender_id = ? AND is_self = 0 AND COALESCE(sender_name, '') <> ?",
+    );
+    for (const contact of contacts.slice(0, 500)) {
+      const id = String(contact.id ?? '').trim();
+      if (!id) continue;
+      const remark = typeof contact.remark === 'string' && contact.remark.trim() ? contact.remark.trim().slice(0, 500) : null;
+      const rawName = String(contact.name ?? '').trim() || remark || id;
+      const kind = contact.kind === 'group' || id.endsWith('@chatroom') ? 'group' : 'private';
+      changed += Number(upsert.run(accountId, id, rawName, remark, kind, now).changes ?? 0);
+      const display = remark || rawName;
+      changed += Number(updateConversation.run(display, accountId, id, display).changes ?? 0);
+      if (kind === 'private') changed += Number(updateSender.run(display, accountId, id, display).changes ?? 0);
+    }
+    if (changed > 0) this.events.emit('social', { accountId, domain: 'contacts', action: 'directory.updated', changed });
+    return changed;
+  }
+
+  /** 当前账号有效的联系人备注目录（仅包含设置了备注的 id → remark）。 */
+  remarkDirectory(accountId: string): Map<string, string> {
+    const rows = this.db.prepare(
+      "SELECT id, remark FROM contacts WHERE account_id = ? AND remark IS NOT NULL AND TRIM(remark) <> ''",
+    ).all(accountId) as Array<{ id: string; remark: string }>;
+    return new Map(rows.map((row) => [String(row.id), String(row.remark).trim()]));
+  }
+
   getContact(accountId: string, id: string) {
     const row = this.db.prepare('SELECT * FROM contacts WHERE account_id = ? AND id = ?').get(accountId, id) as Row | undefined;
     return row ? mapContact(row) : null;

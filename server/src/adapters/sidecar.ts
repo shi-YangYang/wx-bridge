@@ -119,7 +119,7 @@ export class ProtocolCapabilityError extends Error {
 
 const SOCIAL_REQUEST_PATHS = new Set([
   '/contacts', '/contact-labels', '/friend-requests', '/moments', '/groups',
-  '/native/me', '/native/favorites', '/native/transfers', '/native/miniprogram', '/native/account-operations',
+  '/native/me', '/native/favorites', '/native/transfers', '/native/miniprogram', '/native/messages', '/native/account-operations',
 ]);
 
 /**

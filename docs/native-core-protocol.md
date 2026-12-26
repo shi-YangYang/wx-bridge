@@ -36,7 +36,8 @@
 
 ### 2.3 自有协议能力清单
 
-- Sidecar Protocol v1.1：联系人/标签、好友申请（真实 reject + 本地回退）、朋友圈、群组、扩展原生域（见 `docs/sidecar-protocol.md` 与 `sidecars/native_core/`）。
+- Sidecar Protocol v1.1：联系人/标签、好友申请（真实 reject + 本地回退）、朋友圈、群组、扩展原生域（`me`、`favorites`、`transfers`、`miniprogram`、`messages`、`account-operations` 共 6 域 26 个白名单动作，见 `docs/sidecar-protocol.md` 与 `sidecars/native_core/`）。
+- 本轮扩展：`favorites media`（收藏附件读取）、`favorites add-text`/`add-message`（收藏文字或聊天消息）、`messages transcribe`（语音转文字）、`translate`（消息翻译/清除）、`article`（公众号文章 Markdown）与 `reminders`/`reminder-add`/`reminder-remove`（消息提醒）；写动作仍经过核心审计/幂等/unknown 保护，不开放转账收款、自动支付、小程序解包或任意 argv 透传。
 - 消息方向归一化：发送者 ID（`senderId`）等于当前账号 `wxid` 即视为本账号发出，手机/其他设备发出的消息与 sidecar 回声一致归类为 `direction=out`；数据库 schema v17 修复历史 `is_self=1, direction=in` 记录。
 - 朋友圈媒体：原图不可缓存时回退缩略图，失败时透明紧凑占位；Web 使用多列瀑布流、卡片高度随内容自适应。
 

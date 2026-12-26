@@ -65,9 +65,10 @@ export function registerSocialRoutes(app: FastifyInstance, bridge: Bridge): void
       domains: NATIVE_EXTENSION_DOMAINS,
       describe: {
         me: 'get / set / qr / qr-reset',
-        favorites: 'list / get / tags / article / remove / star / set-tags / tags-rename / tags-remove',
+        favorites: 'list / get / tags / article / media / add-text / add-message / remove / star / set-tags / tags-rename / tags-remove',
         transfers: 'list（只读；不开放自动收款/拒收）',
         miniprogram: 'info（只读）',
+        messages: 'transcribe / translate / article / reminders / reminder-add / reminder-remove',
         'account-operations': 'get / cancel',
       },
     };

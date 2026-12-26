@@ -129,7 +129,10 @@ elif "groups" in args and "qr-code" in args:
     print(json.dumps({"state": "completed", "output": out}))
 elif "contacts" in args and "get" in args:
     target = args[args.index("get") + 1]
-    print(json.dumps({"id": target, "displayName": "联系人-" + target}))
+    if target == "wxid_remark_priority":
+        print(json.dumps({"id": target, "displayName": "真实昵称", "nickname": "真实昵称", "remark": "备注优先"}))
+    else:
+        print(json.dumps({"id": target, "displayName": "联系人-" + target}))
 elif "groups" in args and "get" in args:
     target = args[args.index("get") + 1]
     print(json.dumps({"id": target, "displayName": "测试群"}))
@@ -536,6 +539,14 @@ class DriverCliTest(unittest.TestCase):
         self.assertEqual(self.driver._display_name("123@chatroom"), "测试群")
         self.assertEqual(self.driver._display_name("123@chatroom"), "测试群")
 
+    def test_display_name_prefers_contact_remark_and_falls_back_to_display_name(self):
+        self.assertEqual(self.driver._display_name("wxid_remark_priority"), "备注优先")
+        self.assertEqual(self.driver._display_name("wxid_remark_priority"), "备注优先")
+        get_calls = [c for c in self.calls() if "contacts" in c and "get" in c and "wxid_remark_priority" in c]
+        self.assertEqual(len(get_calls), 1, "备注解析应命中缓存，不重复调用 CLI")
+        # 未设置备注时退回 displayName/昵称，不返回内部 ID
+        self.assertEqual(self.driver._display_name("wxid_plain_contact"), "联系人-wxid_plain_contact")
+
     def test_watch_loop_fetches_message_and_publishes_sidecar_event(self):
         os.environ["FAKE_WX_MESSAGES"] = json.dumps({
             "msg-1": {
@@ -902,6 +913,9 @@ class NativeProtocolExtensionTest(unittest.TestCase):
 
         def _run_json(self, args, use_account=True, timeout=None):
             self.calls.append((list(args), timeout))
+            if args[:2] == ["favorites", "media"] and "--output" in args:
+                with open(args[args.index("--output") + 1], "wb") as handle:
+                    handle.write(b"\x89PNG\r\n\x1a\nfake-favorite-media")
             return {"ok": True, "argv": list(args)}, 0
 
     def test_me_and_qr_allowlisted_arguments(self):
@@ -939,9 +953,57 @@ class NativeProtocolExtensionTest(unittest.TestCase):
         self.assertEqual(d.calls[-1][0], ["favorites", "tags", "rename", "tag-1", "新标签"])
         np.execute_native(d, "favorites", "remove", {"ids": ["fav-1", "fav-2"]})
         self.assertEqual(d.calls[-1][0], ["favorites", "remove", "fav-1", "fav-2"])
+        np.execute_native(d, "favorites", "add-text", {"text": "  收藏一段文字  "})
+        self.assertEqual(d.calls[-1][0], ["favorites", "add", "--text", "收藏一段文字"])
+        np.execute_native(d, "favorites", "add-message", {"messageId": "msg-123"})
+        self.assertEqual(d.calls[-1][0], ["favorites", "add", "msg-123"])
+        media = np.execute_native(d, "favorites", "media", {"id": "fav-1", "item": "data-2", "quality": "original", "cachedOnly": True})
+        argv = d.calls[-1][0]
+        self.assertEqual(argv[:4], ["favorites", "media", "fav-1", "--output"])
+        self.assertIn("--item=data-2", argv)
+        self.assertIn("--quality=original", argv)
+        self.assertIn("--cached-only", argv)
+        self.assertEqual(media["media"]["contentType"], "image/png")
+        self.assertTrue(base64.b64decode(media["media"]["contentBase64"]).startswith(b"\x89PNG"))
+        for args in ({"text": "   "}, {"text": "x" * 4001}):
+            with self.assertRaises(sc.SocialActionError):
+                np.execute_native(d, "favorites", "add-text", args)
+        with self.assertRaises(sc.SocialActionError):
+            np.execute_native(d, "favorites", "media", {"id": "fav-1", "quality": "huge"})
         for bad in ({"id": "-bad"}, {"id": "fav-1", "starred": "yes"}, {"id": "fav-1", "addTags": []}, {"limit": 0}):
             with self.assertRaises(sc.SocialActionError):
                 np.execute_native(d, "favorites", "list" if "limit" in bad else ("star" if "starred" in bad else ("set-tags" if "addTags" in bad else "remove")), bad)
+
+    def test_messages_tools_and_validation(self):
+        d = self.FakeDriver()
+        np.execute_native(d, "messages", "transcribe", {"id": "msg-1"})
+        self.assertEqual(d.calls[-1][0], ["messages", "transcribe", "msg-1"])
+        np.execute_native(d, "messages", "translate", {"id": "msg-1", "to": "en"})
+        self.assertEqual(d.calls[-1][0], ["messages", "translate", "msg-1", "--to=en"])
+        np.execute_native(d, "messages", "translate", {"id": "msg-1", "clear": True})
+        self.assertEqual(d.calls[-1][0], ["messages", "translate", "msg-1", "--clear"])
+        np.execute_native(d, "messages", "article", {"messageId": "msg-2"})
+        self.assertEqual(d.calls[-1][0], ["messages", "article", "msg-2"])
+        np.execute_native(d, "messages", "reminders", {})
+        self.assertEqual(d.calls[-1][0], ["messages", "reminders", "list"])
+        np.execute_native(d, "messages", "reminder-add", {"id": "msg-1", "at": "2030-01-02T03:04:05+08:00"})
+        self.assertEqual(d.calls[-1][0], ["messages", "reminders", "add", "msg-1", "--at", "2030-01-02T03:04:05+08:00"])
+        np.execute_native(d, "messages", "reminder-remove", {"reminderId": "rem-1"})
+        self.assertEqual(d.calls[-1][0], ["messages", "reminders", "remove", "rem-1"])
+        for action, body in (
+            ("translate", {"id": "msg-1"}),
+            ("translate", {"id": "msg-1", "to": "en", "clear": True}),
+            ("translate", {"id": "msg-1", "to": "--help"}),
+            ("translate", {"id": "msg-1", "to": "e"}),
+            ("reminder-add", {"id": "msg-1", "at": "--now"}),
+            ("reminder-add", {"id": "msg-1"}),
+            ("article", {"id": "-bad"}),
+            ("reminder-remove", {"id": "bad id"}),
+            ("delete-everything", {"id": "msg-1"}),
+        ):
+            with self.assertRaises(sc.SocialActionError) as ctx:
+                np.execute_native(d, "messages", action, body)
+            self.assertIn(ctx.exception.code, ("invalid", "unsupported"))
 
     def test_transfers_miniprogram_operations_and_unknown(self):
         d = self.FakeDriver()
@@ -967,6 +1029,10 @@ class NativeProtocolExtensionTest(unittest.TestCase):
         caps = np.capabilities()
         self.assertIn("get", caps["domains"]["me"])
         self.assertIn("set-tags", caps["writes"]["favorites"])
+        self.assertIn("add-text", caps["writes"]["favorites"])
+        self.assertIn("media", caps["domains"]["favorites"])
+        self.assertEqual(caps["domains"]["messages"], ["transcribe", "translate", "article", "reminders"])
+        self.assertIn("reminder-add", caps["writes"]["messages"])
         self.assertNotIn("accept", caps["domains"].get("transfers", []))
 
 

@@ -85,10 +85,11 @@ python3 sidecars/native_core/native_core_sidecar.py \
 - `GET /events`：SSE；`message`、`status`、`social` 事件。
 - `POST /messages`、`/media`、`/avatar`、`/stickers/preview`、`/chats`、`/group-members`、`/messages/recall`：消息与基础能力。
 - `POST /contacts`、`/contact-labels`、`/friend-requests`、`/moments`、`/groups`：社交显式 action 白名单（见 `social.py`）。
-- `POST /native/{me,favorites,transfers,miniprogram,account-operations}`：自有内核扩展协议域（见 `native_protocol.py`）。
+- `POST /native/{me,favorites,transfers,miniprogram,messages,account-operations}`：自有内核扩展协议域（见 `native_protocol.py`；收藏支持附件读取及文字/聊天消息添加，消息域支持转写、翻译、公众号文章与提醒；默认不开放转账支付/小程序解包/任意命令）。
 
 ## 关键语义
 
+- **备注名优先**：`_display_name()` 优先使用联系人/群 `remark`，无备注才回退 `displayName`/`nickname`；实时消息、入站者名称都会使用该解析。核心在账号上线和 `contact.updated`/`contacts.labels.updated` 事件后同步联系人目录，将备注回写到会话名与发送者名，并在朋友圈/群成员/好友申请/消息会话读取中优先展示备注。
 - **消息方向**：`convert_message()` 与 `_publish_message()` 同时检查 `direction` 与 `senderId`；`senderId == 当前账号 wxid` 即 `isSelf=true`，即使原生内核对手机端发出的记录方向滞后也不会误判为别人；核心再做一次身份归一化并落 `direction=out`。
 - **媒体**：发送/上传的本地路径由核心 `resolveSendableMedia` 校验根目录、大小与文件头；朋友圈媒体按魔数返回真实 Content-Type，原图不可缓存时前端自动回退缩略图。
 - **好友拒绝**：`supports_friend_reject()` 实测当前二进制是否带 `contacts requests reject`；带补丁的内核走真实 verifyuser opcode 4，返回 `remoteRejected:true, localOnly:false`；旧版内核明确回退本地删除并带 `fallbackReason`。`cancel`/`ignore` 只本地清理。

@@ -737,13 +737,13 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
 
   const nativeProtocolTool: AgentToolDefinition = {
     name: 'wx_native_protocol',
-    description: 'Invoke allowlisted extensions of the owned native core: profile get/set/qr/qr-reset; favorites list/get/tags/article/remove/star/set-tags/tags-rename/tags-remove; transfers list (read-only); miniprogram info (read-only); account-operations get/cancel. Writes are audited with idempotency and unknown-outcome protection; only perform profile/favorites mutations when the user explicitly asked. Transfers never expose automatic accept/refuse.',
+    description: 'Invoke allowlisted extensions of the owned native core: profile get/set/qr/qr-reset; favorites list/get/tags/article/media/add-text/add-message/remove/star/set-tags/tags-rename/tags-remove; transfers list (read-only); miniprogram info (read-only); messages transcribe/translate/article/reminders/reminder-add/reminder-remove; account-operations get/cancel. Writes are audited with idempotency and unknown-outcome protection; only perform profile/favorites/message mutations when the user explicitly asked. Transfers never expose automatic accept/refuse.',
     parameters: {
       type: 'object',
       properties: {
-        domain: { type: 'string', enum: ['me', 'favorites', 'transfers', 'miniprogram', 'account-operations'] },
+        domain: { type: 'string', enum: ['me', 'favorites', 'transfers', 'miniprogram', 'messages', 'account-operations'] },
         action: { type: 'string', description: 'Action for the selected domain.' },
-        payload: { type: 'object', additionalProperties: true, description: 'Action payload, e.g. {nickname}, {id, starred}, {ids}, {addTags, removeTags}, {appId} or {id}.' },
+        payload: { type: 'object', additionalProperties: true, description: 'Action payload, e.g. {nickname}, {id, starred}, {ids}, {addTags, removeTags}, {text}, {messageId}, {appId}, {to}, {at}, or {id}.' },
         idempotency_key: { type: 'string', description: 'Optional idempotency key for write actions.' },
       },
       required: ['domain', 'action'],
@@ -752,9 +752,10 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
     async execute(args: JsonObject, context: AgentToolContext): Promise<string> {
       const nativeActions: Record<string, readonly string[]> = {
         me: ['get', 'set', 'qr', 'qr-reset'],
-        favorites: ['list', 'get', 'tags', 'article', 'remove', 'star', 'set-tags', 'tags-rename', 'tags-remove'],
+        favorites: ['list', 'get', 'tags', 'article', 'media', 'add-text', 'add-message', 'remove', 'star', 'set-tags', 'tags-rename', 'tags-remove'],
         transfers: ['list'],
         miniprogram: ['info'],
+        messages: ['transcribe', 'translate', 'article', 'reminders', 'reminder-add', 'reminder-remove'],
         'account-operations': ['get', 'cancel'],
       };
       const domain = toolArgString(args, 'domain')!.trim();

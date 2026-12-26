@@ -76,7 +76,7 @@ export class Bridge {
     this.adapters.register(this.mock);
     this.adapters.register(this.sidecar);
     this.mediaArchive = new MediaArchiveService(this.config, this.messages, this.adapters, this.logger);
-    this.social = new SocialService(this.db, this.accounts, this.adapters, this.events, this.clock, this.logger);
+    this.social = new SocialService(this.db, this.accounts, this.adapters, this.events, this.clock, this.logger, this.messages);
     this.agent = new AgentService({
       db: this.db,
       clock: this.clock,

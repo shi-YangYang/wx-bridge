@@ -7,12 +7,13 @@ import { newId } from '../domain/ids.js';
 import type { LoggerLike } from '../domain/logger.js';
 import type { Account } from '../domain/types.js';
 import type { AccountService } from './accounts.js';
+import type { MessageService } from './messages.js';
 import type { EventBus } from './events.js';
 
 export type SocialDomain = 'contacts' | 'contact-labels' | 'friend-requests' | 'moments' | 'groups'
-  | 'native/me' | 'native/favorites' | 'native/transfers' | 'native/miniprogram' | 'native/account-operations';
+  | 'native/me' | 'native/favorites' | 'native/transfers' | 'native/miniprogram' | 'native/messages' | 'native/account-operations';
 
-export const NATIVE_EXTENSION_DOMAINS = ['me', 'favorites', 'transfers', 'miniprogram', 'account-operations'] as const;
+export const NATIVE_EXTENSION_DOMAINS = ['me', 'favorites', 'transfers', 'miniprogram', 'messages', 'account-operations'] as const;
 export type SocialAction = string;
 
 interface ActionRow {
@@ -47,9 +48,10 @@ const READ_ACTIONS: Record<SocialDomain, Set<string>> = {
   moments: new Set(['list', 'get', 'status', 'article', 'media', 'download', 'notices']),
   groups: new Set(['list', 'find', 'lookup', 'get', 'search', 'refresh', 'sync', 'members-list', 'members-get', 'pins-list', 'qr-code']),
   'native/me': new Set(['get', 'qr']),
-  'native/favorites': new Set(['list', 'get', 'tags', 'article']),
+  'native/favorites': new Set(['list', 'get', 'tags', 'article', 'media']),
   'native/transfers': new Set(['list']),
   'native/miniprogram': new Set(['info']),
+  'native/messages': new Set(['transcribe', 'article', 'reminders']),
   'native/account-operations': new Set(['get']),
 };
 
@@ -58,7 +60,8 @@ const IDEMPOTENT_ACTION_KEYS = new Set([
   'moments:comment', 'moments:post',
   'groups:create', 'groups:rename', 'groups:leave', 'groups:announce', 'groups:members-add', 'groups:members-remove',
   'native/me:set', 'native/me:qr-reset',
-  'native/favorites:remove', 'native/favorites:star', 'native/favorites:set-tags', 'native/favorites:tags-rename', 'native/favorites:tags-remove',
+  'native/favorites:add-text', 'native/favorites:add-message', 'native/favorites:remove', 'native/favorites:star', 'native/favorites:set-tags', 'native/favorites:tags-rename', 'native/favorites:tags-remove',
+  'native/messages:translate', 'native/messages:reminder-add', 'native/messages:reminder-remove',
   'native/account-operations:cancel',
 ]);
 
@@ -67,7 +70,8 @@ const UNCERTAIN_ACTIONS = new Set([
   'moments:comment', 'moments:post', 'moments:delete',
   'groups:create', 'groups:rename', 'groups:leave', 'groups:announce', 'groups:members-add', 'groups:members-remove',
   'native/me:set', 'native/me:qr-reset',
-  'native/favorites:remove', 'native/favorites:star', 'native/favorites:set-tags', 'native/favorites:tags-rename', 'native/favorites:tags-remove',
+  'native/favorites:add-text', 'native/favorites:add-message', 'native/favorites:remove', 'native/favorites:star', 'native/favorites:set-tags', 'native/favorites:tags-rename', 'native/favorites:tags-remove',
+  'native/messages:translate', 'native/messages:reminder-add', 'native/messages:reminder-remove',
   'native/account-operations:cancel',
 ]);
 
@@ -109,6 +113,7 @@ export class SocialService {
     private readonly events: EventBus,
     private readonly clock: Clock,
     private readonly logger: LoggerLike,
+    private readonly messages: MessageService,
   ) {}
 
   private account(accountId: string): Account {
@@ -185,16 +190,135 @@ export class SocialService {
       : null;
     const isRead = READ_ACTIONS[domain]?.has(action) === true;
     if (!isRead) {
-      return this.performWrite(account, domain, action, payload, providedKey);
+      const written = await this.performWrite(account, domain, action, payload, providedKey);
+      if (domain === 'contacts' && (action === 'set' || action === 'remove' || action === 'sync')) {
+        void this.refreshContactsCache(account).catch((error) => this.logger.debug({ err: error, accountId: account.id }, 'contacts cache refresh failed after write'));
+      }
+      return written;
     }
     try {
-      const result = await this.call(account, domain, action, payload);
+      const rawResult = await this.call(account, domain, action, payload);
+      if (domain === 'contacts' && (action === 'list' || action === 'find' || action === 'get' || action === 'sync')) {
+        this.cacheContactsResult(account.id, rawResult);
+      }
+      const result = this.applyRemarks(account.id, domain, action, rawResult);
       return domain === 'friend-requests' && action === 'list'
         ? this.filterRejectedRequests(account.id, result)
         : result;
     } catch (error) {
       throw this.mapError(error);
     }
+  }
+
+  /** 把 sidecar 联系人列表写入本地目录缓存（保留原始昵称与备注两列）。 */
+  private cacheContactsResult(accountId: string, result: Record<string, unknown>): void {
+    const raw = Array.isArray(result.items) ? result.items as Array<Record<string, unknown>> : (result.id ? [result] : []);
+    const contacts = raw.map((item) => {
+      const id = String(item.id ?? '').trim();
+      return {
+        id,
+        name: String(item.nickname || item.displayName || item.name || item.remark || '').trim(),
+        remark: typeof item.remark === 'string' ? item.remark : null,
+        kind: item.kind === 'group' || id.endsWith('@chatroom') ? 'group' : 'private',
+      };
+    }).filter((item) => item.id);
+    if (contacts.length > 0) this.messages.syncDirectoryContacts(accountId, contacts);
+  }
+
+  private async refreshContactsCache(account: Account): Promise<void> {
+    const result = await this.call(account, 'contacts', 'list', { limit: 200 });
+    this.cacheContactsResult(account.id, result);
+  }
+
+  /**
+   * 备注名优先：朋友圈作者/评论/点赞/互动消息与群成员、好友申请等返回体，
+   * 只要存在联系人备注就用备注覆盖真实昵称；没有备注时保留原始显示名。
+   */
+  private applyRemarks(accountId: string, domain: SocialDomain, action: string, result: Record<string, unknown>): Record<string, unknown> {
+    if (!['moments', 'groups', 'friend-requests'].includes(domain)) return result;
+    const remarks = this.messages.remarkDirectory(accountId);
+    if (remarks.size === 0) return result;
+    const pick = (id: unknown, fallback: unknown): string => {
+      const key = id === undefined || id === null ? '' : String(id);
+      const remark = key ? remarks.get(key) : undefined;
+      if (remark) return remark;
+      return typeof fallback === 'string' && fallback.trim() ? fallback : key;
+    };
+    const mapPost = (raw: unknown): unknown => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+      const post = { ...(raw as Record<string, unknown>) };
+      if (post.author !== undefined && post.author !== null) post.authorName = pick(post.author, post.authorName);
+      if (Array.isArray(post.likes)) {
+        post.likes = post.likes.map((rawLike) => {
+          if (!rawLike || typeof rawLike !== 'object') return rawLike;
+          const like = rawLike as Record<string, unknown>;
+          return { ...like, name: pick(like.user ?? like.wxid ?? like.author, like.name ?? like.nickname) };
+        });
+      }
+      if (Array.isArray(post.comments)) {
+        post.comments = post.comments.map((rawComment) => {
+          if (!rawComment || typeof rawComment !== 'object') return rawComment;
+          const comment = { ...(rawComment as Record<string, unknown>) };
+          comment.name = pick(comment.user ?? comment.author ?? comment.fromUsername, comment.name ?? comment.authorName ?? comment.fromNickname);
+          if (comment.replyTo !== undefined && comment.replyTo !== null) comment.replyToName = pick(comment.replyTo, comment.replyToName);
+          return comment;
+        });
+      }
+      return post;
+    };
+    if (domain === 'moments') {
+      if (action === 'list' && Array.isArray(result.items)) return { ...result, items: result.items.map(mapPost) };
+      if (action === 'get') {
+        if (result.moment) return { ...result, moment: mapPost(result.moment) };
+        if (result.id) return mapPost(result) as Record<string, unknown>;
+        return result;
+      }
+      if (action === 'notices' && Array.isArray(result.items)) {
+        return {
+          ...result,
+          items: result.items.map((rawNotice) => {
+            if (!rawNotice || typeof rawNotice !== 'object') return rawNotice;
+            const notice = { ...(rawNotice as Record<string, unknown>) };
+            const who = notice.user ?? notice.author ?? notice.fromUsername ?? notice.wxid;
+            if (who !== undefined && who !== null) {
+              const remark = remarks.get(String(who));
+              if (remark) {
+                notice.name = remark;
+                notice.authorName = remark;
+                notice.fromNickname = remark;
+              }
+            }
+            return notice;
+          }),
+        };
+      }
+      return result;
+    }
+    if (domain === 'groups' && (action === 'members-list' || action === 'members-get')) {
+      const mapMember = (raw: unknown): unknown => {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+        const member = raw as Record<string, unknown>;
+        const uid = String(member.username ?? member.id ?? member.wxid ?? member.user ?? '');
+        const remark = uid ? remarks.get(uid) : undefined;
+        return remark ? { ...member, displayName: remark, name: remark } : member;
+      };
+      if (Array.isArray(result.items)) return { ...result, items: result.items.map(mapMember) };
+      if (result.member && typeof result.member === 'object') return { ...result, member: mapMember(result.member) };
+      return mapMember(result) as Record<string, unknown>;
+    }
+    if (domain === 'friend-requests' && action === 'list' && Array.isArray(result.items)) {
+      return {
+        ...result,
+        items: result.items.map((rawItem) => {
+          if (!rawItem || typeof rawItem !== 'object') return rawItem;
+          const item = rawItem as Record<string, unknown>;
+          const id = item.peerId ?? item.id;
+          const remark = id !== undefined && id !== null ? remarks.get(String(id)) : undefined;
+          return remark ? { ...item, displayName: remark } : item;
+        }),
+      };
+    }
+    return result;
   }
 
   private async performWrite(
@@ -394,8 +518,10 @@ export class SocialService {
   }
 
   private timeoutFor(domain: SocialDomain, action: string): number {
-    if (domain === 'native/favorites' && ['remove', 'set-tags'].includes(action)) return 100_000;
+    if (domain === 'native/favorites' && ['remove', 'set-tags', 'media'].includes(action)) return 100_000;
     if (domain === 'native/favorites' && action === 'article') return 70_000;
+    if (domain === 'native/favorites' && ['add-text', 'add-message'].includes(action)) return 65_000;
+    if (domain === 'native/messages' && ['transcribe', 'translate', 'article'].includes(action)) return 70_000;
     if (domain.startsWith('native/') && (action === 'cancel' || action === 'qr-reset' || action === 'star' || action === 'tags-rename' || action === 'tags-remove')) return 55_000;
     if (domain === 'moments' && (action === 'post' || action === 'download')) return 130_000;
     if (domain === 'moments' && (action === 'media' || action === 'article')) return 70_000;

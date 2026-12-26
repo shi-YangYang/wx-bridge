@@ -22,7 +22,7 @@ async function setup(extraCapabilities: Record<string, unknown> = {}) {
 test('原生扩展协议：能力发现、只读域代理与参数/域名白名单', async () => {
   const { sidecar, ctx, accountId } = await setup({
     nativeExtensions: {
-      domains: { me: ['get', 'qr'], favorites: ['list'], transfers: ['list'], miniprogram: ['info'], 'account-operations': ['get'] },
+      domains: { me: ['get', 'qr'], favorites: ['list'], transfers: ['list'], miniprogram: ['info'], messages: ['transcribe'], 'account-operations': ['get'] },
       writes: { me: ['set'] },
     },
   });
@@ -32,11 +32,12 @@ test('原生扩展协议：能力发现、只读域代理与参数/域名白名�
       calls.push({ path: pathName, body });
       if (pathName === '/native/me' && body.action === 'get') return { status: 200, body: { ok: true, action: 'get', result: { nickname: '小桥', signature: '你好' } } };
       if (pathName === '/native/favorites' && body.action === 'list') return { status: 200, body: { ok: true, action: 'list', result: { items: [{ id: 'fav-1' }], nextCursor: null } } };
+      if (pathName === '/native/messages' && body.action === 'transcribe') return { status: 200, body: { ok: true, action: 'transcribe', result: { text: '你好' } } };
       return { status: 404, body: { ok: false, error: { code: 'unsupported', message: 'unsupported' } } };
     };
     const caps = await ctx.api('GET', `/api/native/capabilities?accountId=${accountId}`);
     assert.equal(caps.statusCode, 200, caps.body);
-    assert.deepEqual(caps.json().domains, ['me', 'favorites', 'transfers', 'miniprogram', 'account-operations']);
+    assert.deepEqual(caps.json().domains, ['me', 'favorites', 'transfers', 'miniprogram', 'messages', 'account-operations']);
     assert.ok(caps.json().capabilities.nativeExtensions.domains.me.includes('get'));
 
     const profile = await ctx.api('POST', '/api/native/me/get', { accountId });
@@ -45,8 +46,13 @@ test('原生扩展协议：能力发现、只读域代理与参数/域名白名�
     const favs = await ctx.api('POST', '/api/native/favorites/list', { accountId, payload: { limit: 5, type: 'image' } });
     assert.equal(favs.statusCode, 200, favs.body);
     assert.equal(favs.json().items[0].id, 'fav-1');
-    assert.deepEqual(calls.map((c) => [c.path, c.body.action]), [['/native/me', 'get'], ['/native/favorites', 'list']]);
-    assert.deepEqual(calls[1]?.body.payload, { limit: 5, type: 'image' });
+    const nativeCalls = calls.filter((call) => call.path !== '/contacts');
+    const transcript = await ctx.api('POST', '/api/native/messages/transcribe', { accountId, payload: { id: 'msg-1' } });
+    assert.equal(transcript.statusCode, 200, transcript.body);
+    assert.equal(transcript.json().text, '你好');
+    nativeCalls.splice(0, nativeCalls.length, ...calls.filter((call) => call.path !== '/contacts'));
+    assert.deepEqual(nativeCalls.map((c) => [c.path, c.body.action]), [['/native/me', 'get'], ['/native/favorites', 'list'], ['/native/messages', 'transcribe']]);
+    assert.deepEqual(nativeCalls[1]?.body.payload, { limit: 5, type: 'image' });
 
     assert.equal((await ctx.api('POST', '/api/native/unknown/get', { accountId })).statusCode, 404);
     assert.equal((await ctx.api('POST', '/api/native/me/GET_BAD', { accountId })).statusCode, 400);
@@ -62,7 +68,15 @@ test('原生扩展协议：写动作审计/幂等重放，未知结果不盲重�
   try {
     let removeCalls = 0;
     let setCalls = 0;
+    let addTextCalls = 0;
     sidecar.protocolHandler = (_method, pathName, body) => {
+      if (pathName === '/native/favorites' && body.action === 'add-text') {
+        addTextCalls += 1;
+        return { status: 200, body: { ok: true, action: 'add-text', result: { state: 'completed', text: body.payload.text } } };
+      }
+      if (pathName === '/native/messages' && body.action === 'translate') {
+        return { status: 200, body: { ok: false, error: { code: 'transient', message: '翻译结果未知' } } };
+      }
       if (pathName === '/native/favorites' && body.action === 'remove') {
         removeCalls += 1;
         return { status: 200, body: { ok: true, action: 'remove', result: { removed: body.payload.ids } } };
@@ -101,11 +115,37 @@ test('原生扩展协议：写动作审计/幂等重放，未知结果不盲重�
     assert.equal(retry.json().error.details.status, 'unknown');
     assert.equal(setCalls, 1);
 
+    // 新协议写动作：收藏文本按幂等键复用响应，不重复请求 sidecar
+    const added = await ctx.api('POST', '/api/native/favorites/add-text', {
+      accountId, payload: { text: '收藏一段文字' }, idempotencyKey: 'native-add-1',
+    });
+    assert.equal(added.statusCode, 200, added.body);
+    assert.ok(added.json().actionId.startsWith('soc_'));
+    const addedReplay = await ctx.api('POST', '/api/native/favorites/add-text', {
+      accountId, payload: { text: '收藏一段文字' }, idempotencyKey: 'native-add-1',
+    });
+    assert.equal(addedReplay.statusCode, 200, addedReplay.body);
+    assert.equal(addedReplay.json().replayed, true);
+    assert.equal(addTextCalls, 1);
+
+    // 新协议写动作：翻译超时返回 unknown，幂等重放不重复调用 sidecar
+    const translated = await ctx.api('POST', '/api/native/messages/translate', {
+      accountId, payload: { id: 'msg-1', to: 'en' }, idempotencyKey: 'native-tr-1',
+    });
+    assert.equal(translated.statusCode, 503, translated.body);
+    assert.equal(translated.json().error.details.status, 'unknown');
+    const translateReplay = await ctx.api('POST', '/api/native/messages/translate', {
+      accountId, payload: { id: 'msg-1', to: 'en' }, idempotencyKey: 'native-tr-1',
+    });
+    assert.equal(translateReplay.statusCode, 409, translateReplay.body);
+
     const actions = await ctx.api('GET', `/api/social/actions?accountId=${accountId}&limit=20`);
     assert.equal(actions.statusCode, 200, actions.body);
     const rows = actions.json().actions;
     assert.equal(rows.some((row: any) => row.domain === 'native/favorites' && row.action === 'remove' && row.status === 'completed'), true);
     assert.equal(rows.some((row: any) => row.domain === 'native/me' && row.action === 'set' && row.status === 'unknown'), true);
+    assert.equal(rows.some((row: any) => row.domain === 'native/favorites' && row.action === 'add-text' && row.status === 'completed'), true);
+    assert.equal(rows.some((row: any) => row.domain === 'native/messages' && row.action === 'translate' && row.status === 'unknown'), true);
   } finally {
     await sidecar.close();
     await ctx.close();

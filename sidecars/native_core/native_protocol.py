@@ -7,9 +7,11 @@
 
 from __future__ import annotations
 
+import os
 import re
+import tempfile
 
-from social import SocialActionError
+from social import SocialActionError, _detect_content_type, _media_result
 
 APP_ID_RE = re.compile(r"^wx[0-9a-f]{16}$")
 TAG_RE = re.compile(r"^[A-Za-z0-9_.:/@+\-]{1,128}$")
@@ -151,6 +153,33 @@ def _favorites(action: str, body: dict, driver) -> dict:
         return driver._run_json(["favorites", "tags", "list"], timeout=30)[0]
     if action == "article":
         return driver._run_json(["favorites", "article", _ident(_value(body, "id"))], timeout=60)[0]
+    if action == "add-text":
+        text = _string(body.get("text"), "text", required=True, max_len=4000)
+        return driver._run_json(["favorites", "add", "--text", text], timeout=45)[0]
+    if action == "add-message":
+        message_id = _ident(_value(body, "messageId", "id"), "messageId")
+        return driver._run_json(["favorites", "add", message_id], timeout=60)[0]
+    if action == "media":
+        fav_id = _ident(_value(body, "id", "favoriteId"), "id")
+        fd, tmp = tempfile.mkstemp(prefix="wx-bridge-favorite-", suffix=".bin")
+        os.close(fd)
+        os.unlink(tmp)
+        try:
+            args = ["favorites", "media", fav_id, "--output", tmp]
+            if _value(body, "item", "dataId") is not None:
+                args.append("--item={}".format(_string(body.get("item", body.get("dataId")), "item", required=True, max_len=200)))
+            if _value(body, "quality") is not None:
+                quality = _string(body.get("quality"), "quality", required=True, max_len=16)
+                if quality not in ("best", "thumbnail", "original"):
+                    raise SocialActionError("invalid", "quality 只能是 best、thumbnail 或 original")
+                args.append("--quality={}".format(quality))
+            if body.get("cachedOnly") is True:
+                args.append("--cached-only")
+            driver._run_json(args, timeout=90)
+            return _media_result(tmp, _detect_content_type(tmp), os.path.basename(tmp))
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
     if action == "remove":
         raw = body.get("ids")
         if raw is None and "id" in body:
@@ -211,6 +240,43 @@ def _miniprogram(action: str, body: dict, driver) -> dict:
     return driver._run_json(["miniprogram", "info", app_id], timeout=45)[0]
 
 
+# ----------------------------------------------------------------------- messages
+def _messages(action: str, body: dict, driver) -> dict:
+    if action == "transcribe":
+        message_id = _ident(_value(body, "id", "messageId"), "id")
+        return driver._run_json(["messages", "transcribe", message_id], timeout=60)[0]
+    if action == "translate":
+        message_id = _ident(_value(body, "id", "messageId"), "id")
+        if body.get("clear") is True and _value(body, "to") is not None:
+            raise SocialActionError("invalid", "to 与 clear 不能同时使用")
+        if body.get("clear") is not True and _value(body, "to") is None:
+            raise SocialActionError("invalid", "翻译需要提供 to 语言，或使用 clear 清除翻译")
+        args = ["messages", "translate", message_id]
+        if body.get("clear") is True:
+            args.append("--clear")
+        else:
+            lang = _string(body.get("to"), "to", required=True, max_len=24)
+            if not re.match(r"^[A-Za-z][A-Za-z_-]{1,23}$", lang):
+                raise SocialActionError("invalid", "to 语言代码格式不合法")
+            args.append("--to={}".format(lang))
+        return driver._run_json(args, timeout=60)[0]
+    if action == "article":
+        message_id = _ident(_value(body, "id", "messageId"), "id")
+        return driver._run_json(["messages", "article", message_id], timeout=60)[0]
+    if action == "reminders":
+        return driver._run_json(["messages", "reminders", "list"], timeout=30)[0]
+    if action == "reminder-add":
+        message_id = _ident(_value(body, "id", "messageId"), "id")
+        at = _string(_value(body, "at", "time"), "at", required=True, max_len=64)
+        if "\x00" in at or "\n" in at or "\r" in at or at.startswith("-"):
+            raise SocialActionError("invalid", "at 时间格式不合法")
+        return driver._run_json(["messages", "reminders", "add", message_id, "--at", at], timeout=45)[0]
+    if action == "reminder-remove":
+        reminder_id = _ident(_value(body, "id", "reminderId"), "id")
+        return driver._run_json(["messages", "reminders", "remove", reminder_id], timeout=30)[0]
+    raise SocialActionError("unsupported", "messages 不支持动作：{}".format(action))
+
+
 # ------------------------------------------------------------- account-operations
 def _account_operations(action: str, body: dict, driver) -> dict:
     if action not in ("get", "cancel"):
@@ -224,14 +290,16 @@ HANDLERS = {
     "favorites": _favorites,
     "transfers": _transfers,
     "miniprogram": _miniprogram,
+    "messages": _messages,
     "account-operations": _account_operations,
 }
 
 READ_ACTIONS = {
     "me": ("get", "qr"),
-    "favorites": ("list", "get", "tags", "article"),
+    "favorites": ("list", "get", "tags", "article", "media"),
     "transfers": ("list",),
     "miniprogram": ("info",),
+    "messages": ("transcribe", "translate", "article", "reminders"),
     "account-operations": ("get",),
 }
 
@@ -241,7 +309,8 @@ def capabilities() -> dict:
         "domains": {domain: list(actions) for domain, actions in READ_ACTIONS.items()},
         "writes": {
             "me": ["set", "qr-reset"],
-            "favorites": ["remove", "star", "set-tags", "tags-rename", "tags-remove"],
+            "favorites": ["add-text", "add-message", "remove", "star", "set-tags", "tags-rename", "tags-remove"],
+            "messages": ["translate", "reminder-add", "reminder-remove"],
             "account-operations": ["cancel"],
         },
     }

@@ -201,14 +201,15 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 
 #### 自有内核扩展协议域（Sidecar Protocol 1.1，向后兼容 v1）
 
-统一为 `POST /native/<domain>`，请求体 `{ "action": "<白名单动作>", "payload": {...} }`，成功返回 `{ok:true, action, result}`，错误保留内核原始 `error.code`。核心对应通用 `POST /api/native/{domain}/{action}`（`accountId` 在 query 或 body，业务字段可放在 `payload` 或平铺），写操作复用 `social_actions` 审计/幂等/未知状态。
+统一为 `POST /native/<domain>`，请求体 `{ "action": "<白名单动作>", "payload": {...} }`，成功返回 `{ok:true, action, result}`，错误保留内核原始 `error.code`。当前共 6 个域、26 个白名单动作（读/写分离；写动作复用核心 `social_actions` 审计、幂等与 unknown 防重放）。核心对应通用 `POST /api/native/{domain}/{action}`（`accountId` 在 query 或 body，业务字段可放在 `payload` 或平铺），写操作复用 `social_actions` 审计/幂等/未知状态。
 
 | 域 | 动作 | 说明 |
 | --- | --- | --- |
 | `me` | `get / set / qr / qr-reset` | 读取/更新个人资料（昵称、性别、签名、国家/省/市与 clear 标志），读取个人二维码（classic/colorful）或重新签发 |
-| `favorites` | `list / get / tags / article / remove / star / set-tags / tags-rename / tags-remove` | 收藏列表（limit/type/tag/cursor）、详情/标签/公众号文章，删除、星标、增删标签、重命名/删除标签；写操作均需显式调用 |
+| `favorites` | `list / get / tags / article / media / add-text / add-message / remove / star / set-tags / tags-rename / tags-remove` | 收藏列表（limit/type/tag/cursor）、详情/标签/公众号文章、媒体附件读取（`media` 校验 `quality=best/thumbnail/original`、`item`、`cachedOnly`，返回受大小上限保护的 Base64 媒体）、收藏文字（`add-text`，最多 4000 字）或已有聊天消息（`add-message`）；删除、星标、增删标签、重命名/删除标签；写操作均需显式调用 |
 | `transfers` | `list` | 仅只读查询未收款转账（direction=sent/received）；不开放自动收款/拒收 |
 | `miniprogram` | `info` | 仅只读查询小程序信息（appId 必须为 `wx`+16 位小写十六进制）；不在控制面下载/解包 |
+| `messages` | `transcribe / translate / article / reminders / reminder-add / reminder-remove` | 语音转文字（`transcribe`）、消息翻译（`translate`，需 `to` 语言代码或 `clear:true` 清除）、公众号文章 Markdown（`article`，仅 `mp.weixin.qq.com`）、提醒列表/设置/移除（`reminders` / `reminder-add` 需 ISO 时间 `at` / `reminder-remove`）；参数经白名单校验，不暴露任意 CLI 选项 |
 | `account-operations` | `get / cancel` | 查询或取消当前账号操作（同步/撤回/转发/联系人/群变更/媒体修复等） |
 
 `/api/native/capabilities` 返回上述域清单与 sidecar 声明的 `nativeExtensions`；真实内核只读验收见 [real-device-test.md](real-device-test.md)。

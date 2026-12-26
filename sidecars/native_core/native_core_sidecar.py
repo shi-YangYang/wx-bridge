@@ -67,7 +67,7 @@ SOCIAL_CAPABILITIES = {
 }
 SOCIAL_EVENT_KINDS = set(SOCIAL_CAPABILITIES["events"])
 SOCIAL_PATHS = ("/contacts", "/contact-labels", "/friend-requests", "/moments", "/groups")
-NATIVE_PATHS = ("/native/me", "/native/favorites", "/native/transfers", "/native/miniprogram", "/native/account-operations")
+NATIVE_PATHS = ("/native/me", "/native/favorites", "/native/transfers", "/native/miniprogram", "/native/messages", "/native/account-operations")
 
 # wx-bridge 原生内核 message.type -> Sidecar message.kind
 MESSAGE_TYPE_KIND = {
@@ -659,39 +659,47 @@ class NativeCoreDriver:
             pass
 
     def _display_name(self, ident: str) -> str:
+        """显示名解析：联系人/群备注优先，其次微信昵称，最后会话列表回退。"""
         if not ident:
             return ""
         if ident == "filehelper":
             return "文件传输助手"
         with self._names_lock:
-            if ident in self._chats:
-                return self._chats[ident]
             if ident in self._contact_names:
                 return self._contact_names[ident]
-        self._refresh_chats()
-        with self._names_lock:
-            if ident in self._chats:
-                return self._chats[ident]
-        # 群聊在 chats list 偶尔尚未刷新时，直接查 groups get（群比普通联系人更可靠）。
         if ident.endswith("@chatroom"):
+            with self._names_lock:
+                if ident in self._chats:
+                    return self._chats[ident]
+            self._refresh_chats()
+            with self._names_lock:
+                if ident in self._chats:
+                    return self._chats[ident]
+            # 群聊在 chats list 偶尔尚未刷新时，直接查 groups get；群备注优先。
             try:
                 payload, _ = self._run_json(["groups", "get", ident], timeout=min(8.0, self.command_timeout))
-                name = str(payload.get("displayName") or payload.get("name") or payload.get("remark") or "")
+                name = str(payload.get("remark") or payload.get("displayName") or payload.get("name") or "").strip()
                 if name:
                     with self._names_lock:
                         self._contact_names[ident] = name
                     return name
             except CliFailure:
                 pass
+            return ident
+        # 私聊优先查联系人详情：remark 是用户设置的备注名，必须压过真实昵称。
         try:
             payload, _ = self._run_json(["contacts", "get", ident], timeout=min(8.0, self.command_timeout))
-            name = str(payload.get("displayName") or payload.get("remark") or payload.get("nickname") or "")
+            name = str(payload.get("remark") or payload.get("displayName") or payload.get("nickname") or "").strip()
             if name:
                 with self._names_lock:
                     self._contact_names[ident] = name
                 return name
         except CliFailure:
             pass
+        self._refresh_chats()
+        with self._names_lock:
+            if ident in self._chats:
+                return self._chats[ident]
         return ident
 
     # ---- 入站消息 ----------------------------------------------------------
