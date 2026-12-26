@@ -6,8 +6,8 @@ import {
   LinkOutlined, PictureOutlined, PlusOutlined, PushpinOutlined, QrcodeOutlined, ReloadOutlined, SearchOutlined,
   SendOutlined, SettingOutlined, StarFilled, StarOutlined, TeamOutlined, UserAddOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
-import { api, errorMessage } from '@/lib/api';
-import { formatDateTime, formatShort, truncate } from '@/lib/format';
+import { api, errorMessage, responseErrorMessage } from '@/lib/api';
+import { formatDateTime, formatShort, linkHost, safeHttpUrl, truncate } from '@/lib/format';
 import { useAppState } from '@/state/AppState';
 import { EntityAvatar, ErrorState, LoadingBlock, NoAccountState } from '@/components/ui';
 import { useImagePreview } from '@/components/ImagePreview';
@@ -674,18 +674,18 @@ function MomentMedia({
   const isVideo = String(media.kind || '').toLowerCase() === 'video';
   const mediaIndex = Number.isFinite(Number(media.index)) ? Number(media.index) : index;
   const sourceKey = `${momentId}:${mediaIndex}:${media.kind || ''}`;
-  const [failed, setFailed] = useState(false);
-  const [retry, setRetry] = useState(0);
-  const [useThumb, setUseThumb] = useState(false);
-  useEffect(() => { setFailed(false); setRetry(0); setUseThumb(false); }, [sourceKey]);
-  // 原图偶发未缓存（409）时先无感回退到缩略图；缩略图也失败才延时重试一次，仍失败则收起破图。
+  // full=false 表示原生只提供缩略图，直接请求 thumb 避免必然失败的 422/409。
+  const hasFull = media.full !== false;
+  const [stage, setStage] = useState<'full' | 'thumb' | 'waiting' | 'retry' | 'failed'>(hasFull ? 'full' : 'thumb');
+  useEffect(() => { setStage(media.full === false ? 'thumb' : 'full'); }, [sourceKey, media.full]);
   useEffect(() => {
-    if (!failed || retry >= 1 || !useThumb) return;
-    const timer = window.setTimeout(() => setRetry(1), 600);
+    if (stage !== 'waiting') return;
+    const timer = window.setTimeout(() => setStage('retry'), 600);
     return () => window.clearTimeout(timer);
-  }, [failed, retry, useThumb]);
+  }, [stage]);
   const baseUrl = `/api/moments/${encodeURIComponent(momentId)}/media/${mediaIndex}?accountId=${encodeURIComponent(accountId)}`;
-  const url = `${baseUrl}${useThumb ? '&thumb=1' : ''}${retry ? `&retry=${retry}` : ''}`;
+  const useThumb = stage !== 'full';
+  const url = `${baseUrl}${useThumb ? '&thumb=1' : ''}${stage === 'retry' ? '&retry=1' : ''}`;
   const fallback = (
     <div className={`wb-moment-media-fallback${single ? ' single' : ''}`} role="img" aria-label={isVideo ? '视频暂时无法显示' : '图片暂时无法显示'}>
       <PictureOutlined />
@@ -693,8 +693,9 @@ function MomentMedia({
     </div>
   );
   const handleImageError = () => {
-    if (!useThumb) { setUseThumb(true); setRetry(0); return; }
-    setFailed(true);
+    if (stage === 'full') { setStage('thumb'); return; }
+    if (stage === 'thumb') { setStage('waiting'); return; }
+    setStage('failed');
   };
   if (isVideo) {
     return (
@@ -707,7 +708,7 @@ function MomentMedia({
       />
     );
   }
-  if (failed) return fallback;
+  if (stage === 'failed' || stage === 'waiting') return fallback;
   return (
     <button
       type="button"
@@ -721,7 +722,6 @@ function MomentMedia({
         loading="lazy"
         draggable={false}
         onError={handleImageError}
-        onLoad={() => setFailed(false)}
       />
     </button>
   );
@@ -877,20 +877,13 @@ function MomentsTab({ accountId, accountWxid }: { accountId: string; accountWxid
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ accountId, ids: [id] }),
       });
-      if (!response.ok) throw new Error('下载失败');
+      if (!response.ok) throw new Error(await responseErrorMessage(response));
       const blob = await response.blob();
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url; link.download = `moment-${id}.zip`; document.body.appendChild(link); link.click(); link.remove();
       URL.revokeObjectURL(url);
       toast.success('已开始下载');
-    } catch (e) { toast.error(err(e)); }
-  };
-  const openArticle = async (id: string) => {
-    try {
-      const res = await api<JsonRecord>(`/api/moments/${encodeURIComponent(id)}/article?accountId=${encodeURIComponent(accountId)}`);
-      const text = typeof res.markdown === 'string' ? res.markdown : JSON.stringify(res, null, 2);
-      Modal.info({ title: '公众号文章', width: 720, content: <pre className="wb-social-article">{text}</pre>, okText: '关闭' });
     } catch (e) { toast.error(err(e)); }
   };
   return (
@@ -934,6 +927,7 @@ function MomentsTab({ accountId, accountWxid }: { accountId: string; accountWxid
             const media: JsonRecord[] = Array.isArray(moment.media) ? moment.media : [];
             const comments: JsonRecord[] = Array.isArray(moment.comments) ? moment.comments : [];
             const likes: any[] = Array.isArray(moment.likes) ? moment.likes : [];
+            const shareHref = safeHttpUrl(moment.share?.url);
             return (
               <article className="wb-moment-card" key={moment.id}>
                 <header className="wb-moment-head">
@@ -973,7 +967,18 @@ function MomentsTab({ accountId, accountWxid }: { accountId: string; accountWxid
                 {moment.share ? (
                   <div className="wb-moment-share">
                     <span><LinkOutlined /> {moment.share.title || moment.share.sourceName || '分享内容'}</span>
-                    {moment.share.url ? <Button size="small" type="link" onClick={() => void openArticle(String(moment.id))}>查看</Button> : null}
+                    {shareHref ? (
+                      <Button
+                        size="small"
+                        type="link"
+                        href={shareHref}
+                        target="_blank"
+                        rel="noopener noreferrer nofollow"
+                        title={`打开 ${linkHost(shareHref) || '原链接'}`}
+                      >
+                        查看
+                      </Button>
+                    ) : null}
                   </div>
                 ) : null}
                 <div className="wb-moment-interactions">
@@ -1190,7 +1195,7 @@ function GroupsTab({ accountId }: { accountId: string }) {
     if (!currentId) return;
     try {
       const response = await fetch(`/api/groups/${encodeURIComponent(currentId)}/qr-code?accountId=${encodeURIComponent(accountId)}`);
-      if (!response.ok) throw new Error('群二维码获取失败');
+      if (!response.ok) throw new Error(await responseErrorMessage(response));
       const blob = await response.blob();
       const dataUrl = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(new Error('读取二维码失败')); reader.readAsDataURL(blob); });
       openImage(dataUrl, '群二维码', { width: 800, height: 800 });

@@ -100,7 +100,7 @@ export function VideoPlayer({ src, poster, className, ariaLabel = '视频消息'
     if (fallback !== undefined) return <>{fallback}</>;
     return (
       <div className="wb-media-fallback">
-        <a href={src} target="_blank" rel="noreferrer">[视频] 点击打开</a>
+        <a href={src} target="_blank" rel="noopener noreferrer">[视频] 点击打开</a>
       </div>
     );
   }

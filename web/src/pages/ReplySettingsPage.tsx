@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Button, Input, Segmented, Spin, Table, Tag, Tooltip } from 'antd';
+import { App, Button, Input, Segmented, Spin, Switch, Table, Tag, Tooltip } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
   CheckCircleOutlined,
@@ -12,6 +12,7 @@ import {
 import { api, errorMessage } from '@/lib/api';
 import { formatDateTime, formatRelative } from '@/lib/format';
 import type {
+  AgentSettingsResponse,
   AgentToolsResponse,
   ConversationReplyMode,
   ConversationReplySetting,
@@ -88,6 +89,28 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
     onSuccess: (data, mode) => {
       queryClient.setQueryData<ConversationReplySettings>(queryKey, data);
       toast.success(mode === 'on' ? '已单独开启全部会话' : mode === 'off' ? '已单独关闭全部会话' : '已全部恢复跟随全局默认');
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
+
+  const globalMutation = useMutation({
+    mutationFn: (enabled: boolean) => api<AgentSettingsResponse>('/api/agent/settings', {
+      method: 'PUT',
+      body: { autoReply: enabled },
+    }),
+    onSuccess: (next) => {
+      queryClient.setQueryData<ConversationReplySettings>(queryKey, (previous) => (
+        previous
+          ? {
+              ...previous,
+              globalAutoReply: next.autoReply,
+              items: previous.items.map((item) => ({ ...item, effective: effectiveFor(item.mode, next.autoReply) })),
+            }
+          : previous
+      ));
+      queryClient.setQueryData<AgentSettingsResponse>(['agent', 'settings'], next);
+      queryClient.setQueryData<AgentToolsResponse>(['agent', 'tools'], (previous) => (previous ? { ...previous, autoReply: next.autoReply } : previous));
+      toast.success(next.autoReply ? '全局自动回复已开启' : '全局自动回复已关闭');
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
@@ -188,6 +211,22 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
           {toolsQuery.isSuccess && !toolsQuery.data.enabled ? (
             <div className="wb-agent-settings-warning">Agent 当前未启用；开启回复时，Agent 不可用的会话仍按旧规则（如满足触发条件）兜底。</div>
           ) : null}
+
+          <div className="wb-reply-global-card">
+            <div className="wb-reply-global-copy">
+              <strong>全局自动回复</strong>
+              <span className={`wb-reply-global-state ${listQuery.data?.globalAutoReply ? 'on' : ''}`}>
+                {listQuery.data?.globalAutoReply ? '已开启' : '已关闭'}
+              </span>
+            </div>
+            <Switch
+              checked={Boolean(listQuery.data?.globalAutoReply)}
+              loading={globalMutation.isPending}
+              disabled={globalMutation.isPending}
+              aria-label="全局自动回复"
+              onChange={(checked) => globalMutation.mutate(checked)}
+            />
+          </div>
 
           <div className="wb-reply-surface">
           <div className="wb-reply-table-card">

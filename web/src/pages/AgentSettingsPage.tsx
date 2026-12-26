@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Button, Input, InputNumber, Popconfirm, Spin, Switch, Tooltip } from 'antd';
+import { App, Button, Input, InputNumber, Popconfirm, Spin, Tooltip } from 'antd';
 import { ArrowRightOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import type { AgentSettingsResponse, AgentToolsResponse } from '@/lib/types';
@@ -61,7 +61,6 @@ function AgentSettingsContent() {
   const loaded = Boolean(settingsQuery.data) && !settingsQuery.isError;
   const data = settingsQuery.data;
   const provider = data?.provider;
-  const autoReply = Boolean(data?.autoReply);
   const available = Boolean(data?.available);
 
   const savedForm = useMemo<SettingsForm>(
@@ -77,20 +76,6 @@ function AgentSettingsContent() {
     ),
     [form, loaded, savedForm],
   );
-
-  const autoReplyMutation = useMutation({
-    mutationFn: (enabled: boolean) => api<AgentSettingsResponse>('/api/agent/settings', {
-      method: 'PUT',
-      body: { autoReply: enabled },
-    }),
-    onSuccess: (next) => {
-      queryClient.setQueryData<AgentSettingsResponse>(['agent', 'settings'], next);
-      queryClient.setQueryData<AgentToolsResponse>(['agent', 'tools'], (old) => (old ? { ...old, autoReply: next.autoReply } : old));
-      void queryClient.invalidateQueries({ queryKey: ['agent', 'conversation-replies'] });
-      toast.success(next.autoReply ? '自动回复已开启' : '自动回复已关闭');
-    },
-    onError: (error) => toast.error(errorMessage(error)),
-  });
 
   const settingsMutation = useMutation({
     mutationFn: (payload: SettingsForm) => api<AgentSettingsResponse>('/api/agent/settings', {
@@ -213,34 +198,13 @@ function AgentSettingsContent() {
                 </span>
               </div>
               <Link to="/reply-settings" className="wb-settings-exceptions">
-                管理会话例外 <ArrowRightOutlined />
+                回复管理 <ArrowRightOutlined />
               </Link>
             </div>
 
             {!available ? (
               <div className="wb-agent-settings-warning wb-settings-warning">{unavailableHint}</div>
             ) : null}
-
-            <section className="wb-settings-section" aria-labelledby="wb-agent-auto-reply-title">
-              <div className="wb-settings-toggle-row">
-                <div className="wb-settings-section-copy">
-                  <h2 id="wb-agent-auto-reply-title">自动回复</h2>
-                  <p>全局默认适用于未单独设置的已有会话；新会话与新群聊默认关闭，可在回复管理中开启。</p>
-                </div>
-                <div className="wb-settings-toggle-control">
-                  <span className={`wb-settings-toggle-state ${autoReply ? 'on' : ''}`}>
-                    {autoReply ? '已开启' : '已关闭'}
-                  </span>
-                  <Switch
-                    checked={autoReply}
-                    loading={autoReplyMutation.isPending}
-                    disabled={autoReplyMutation.isPending}
-                    aria-label="全局自动回复"
-                    onChange={(checked) => autoReplyMutation.mutate(checked)}
-                  />
-                </div>
-              </div>
-            </section>
 
             <section className="wb-settings-section" aria-labelledby="wb-agent-custom-title">
               <div className="wb-settings-section-heading">

@@ -30,6 +30,18 @@ export interface UsageSnapshot {
   caps: { minute: number; hour: number; day: number; proactiveDay: number };
 }
 
+export interface ProtectionSettings {
+  quietHours: { enabled: boolean; start: string; end: string };
+  duplicateGuard: { enabled: boolean; windowMinutes: number };
+  broadcastGuard: { enabled: boolean; conversations: number; windowMinutes: number };
+  requireMention: boolean;
+}
+
+export interface ProtectionSettingsResponse {
+  protections: ProtectionSettings;
+  defaults: ProtectionSettings;
+}
+
 export interface Governor {
   profile: GovernorProfile;
   limits: GovernorLimits;

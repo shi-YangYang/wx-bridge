@@ -621,68 +621,6 @@ button, input, textarea, select {
   vertical-align: 0;
 }
 
-/* ---------- 额度条 ---------- */
-.wb-meter-row {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 11px 0;
-  border-bottom: 1px dashed var(--wb-line);
-}
-
-.wb-meter-row:first-child {
-  padding-top: 2px;
-}
-
-.wb-meter-row:last-child {
-  border-bottom: none;
-  padding-bottom: 2px;
-}
-
-.wb-meter-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 10px;
-  font-size: 13px;
-}
-
-.wb-meter-name {
-  color: var(--wb-ink-2);
-}
-
-.wb-meter-num {
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.wb-meter-num span {
-  color: var(--wb-muted);
-  font-weight: 400;
-}
-
-.wb-meter-track {
-  height: 7px;
-  border-radius: 999px;
-  background: #ecf2ee;
-  overflow: hidden;
-}
-
-.wb-meter-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, #0e9e68, #22c885);
-  transition: width 0.4s ease;
-}
-
-.wb-meter-fill.warn {
-  background: linear-gradient(90deg, #d99a1f, #f0b63c);
-}
-
-.wb-meter-fill.danger {
-  background: linear-gradient(90deg, #c94141, #e26b6b);
-}
-
 .wb-warmup {
   margin-top: 14px;
   padding: 11px 12px;
@@ -3906,15 +3844,6 @@ kbd,
   margin-top: 4px;
 }
 
-.wb-ov-quota-panel .wb-meter-row {
-  padding-top: 11px;
-  padding-bottom: 11px;
-}
-
-.wb-ov-quota-panel .wb-meter-row:first-child {
-  padding-top: 0;
-}
-
 .wb-ov-quota-panel .wb-warmup {
   margin-top: 14px;
 }
@@ -6075,3 +6004,109 @@ a.wb-link-card:hover {
   .wb-risk-queue { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .wb-risk-queue-arrow { display: none; }
 }
+
+/* ---------- 本轮：简洁风控/保护设置/回复管理全局开关/概览保护摘要 ---------- */
+.wb-risk-status-reason { margin-top: 6px; color: var(--wb-muted); font-size: 12px; line-height: 1.45; }
+.wb-risk-panel-head { align-items: center; margin-bottom: 10px; }
+
+.wb-risk-rules { gap: 0; padding: 0; }
+.wb-risk-rule-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--wb-line);
+  font-size: 13px;
+}
+.wb-risk-rule-row:last-child { border-bottom: 0; }
+.wb-risk-dot { flex: 0 0 7px; width: 7px; height: 7px; border-radius: 50%; background: #c6d2cc; }
+.wb-risk-dot.on { background: #0d865a; box-shadow: 0 0 0 3px rgba(13, 134, 90, 0.1); }
+.wb-risk-dot.builtin { background: #93a79d; }
+.wb-risk-rule-label { color: var(--wb-ink); font-weight: 560; white-space: nowrap; }
+.wb-risk-rule-value {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #f1f8f4;
+  color: #21664d;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.wb-risk-rule-value.off { color: var(--wb-muted); background: #f3f5f4; }
+.wb-risk-rule-builtin { margin-left: auto; color: #98a7a0; font-size: 11px; letter-spacing: 0.04em; white-space: nowrap; }
+.wb-risk-rules-split { height: 1px; margin: 3px 0; background: var(--wb-line); }
+
+.wb-ov-protect-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 14px; }
+.wb-ov-protect-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--wb-line);
+  border-radius: 10px;
+  background: #f8fbf9;
+}
+.wb-ov-protect-item > span { color: var(--wb-muted); font-size: 11.5px; }
+.wb-ov-protect-item strong {
+  overflow: hidden;
+  color: var(--wb-ink);
+  font-size: 19px;
+  font-weight: 650;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.wb-ov-protect-item small { color: var(--wb-muted); font-size: 11.5px; font-weight: 450; }
+.wb-ov-quota-panel .wb-warmup { margin-top: 14px; }
+
+.wb-reply-global-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 13px 18px;
+  border: 1px solid var(--wb-line);
+  border-radius: 12px;
+  background: #fff;
+  margin-bottom: 12px;
+}
+.wb-reply-global-copy { display: flex; align-items: center; gap: 10px; }
+.wb-reply-global-copy strong { color: var(--wb-ink); font-size: 14px; font-weight: 620; }
+.wb-reply-global-state {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f1f3f2;
+  color: var(--wb-muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.wb-reply-global-state.on { background: #e8f6ef; color: #21664d; }
+
+.wb-protect-state { display: grid; place-items: center; min-height: 220px; }
+.wb-protect-form { display: flex; flex-direction: column; }
+.wb-protect-row { display: flex; flex-direction: column; gap: 10px; padding: 16px 0; border-bottom: 1px solid var(--wb-line); }
+.wb-protect-row:last-child { border-bottom: 0; }
+.wb-protect-row-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.wb-protect-row-toggle { flex-direction: row; align-items: center; justify-content: space-between; }
+.wb-protect-label { display: inline-flex; align-items: center; gap: 7px; color: var(--wb-ink); font-size: 14px; }
+.wb-protect-label strong { font-weight: 600; }
+.wb-protect-label .anticon { color: #9aaba3; font-size: 12px; cursor: help; }
+.wb-protect-inline-fields { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--wb-muted); font-size: 12.5px; }
+.wb-protect-inline-fields .ant-input { width: 118px; height: 34px; border-radius: 8px; font-variant-numeric: tabular-nums; }
+.wb-protect-inline-fields .ant-input-number { width: 88px; height: 34px; border-radius: 8px; }
+.wb-protect-sep { color: #c5d1cb; }
+.wb-protect-error { color: #c2413e; font-size: 12px; }
+.wb-protect-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; }
+.wb-protect-footer-actions { display: flex; gap: 8px; }
+
+@media (max-width: 960px) {
+  .wb-ov-protect-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.wb-risk-chart { margin: 2px 0 14px; }
+.wb-risk-chart .wb-activity-chart { min-height: 190px; }

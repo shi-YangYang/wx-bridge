@@ -7,7 +7,6 @@ import {
   ADAPTER_LABEL,
   formatCountdown,
   formatShort,
-  PROFILE_LABEL,
   RISK_TYPE_LABEL,
   truncate,
   isOutgoingMessage,
@@ -22,7 +21,6 @@ import {
   ErrorState,
   EntityAvatar,
   LoadingBlock,
-  Meter,
   NoAccountState,
   RiskEventList,
   StatusBadge,
@@ -60,16 +58,15 @@ function OverviewContent({ accountId }: { accountId: string }) {
   if (query.error || !query.data) return <ErrorState error={query.error} onRetry={() => void query.refetch()} />;
 
   const { account, governor, stats, series, recentMessages, recentRiskEvents } = query.data;
-  const { usage, warmup } = governor;
+  const { warmup } = governor;
   const riskText = account.status === 'risk_paused'
     ? `账号因「${RISK_TYPE_LABEL[account.riskReason ?? ''] ?? account.riskReason ?? '风控信号'}」暂停发送，${account.riskUntil ? `预计 ${formatShort(account.riskUntil)} 自动恢复（约 ${formatCountdown(account.riskUntil - Date.now())}后）。` : '等待人工处理。'}`
-    : '发送已手动暂停。队列中的消息会保留，恢复后按额度继续发送。';
+    : '发送已手动暂停。队列中的消息会保留，恢复后继续发送。';
 
   return (
     <>
       <PageActions>
         <span className="wb-context-pill">{ADAPTER_LABEL[account.adapter]}</span>
-        <span className="wb-context-pill accent">{PROFILE_LABEL[governor.profile]}策略</span>
       </PageActions>
 
       <div className="wb-stack">
@@ -146,7 +143,6 @@ function OverviewContent({ accountId }: { accountId: string }) {
               <div className="wb-ov-panel-head">
                 <div>
                   <h3>24 小时消息节奏</h3>
-                  <p>按整点小时对比收到与发出数量</p>
                 </div>
                 <ActivityLegend />
               </div>
@@ -155,29 +151,34 @@ function OverviewContent({ accountId }: { accountId: string }) {
 
             <div className="wb-ov-panel wb-ov-quota-panel">
               <div className="wb-ov-panel-head">
-                <div>
-                  <h3>发送额度</h3>
-                  <p>{PROFILE_LABEL[governor.profile]}策略 · 滚动窗口</p>
-                </div>
+                <h3>发送保护</h3>
                 <Link className="wb-link wb-ov-panel-link" to="/risk">
-                  调整策略 <ArrowRightOutlined />
+                  风控中心 <ArrowRightOutlined />
                 </Link>
               </div>
-              <div className="wb-ov-meters">
-                <Meter label="每分钟" used={usage.minute} cap={usage.caps.minute} />
-                <Meter label="每小时" used={usage.hour} cap={usage.caps.hour} />
-                <Meter label="每 24 小时" used={usage.day} cap={usage.caps.day} />
-                <Meter label="主动消息 · 24 小时" used={usage.proactiveDay} cap={usage.caps.proactiveDay} />
+              <div className="wb-ov-protect-grid">
+                <div className="wb-ov-protect-item">
+                  <span>待发送队列</span>
+                  <strong>{stats.pending}<small> 条</small></strong>
+                </div>
+                <div className="wb-ov-protect-item">
+                  <span>下一发送窗口</span>
+                  <strong>{account.status === 'risk_paused' ? (account.riskUntil && account.riskUntil > Date.now() ? formatCountdown(account.riskUntil - Date.now()) : '等待恢复') : account.status === 'paused' ? '已暂停' : account.paceUntil > Date.now() ? formatCountdown(account.paceUntil - Date.now()) : '就绪'}</strong>
+                </div>
+                <div className="wb-ov-protect-item">
+                  <span>24 小时拦截</span>
+                  <strong>{stats.guardBlocked24h}<small> 条</small></strong>
+                </div>
+                <div className="wb-ov-protect-item">
+                  <span>连续风控</span>
+                  <strong>{account.riskStrikes}<small> 次</small></strong>
+                </div>
               </div>
               <div className="wb-warmup">
                 {warmup.active ? (
-                  <span>
-                    养号期 <strong>第 {warmup.day} / {warmup.days} 天</strong> · 额度系数 {Math.round(warmup.factor * 100)}%
-                  </span>
+                  <span>新号适应期 <strong>第 {warmup.day} / {warmup.days} 天</strong></span>
                 ) : (
-                  <span>
-                    <strong>养号期已结束</strong> · 额度全量开放
-                  </span>
+                  <span><strong>新号适应期已结束</strong></span>
                 )}
               </div>
             </div>
@@ -188,7 +189,6 @@ function OverviewContent({ accountId }: { accountId: string }) {
               <div className="wb-ov-panel-head">
                 <div>
                   <h3>最近消息</h3>
-                  <p>最近的收发动态</p>
                 </div>
                 <Link className="wb-link wb-ov-panel-link" to="/messages">
                   全部消息 <ArrowRightOutlined />
@@ -230,7 +230,6 @@ function OverviewContent({ accountId }: { accountId: string }) {
               <div className="wb-ov-panel-head">
                 <div>
                   <h3>风控动态</h3>
-                  <p>熔断与风险事件</p>
                 </div>
                 <Link className="wb-link wb-ov-panel-link" to="/risk">
                   风控中心 <ArrowRightOutlined />

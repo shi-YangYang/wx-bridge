@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Button, Input, Spin, Tag } from 'antd';
 import { FileTextOutlined, HistoryOutlined, LinkOutlined, MessageOutlined, PaperClipOutlined, PictureOutlined, SettingOutlined, SmileOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
-import { formatClock, formatRelative, formatShort, isOutgoingMessage, reasonText, truncate } from '@/lib/format';
+import { formatClock, formatRelative, formatShort, isOutgoingMessage, linkHost, reasonText, safeHttpUrl, truncate } from '@/lib/format';
 import type { ConversationSummary, Message, OutboxItem, StickerInfo } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
 import { EmptyState, ErrorState, EntityAvatar, NoAccountState } from '@/components/ui';
@@ -54,7 +54,7 @@ function InlineMedia({ message, label }: { message: Message; label: string }) {
   if (mode === 'failed') {
     return (
       <div className="wb-media-fallback">
-        <a href={url} target="_blank" rel="noreferrer">[{label}] 点击查看</a>
+        <a href={url} target="_blank" rel="noopener noreferrer">[{label}] 点击查看</a>
       </div>
     );
   }
@@ -198,25 +198,6 @@ interface LinkInfo {
   url: string;
   description: string;
   sourceName: string;
-}
-
-function safeHttpUrl(raw: string): string | null {
-  const value = String(raw ?? '').trim();
-  if (!value || value.length > 4096) return null;
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.toString() : null;
-  } catch {
-    return null;
-  }
-}
-
-function linkHost(url: string): string {
-  try {
-    return new URL(url).hostname.replace(/^www\./i, '');
-  } catch {
-    return '';
-  }
 }
 
 function legacyLinkInfo(content: string): LinkInfo | null {
@@ -442,7 +423,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
       api('/api/messages/send', { method: 'POST', body: { accountId, conversationId: selectedConversation, text } }),
     onSuccess: () => {
       setDraft('');
-      toast.success('已进入发送队列，系统会按额度与间隔投递');
+      toast.success('已进入发送队列，系统会自动排队发送');
       void queryClient.invalidateQueries({ queryKey: ['outbox'] });
     },
     onError: (error) => toast.error(errorMessage(error)),

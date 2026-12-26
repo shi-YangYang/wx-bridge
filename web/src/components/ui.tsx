@@ -5,7 +5,7 @@ import { InboxOutlined, ReloadOutlined, RobotOutlined } from '@ant-design/icons'
 import { AnimatedBadge } from '@/components/motion/animated-badge';
 import { AnimatedNumber } from '@/components/motion/animated-number';
 import { errorMessage } from '@/lib/api';
-import { avatarColor, formatCountdown, formatPercent, formatShort, initialOf, RISK_TYPE_LABEL, STATUS_META } from '@/lib/format';
+import { avatarColor, formatCountdown, formatShort, initialOf, RISK_TYPE_LABEL, STATUS_META } from '@/lib/format';
 import type { AccountStatus, RiskEvent, SeriesPoint } from '@/lib/types';
 
 export function InitialAvatar({ name, seed, size = 36 }: { name: string; seed?: string; size?: number }) {
@@ -85,24 +85,6 @@ export function StatusBadge({ status, size = 'sm' }: { status: AccountStatus; si
     <AnimatedBadge status={meta.badge} size={size} pulse={status === 'risk_paused'}>
       {meta.label}
     </AnimatedBadge>
-  );
-}
-
-export function Meter({ label, used, cap }: { label: string; used: number; cap: number }) {
-  const percent = formatPercent(used, cap);
-  const tone = used >= cap ? 'danger' : percent >= 80 ? 'warn' : '';
-  return (
-    <div className="wb-meter-row">
-      <div className="wb-meter-top">
-        <span className="wb-meter-name">{label}</span>
-        <span className="wb-meter-num">
-          {used} <span>/ {cap}</span>
-        </span>
-      </div>
-      <div className="wb-meter-track" role="progressbar" aria-label={label} aria-valuenow={used} aria-valuemax={cap}>
-        <div className={`wb-meter-fill ${tone}`} style={{ width: `${Math.max(percent, used > 0 ? 3 : 0)}%` }} />
-      </div>
-    </div>
   );
 }
 

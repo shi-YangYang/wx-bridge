@@ -3,8 +3,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Button, Checkbox, Form, Input, Modal, Popconfirm, Radio, Spin } from 'antd';
 import { CheckCircleFilled, EditOutlined, PlusOutlined, QrcodeOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
-import { formatDateTime, formatShort, PROFILE_LABEL, RISK_TYPE_LABEL } from '@/lib/format';
-import type { AccountView, GovernorProfile } from '@/lib/types';
+import { formatDateTime, formatShort, RISK_TYPE_LABEL } from '@/lib/format';
+import type { AccountView } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
 import { EntityAvatar, LoadingBlock, StatusBadge } from '@/components/ui';
 import { PageActions } from '@/components/PageChrome';
@@ -137,8 +137,8 @@ export function AccountsPage() {
                 </div>
 
                 <dl className="wb-kv">
-                  <dt>发送策略</dt>
-                  <dd>{PROFILE_LABEL[account.profile as GovernorProfile]} · {seniority}</dd>
+                  <dt>接入时间</dt>
+                  <dd>{seniority}</dd>
                   <dt>风控记录</dt>
                   <dd>
                     {account.riskStrikes > 0
@@ -410,7 +410,6 @@ function AccountModal({
           name: values.name.trim(),
           adapter: targetAdapter,
           adapterConfig,
-          profile: 'cautious',
           ...(values.skipWarmup ? { warmupStartedAt: null } : {}),
         },
       });
@@ -495,7 +494,6 @@ function AccountModal({
 
 interface AccountEditValues {
   name: string;
-  profile?: 'cautious' | 'balanced';
 }
 
 function AccountEditModal({
@@ -512,10 +510,7 @@ function AccountEditModal({
 
   useEffect(() => {
     if (!account) return;
-    form.setFieldsValue({
-      name: account.name,
-      profile: account.profile === 'custom' ? undefined : account.profile,
-    });
+    form.setFieldsValue({ name: account.name });
   }, [account, form]);
 
   const mutation = useMutation({
@@ -526,12 +521,6 @@ function AccountEditModal({
         method: 'PATCH',
         body: { name },
       });
-      if (values.profile && values.profile !== account.profile) {
-        await api(`/api/accounts/${encodeURIComponent(account.id)}/governor`, {
-          method: 'PUT',
-          body: { profile: values.profile },
-        });
-      }
     },
     onSuccess: () => {
       toast.success('账号已更新');
@@ -580,16 +569,6 @@ function AccountEditModal({
         >
           <Input placeholder="例如：我的微信" maxLength={60} autoComplete="off" />
         </Form.Item>
-        {account?.profile === 'custom' ? (
-          <div className="wb-account-tip">当前为自定义发送策略，如需调整请前往风控中心。</div>
-        ) : (
-          <Form.Item name="profile" label="发送策略" style={{ marginBottom: 0 }}>
-            <Radio.Group optionType="button" buttonStyle="solid">
-              <Radio.Button value="cautious">{PROFILE_LABEL.cautious}</Radio.Button>
-              <Radio.Button value="balanced">{PROFILE_LABEL.balanced}</Radio.Button>
-            </Radio.Group>
-          </Form.Item>
-        )}
       </Form>
     </Modal>
   );

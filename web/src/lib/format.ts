@@ -5,12 +5,6 @@ export function isOutgoingMessage(message: Pick<Message, 'direction' | 'isSelf'>
   return message.direction === 'out' || message.isSelf;
 }
 
-export const PROFILE_LABEL: Record<string, string> = {
-  cautious: '稳健',
-  balanced: '均衡',
-  custom: '自定义',
-};
-
 export const ADAPTER_LABEL: Record<string, string> = {
   sidecar: 'Sidecar HTTP',
   mock: '本地模拟',
@@ -60,13 +54,13 @@ export const REASON_LABEL: Record<string, string> = {
   proactive: '主动消息',
   quiet_hours: '免打扰时段，延迟发送',
   global_pace: '等待全局发送节奏',
-  global_minute_limit: '分钟额度已满',
-  global_hour_limit: '小时额度已满',
-  global_day_limit: '24 小时额度已满',
-  conversation_hour_limit: '该会话小时额度已满',
-  conversation_day_limit: '该会话 24 小时额度已满',
+  global_minute_limit: '分钟节奏保护中',
+  global_hour_limit: '小时节奏保护中',
+  global_day_limit: '24 小时节奏保护中',
+  conversation_hour_limit: '会话冷却中',
+  conversation_day_limit: '会话今日节奏保护中',
   conversation_min_interval: '等待会话发送间隔',
-  proactive_day_limit: '主动消息日额度已满',
+  proactive_day_limit: '主动消息达到今日节奏上限',
   adapter_offline: '适配器离线，等待重连',
   account_paused: '账号已暂停',
   risk_paused: '风控暂停中，等待恢复',
@@ -137,11 +131,6 @@ export function formatRelative(ts: number, now = Date.now()): string {
   return formatShort(ts);
 }
 
-export function formatPercent(used: number, cap: number): number {
-  if (cap <= 0) return used > 0 ? 100 : 0;
-  return Math.min(100, Math.round((used / cap) * 100));
-}
-
 export function formatInterval(ms: number): string {
   if (ms <= 0) return '无间隔';
   if (ms < 1000) return `${ms}ms`;
@@ -179,4 +168,24 @@ export function initialOf(name: string): string {
 export function truncate(text: string, max = 80): string {
   const chars = [...text];
   return chars.length > max ? `${chars.slice(0, max).join('')}…` : text;
+}
+
+/** 只允许 http(s) 外链进入新标签页，拒绝 javascript:/data: 等危险协议。 */
+export function safeHttpUrl(raw: unknown): string | null {
+  const value = String(raw ?? '').trim();
+  if (!value || value.length > 4096) return null;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function linkHost(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./i, '');
+  } catch {
+    return '';
+  }
 }
