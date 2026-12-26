@@ -110,10 +110,11 @@ test('联系人备注自动同步：上线后无需打开社交页即可同步�
   const sidecar = await FakeSidecar.start();
   const ctx = await createTestApp();
   try {
+    let remarkValue = '自动同步备注';
     sidecar.protocolHandler = (_method, pathName, body) => {
       if (pathName === '/contacts' && body.action === 'list') {
         return { status: 200, body: { ok: true, action: 'list', result: { items: [
-          { id: 'wxid_auto_remark', displayName: '真实昵称', nickname: '真实昵称', remark: '自动同步备注' },
+          { id: 'wxid_auto_remark', displayName: '真实昵称', nickname: '真实昵称', remark: remarkValue },
           { id: 'wxid_auto_plain', displayName: '真实无备注', nickname: '真实无备注', remark: '' },
         ], nextCursor: null } } };
       }
@@ -122,6 +123,26 @@ test('联系人备注自动同步：上线后无需打开社交页即可同步�
     const accountId = await register(ctx, sidecar);
     await waitFor(() => ctx.bridge.messages.remarkDirectory(accountId).get('wxid_auto_remark') === '自动同步备注');
     assert.equal(ctx.bridge.messages.remarkDirectory(accountId).get('wxid_auto_plain'), undefined);
+
+    // 幂等：相同目录重复同步不写联系人、不重复广播 social 事件（否则前端订阅后会刷新风暴）
+    let directoryEvents = 0;
+    const unsubscribe = ctx.bridge.events.subscribe((event) => {
+      if (event.type === 'social' && (event.data as { action?: string } | null)?.action === 'directory.updated') directoryEvents += 1;
+    });
+    try {
+      const same = await ctx.api('GET', `/api/contacts?accountId=${accountId}&limit=100`);
+      assert.equal(same.statusCode, 200, same.body);
+      assert.equal(directoryEvents, 0);
+      remarkValue = '新备注';
+      const updated = await ctx.api('GET', `/api/contacts?accountId=${accountId}&limit=100`);
+      assert.equal(updated.statusCode, 200, updated.body);
+      assert.equal(directoryEvents, 1);
+      assert.equal(ctx.bridge.messages.remarkDirectory(accountId).get('wxid_auto_remark'), '新备注');
+      await ctx.api('GET', `/api/contacts?accountId=${accountId}&limit=100`);
+      assert.equal(directoryEvents, 1, '没有实际变化时不应再次广播 social 事件');
+    } finally {
+      unsubscribe();
+    }
   } finally {
     await ctx.close();
     await sidecar.close();

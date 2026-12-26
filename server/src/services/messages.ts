@@ -325,6 +325,7 @@ export class MessageService {
         kind = excluded.kind,
         updated_at = excluded.updated_at
     `);
+    const findContact = this.db.prepare('SELECT name, remark, kind FROM contacts WHERE account_id = ? AND id = ?');
     const updateConversation = this.db.prepare(
       "UPDATE messages SET conversation_name = ? WHERE account_id = ? AND conversation_id = ? AND COALESCE(conversation_name, '') <> ?",
     );
@@ -337,7 +338,11 @@ export class MessageService {
       const remark = typeof contact.remark === 'string' && contact.remark.trim() ? contact.remark.trim().slice(0, 500) : null;
       const rawName = String(contact.name ?? '').trim() || remark || id;
       const kind = contact.kind === 'group' || id.endsWith('@chatroom') ? 'group' : 'private';
-      changed += Number(upsert.run(accountId, id, rawName, remark, kind, now).changes ?? 0);
+      const existing = findContact.get(accountId, id) as { name: string; remark: string | null; kind: string } | undefined;
+      // 仅真实字段变化才写联系人/计入 changed：避免重复同步同一目录时不断触发 social 事件（前端会据此刷新查询）。
+      if (!existing || existing.name !== rawName || (existing.remark ?? null) !== remark || existing.kind !== kind) {
+        changed += Number(upsert.run(accountId, id, rawName, remark, kind, now).changes ?? 0);
+      }
       const display = remark || rawName;
       changed += Number(updateConversation.run(display, accountId, id, display).changes ?? 0);
       if (kind === 'private') changed += Number(updateSender.run(display, accountId, id, display).changes ?? 0);
