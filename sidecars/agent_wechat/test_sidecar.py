@@ -69,7 +69,12 @@ elif "groups" in args and "members" in args:
 elif "messages" in args and "recall" in args:
     print(json.dumps({"state": "completed"}))
 elif "messages" in args and "get" in args:
-    print(os.environ.get("FAKE_WX_MESSAGE", "{}"))
+    mid = args[args.index("get") + 1] if "get" in args else ""
+    table = json.loads(os.environ.get("FAKE_WX_MESSAGES", "{}") or "{}")
+    if mid in table:
+        print(json.dumps(table[mid], ensure_ascii=False))
+    else:
+        print(os.environ.get("FAKE_WX_MESSAGE", "{}"))
 elif "messages" in args and "media" in args:
     out = args[args.index("--output") + 1]
     data = b"\x89PNG\r\n\x1a\nfake-download"
@@ -77,7 +82,13 @@ elif "messages" in args and "media" in args:
         fh.write(data)
     print(json.dumps({"state": "completed", "output": out, "contentType": "image/png", "byteLength": len(data)}))
 elif "messages" in args and "watch" in args:
-    print(json.dumps({"kind": "message.committed", "data": {"messageId": "msg-1", "threadId": "filehelper", "direction": "incoming"}}), flush=True)
+    raw_events = os.environ.get("FAKE_WX_WATCH_EVENTS", "")
+    if raw_events:
+        for item in json.loads(raw_events):
+            print(json.dumps(item, ensure_ascii=False), flush=True)
+            time.sleep(0.15)
+    else:
+        print(json.dumps({"kind": "message.committed", "data": {"messageId": "msg-1", "threadId": "filehelper", "direction": "incoming"}}), flush=True)
     time.sleep(2)
 elif "messages" in args and "send" in args:
     idx = args.index("send")
@@ -280,6 +291,26 @@ class ConversionTest(unittest.TestCase):
         self.assertEqual(recall["kind"], "system")
         self.assertEqual(recall["content"], "阿明撤回了一条消息")
 
+        link = sc.convert_message({
+            "id": "link1", "threadId": "room@chatroom", "senderId": "wxid_a", "direction": "incoming",
+            "type": 49, "appMessageType": 5,
+            "body": "[Link] 京东上线新功能\nhttps://mp.weixin.qq.com/s?a=1",
+            "link": {"title": "京东上线新功能", "url": "https://mp.weixin.qq.com/s?a=1", "description": None, "sourceName": "来源示例"},
+        })
+        self.assertEqual(link["kind"], "link")
+        self.assertEqual(link["content"], "[链接] 京东上线新功能")
+        self.assertEqual(link["meta"]["link"], {"title": "京东上线新功能", "url": "https://mp.weixin.qq.com/s?a=1", "sourceName": "来源示例"})
+
+        recalled = sc.convert_message({
+            "id": "photo1", "threadId": "room@chatroom", "senderId": "wxid_a", "direction": "incoming",
+            "type": 10000, "body": "[Message recalled]",
+            "recall": {"observedAt": "2026-12-26T04:30:02+00:00", "replacementText": "\"阿明\" 撤回了一条消息"},
+        })
+        self.assertEqual(recalled["kind"], "system")
+        self.assertEqual(recalled["content"], "\"阿明\" 撤回了一条消息")
+        self.assertEqual(recalled["meta"]["recall"]["targetExternalId"], "photo1")
+        self.assertEqual(recalled["meta"]["recall"]["source"], "wx")
+
     def test_classify_error(self):
         self.assertEqual(sc.classify_error("rate_limited", "操作频繁"), "risk")
         self.assertEqual(sc.classify_error("", "请完成验证"), "risk")
@@ -298,9 +329,11 @@ class DriverCliTest(unittest.TestCase):
             fh.write(FAKE_WX)
         os.chmod(self.wx, 0o755)
         self.log = os.path.join(self.tmp.name, "wx.log")
-        self.old_env = {k: os.environ.get(k) for k in ("FAKE_WX_LOG", "FAKE_WX_OFFLINE", "FAKE_WX_MESSAGE")}
+        self.old_env = {k: os.environ.get(k) for k in ("FAKE_WX_LOG", "FAKE_WX_OFFLINE", "FAKE_WX_MESSAGE", "FAKE_WX_MESSAGES", "FAKE_WX_WATCH_EVENTS")}
         os.environ["FAKE_WX_LOG"] = self.log
         os.environ.pop("FAKE_WX_OFFLINE", None)
+        os.environ.pop("FAKE_WX_MESSAGES", None)
+        os.environ.pop("FAKE_WX_WATCH_EVENTS", None)
         self.hub = sc.EventHub()
         self.driver = sc.AgentWechatDriver(
             self.hub,
@@ -410,36 +443,48 @@ class DriverCliTest(unittest.TestCase):
         self.assertEqual(self.driver._display_name("123@chatroom"), "测试群")
 
     def test_watch_loop_fetches_message_and_publishes_sidecar_event(self):
-        os.environ["FAKE_WX_MESSAGE"] = json.dumps({
-            "id": "msg-1",
-            "threadId": "filehelper",
-            "senderId": "filehelper",
-            "direction": "incoming",
-            "type": 1,
-            "body": "ping",
-            "createdAt": "2026-12-25T03:12:02+00:00",
-            "mentions": {"self": False},
+        os.environ["FAKE_WX_MESSAGES"] = json.dumps({
+            "msg-1": {
+                "id": "msg-1", "threadId": "filehelper", "senderId": "filehelper", "direction": "incoming",
+                "type": 1, "body": "ping", "createdAt": "2026-12-25T03:12:02+00:00", "mentions": {"self": False},
+            },
+            "msg-2": {
+                "id": "msg-2", "threadId": "room@chatroom", "senderId": "wxid_a", "direction": "incoming",
+                "type": 10000, "body": "[Message recalled]", "createdAt": "2026-12-25T03:13:00+00:00",
+                "recall": {"observedAt": "2026-12-25T03:13:01+00:00", "replacementText": "阿明撤回了一条消息"},
+            },
         }, ensure_ascii=False)
+        os.environ["FAKE_WX_WATCH_EVENTS"] = json.dumps([
+            {"kind": "message.committed", "data": {"messageId": "msg-1", "threadId": "filehelper", "direction": "incoming"}},
+            {"kind": "message.recalled", "data": {"messageId": "msg-2", "threadId": "room@chatroom"}},
+        ], ensure_ascii=False)
         subscriber = self.hub.subscribe()
         self.driver.start()
+        frames = []
         try:
-            frame = None
-            deadline = time.time() + 5
-            while time.time() < deadline:
-                candidate = subscriber.get(timeout=max(0.1, deadline - time.time()))
-                if candidate.startswith("event: message"):
-                    frame = candidate
+            deadline = time.time() + 6
+            while time.time() < deadline and len(frames) < 2:
+                try:
+                    candidate = subscriber.get(timeout=max(0.1, deadline - time.time()))
+                except queue.Empty:
                     break
+                if candidate.startswith("event: message"):
+                    frames.append(candidate)
         finally:
             self.driver.stop()
-        self.assertIsNotNone(frame)
-        self.assertIn("event: message", frame)
-        data = json.loads(frame.split("data: ", 1)[1].split("\n", 1)[0])
+        self.assertEqual(len(frames), 2, frames)
+        data = json.loads(frames[0].split("data: ", 1)[1].split("\n", 1)[0])
         self.assertEqual(data["content"], "ping")
         self.assertEqual(data["conversationId"], "filehelper")
         self.assertEqual(data["externalId"], "msg-1")
         self.assertFalse(data["isSelf"])
         self.assertEqual(data["conversationType"], "private")
+        recalled = json.loads(frames[1].split("data: ", 1)[1].split("\n", 1)[0])
+        self.assertEqual(recalled["kind"], "system")
+        self.assertEqual(recalled["content"], "阿明撤回了一条消息")
+        self.assertEqual(recalled["externalId"], "msg-2")
+        self.assertEqual(recalled["meta"]["recall"]["targetExternalId"], "msg-2")
+        self.assertEqual(recalled["meta"]["recall"]["replacementText"], "阿明撤回了一条消息")
 
     def test_quote_mentions_sticker_and_protocol_calls(self):
         result = self.driver.send(

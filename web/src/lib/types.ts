@@ -62,7 +62,7 @@ export interface AccountView extends Account {
   connected: boolean;
 }
 
-export type MessageKind = 'text' | 'image' | 'file' | 'voice' | 'video' | 'sticker' | 'chat_history' | 'system' | 'other';
+export type MessageKind = 'text' | 'image' | 'file' | 'voice' | 'video' | 'sticker' | 'chat_history' | 'link' | 'system' | 'other';
 export type MessageRole = 'user' | 'agent' | 'system';
 
 export interface Message {

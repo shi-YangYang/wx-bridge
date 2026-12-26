@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { test } from 'node:test';
 import { FakeSidecar, createTestApp, tick, waitFor } from './helpers.js';
 
@@ -8,8 +9,24 @@ test('表情包与扩展协议：sticker 入站/预览、列表/预览/发送、
   const previewBytes = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('preview')]);
   const fileBytes = Buffer.from('%PDF-1.4 fake-protocol-file');
   const protocolCalls: Array<{ method: string; path: string; body: any }> = [];
+  let recalledImageUnavailable = false;
   sidecar.mediaHandler = (body) => {
-    assert.ok(['sc_sticker_1', 'sc_sticker_2', 'sc_file_1'].includes(body.messageId));
+    assert.ok(['sc_sticker_1', 'sc_sticker_2', 'sc_file_1', 'sc_recall_img_1'].includes(body.messageId));
+    if (body.messageId === 'sc_recall_img_1') {
+      if (recalledImageUnavailable) {
+        return { status: 410, body: { error: { code: 'message_recalled', message: 'daemon request failed (410 Gone): message_recalled' } } };
+      }
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          media: {
+            contentBase64: stickerBytes.toString('base64'), contentType: 'image/jpeg', filename: 'photo.jpg',
+            size: stickerBytes.length, sha256: 'e'.repeat(64),
+          },
+        },
+      };
+    }
     if (body.messageId === 'sc_file_1') {
       return {
         status: 200,
@@ -81,6 +98,57 @@ test('表情包与扩展协议：sticker 入站/预览、列表/预览/发送、
     assert.equal(preview.statusCode, 200, preview.body);
     assert.equal(preview.headers['content-type'], 'image/jpeg');
     assert.deepEqual(preview.rawPayload, stickerBytes);
+    const archivedSticker = await waitFor(() => ctx.bridge.messages.findById(inbound!.id)?.mediaPath || null);
+    assert.ok(archivedSticker.startsWith(realpathSync(ctx.config.mediaDir) + '/inbound/'));
+    assert.deepEqual(readFileSync(archivedSticker), stickerBytes);
+
+    // 分享卡片：新侧车类型化为 link；入站媒体在到达时即归档，微信端撤回后原消息与附件仍完整保留。
+    sidecar.emit('message', {
+      conversationId: 'wxid_sticker_in', conversationName: '表情好友', conversationType: 'private',
+      senderId: 'wxid_sticker_in', senderName: '表情好友', kind: 'link', content: '[链接] 测试分享卡片',
+      externalId: 'sc_link_1', meta: { link: { title: '测试分享卡片', url: 'https://example.com/article?id=1', sourceName: '示例来源' } },
+    });
+    sidecar.emit('message', {
+      conversationId: 'wxid_sticker_in', conversationName: '表情好友', conversationType: 'private',
+      senderId: 'wxid_sticker_in', senderName: '表情好友', kind: 'image', content: '',
+      externalId: 'sc_recall_img_1',
+    });
+    let linkRow: ReturnType<typeof ctx.bridge.messages.list>[number] | undefined;
+    let recallImage: ReturnType<typeof ctx.bridge.messages.list>[number] | undefined;
+    await waitFor(() => {
+      const rows = ctx.bridge.messages.list({ accountId, conversationId: 'wxid_sticker_in', limit: 30 });
+      linkRow = rows.find((message) => message.externalId === 'sc_link_1');
+      recallImage = rows.find((message) => message.externalId === 'sc_recall_img_1' && Boolean(message.mediaPath));
+      return Boolean(linkRow && recallImage);
+    });
+    assert.equal(linkRow!.kind, 'link');
+    assert.deepEqual(linkRow!.meta.link, { title: '测试分享卡片', url: 'https://example.com/article?id=1', sourceName: '示例来源' });
+    const recallArchivePath = recallImage!.mediaPath!;
+    assert.equal(existsSync(recallArchivePath), true);
+    assert.deepEqual(readFileSync(recallArchivePath), stickerBytes);
+    recalledImageUnavailable = true;
+    sidecar.emit('message', {
+      conversationId: 'wxid_sticker_in', conversationName: '表情好友', conversationType: 'private',
+      senderId: 'wxid_sticker_in', senderName: '表情好友', kind: 'system', content: '"表情好友" 撤回了一条消息',
+      externalId: 'sc_recall_img_1',
+      meta: { recall: { targetExternalId: 'sc_recall_img_1', replacementText: '"表情好友" 撤回了一条消息', observedAt: '2026-12-26T05:00:00Z', source: 'wx' } },
+    });
+    const recalled = await waitFor(() => {
+      const row = ctx.bridge.messages.findById(recallImage!.id);
+      return row?.meta.recall ? row : null;
+    });
+    assert.equal(recalled.id, recallImage!.id);
+    assert.equal(recalled.kind, 'image');
+    assert.equal(recalled.content, '');
+    assert.equal(recalled.mediaPath, recallArchivePath);
+    assert.equal((recalled.meta.recall as Record<string, unknown>).targetExternalId, 'sc_recall_img_1');
+    assert.equal((recalled.meta.recall as Record<string, unknown>).replacementText, '"表情好友" 撤回了一条消息');
+    assert.equal(ctx.bridge.messages.list({ accountId, conversationId: 'wxid_sticker_in', limit: 50 })
+      .filter((message) => message.externalId === 'sc_recall_img_1').length, 1);
+    const afterRecallPreview = await ctx.api('GET', `/api/messages/${recalled.id}/media`);
+    assert.equal(afterRecallPreview.statusCode, 200, afterRecallPreview.body);
+    assert.equal(afterRecallPreview.headers['content-type'], 'image/jpeg');
+    assert.deepEqual(afterRecallPreview.rawPayload, stickerBytes);
 
     // 引用回复：正文作为 text 入库，引用块保存在 meta_json；文件与合并聊天记录分别类型化并保留结构
     sidecar.emit('message', {

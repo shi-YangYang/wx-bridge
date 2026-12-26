@@ -34,6 +34,7 @@ import hashlib
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import tempfile
@@ -315,6 +316,42 @@ def extract_chat_history(message: dict):
     return result
 
 
+
+def extract_link(message: dict):
+    """提取公众号/网页分享卡片（appMessageType=5）的标题、URL、来源与摘要。"""
+    raw = message.get("link")
+    title = ""
+    url = ""
+    description = ""
+    source = ""
+    if isinstance(raw, dict):
+        title = str(raw.get("title") or "").strip()
+        url = str(raw.get("url") or "").strip()
+        description = str(raw.get("description") or "").strip()
+        source = str(raw.get("sourceName") or raw.get("source") or "").strip()
+    if not url or not title:
+        body = message.get("body") if isinstance(message.get("body"), str) else ""
+        url_match = re.search(r"https?://[^\s<>\"']+", body)
+        if url_match and not url:
+            url = url_match.group(0)
+        if not title:
+            first = body.strip().splitlines()[0] if body.strip() else ""
+            first = re.sub(r"^\[(?:Link|链接)\]\s*", "", first, flags=re.I).strip()
+            if first and first != url:
+                title = first
+    if not title and not url:
+        return None
+    result = {}
+    if title:
+        result["title"] = _clip_text(title, 320)
+    if url:
+        result["url"] = _clip_text(url, 2048)
+    if description:
+        result["description"] = _clip_text(description, 1200)
+    if source:
+        result["sourceName"] = _clip_text(source, 120)
+    return result
+
 def convert_message(
     message: dict,
     account_nickname: str = "",
@@ -331,6 +368,7 @@ def convert_message(
         content = str(content)
     kind = MESSAGE_TYPE_KIND.get(message.get("type"), "other")
     meta = {}
+    external_id = str(message.get("id") or message.get("serverId") or "")
     if kind == "sticker" and not content.strip():
         content = "[表情]"
     if kind == "system" and not content.strip():
@@ -365,10 +403,34 @@ def convert_message(
             history = extract_chat_history(message)
             meta["chatHistory"] = history
             content = "[聊天记录] " + history.get("title", "聊天记录")
+        elif app_type == 5:
+            kind = "link"
+            link = extract_link(message)
+            if link:
+                meta["link"] = link
+                content = "[链接] " + str(link.get("title") or link.get("url") or "")
+            elif not content.strip():
+                content = "[链接]"
         else:
             kind = "other"
             if not content.strip():
                 content = _clip_text(str(message.get("title") or message.get("body") or ""), 300)
+    recall_raw = message.get("recall") if isinstance(message.get("recall"), dict) else None
+    if recall_raw is not None:
+        # 撤回后的 wx messages get 只返回 type=10000 的通知壳；保留 target 与提示文案供核心归档原消息。
+        kind = "system"
+        replacement = recall_raw.get("replacementText") or recall_raw.get("text") or recall_raw.get("content")
+        if isinstance(replacement, str) and replacement.strip():
+            content = _clip_text(replacement.strip(), 300)
+        elif not content.strip() or content.strip() == "[Message recalled]":
+            content = "消息已撤回"
+        recall_meta = {"targetExternalId": external_id, "source": "wx"}
+        observed_at = recall_raw.get("observedAt")
+        if isinstance(observed_at, str) and observed_at.strip():
+            recall_meta["observedAt"] = _clip_text(observed_at, 80)
+        if isinstance(replacement, str) and replacement.strip():
+            recall_meta["replacementText"] = _clip_text(replacement.strip(), 300)
+        meta["recall"] = recall_meta
     mentions = message.get("mentions")
     mentions = mentions if isinstance(mentions, dict) else {}
     # Agent WeChat 用 mentions.self 表示是否 @ 了账号本人。Sidecar Protocol v1
@@ -381,7 +443,6 @@ def convert_message(
         and ("@" + account_nickname) not in content
     ):
         content = "@" + account_nickname + " " + content
-    external_id = str(message.get("id") or message.get("serverId") or "")
     event = {
         "externalId": external_id or None,
         "conversationId": thread_id,
@@ -646,16 +707,35 @@ class AgentWechatDriver:
                         event = json.loads(line)
                     except Exception:
                         continue
-                    if event.get("kind") != "message.committed":
+                    event_kind = event.get("kind")
+                    if event_kind not in ("message.committed", "message.recalled"):
                         continue
                     data = event.get("data") or {}
                     message_id = data.get("messageId")
                     if not message_id:
                         continue
                     message = self._fetch_message(str(message_id))
+                    if message is None and event_kind == "message.recalled":
+                        observed_at = str(data.get("observedAt") or datetime.now().astimezone().isoformat())
+                        message = {
+                            "id": str(message_id),
+                            "threadId": str(data.get("threadId") or ""),
+                            "peerId": str(data.get("threadId") or ""),
+                            "senderId": str(data.get("threadId") or ""),
+                            "direction": "incoming",
+                            "type": 10000,
+                            "body": "",
+                            "createdAt": observed_at,
+                            "recall": {"observedAt": observed_at, "replacementText": "消息已撤回"},
+                        }
                     if message is None:
                         stderr_log("warn: 无法读取事件对应消息", str(message_id)[:24])
                         continue
+                    if event_kind == "message.recalled" and not isinstance(message.get("recall"), dict):
+                        # daemon 尚未把 stored message 切换为撤回壳时，仍按撤回事件补充元数据，避免漏记。
+                        message = dict(message)
+                        observed_at = str(data.get("observedAt") or datetime.now().astimezone().isoformat())
+                        message["recall"] = {"observedAt": observed_at, "replacementText": "消息已撤回"}
                     try:
                         self._publish_message(message)
                     except Exception as exc:

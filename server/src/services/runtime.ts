@@ -16,6 +16,7 @@ import type { AccountService, CreateAccountInput, UpdateAccountInput } from './a
 import type { AgentService } from './agent.js';
 import type { CommandService } from './commands.js';
 import type { MessageService } from './messages.js';
+import type { MediaArchiveService } from './media-archive.js';
 import type { OutboxService } from './outbox.js';
 import type { RuleService } from './rules.js';
 import type { WebhookService } from './webhooks.js';
@@ -57,6 +58,7 @@ export class AccountRuntime {
     private readonly adapters: AdapterRegistry,
     private readonly outbox: OutboxService,
     private readonly messages: MessageService,
+    private readonly mediaArchive: MediaArchiveService,
     private readonly rules: RuleService,
     private readonly commands: CommandService,
     private readonly agent: AgentService,
@@ -168,6 +170,8 @@ export class AccountRuntime {
       return;
     }
     if (result.duplicate) return;
+    // 入站媒体第一时间异步归档到项目媒体目录，避免后续微信端撤回/过期导致消息附件消失。
+    this.mediaArchive.schedule(account, result.message);
     if (result.message.isSelf) return;
     let commandHandled = false;
     try {

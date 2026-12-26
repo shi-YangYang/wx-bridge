@@ -1,6 +1,6 @@
 export type AdapterType = 'mock' | 'sidecar';
 export type AccountStatus = 'online' | 'offline' | 'paused' | 'risk_paused';
-export type MessageKind = 'text' | 'image' | 'file' | 'voice' | 'video' | 'sticker' | 'chat_history' | 'system' | 'other';
+export type MessageKind = 'text' | 'image' | 'file' | 'voice' | 'video' | 'sticker' | 'chat_history' | 'link' | 'system' | 'other';
 export type MessageRole = 'user' | 'agent' | 'system';
 export type MessageDirection = 'in' | 'out';
 export type ConversationType = 'private' | 'group';

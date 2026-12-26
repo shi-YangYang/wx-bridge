@@ -16,7 +16,7 @@ import type { Db } from '../db/index.js';
 import type { EventBus } from './events.js';
 import { mapContact, mapMessage, mapUserIdentity, type Row } from './mappers.js';
 
-const MESSAGE_KINDS: readonly MessageKind[] = ['text', 'image', 'file', 'voice', 'video', 'sticker', 'chat_history', 'system', 'other'];
+const MESSAGE_KINDS: readonly MessageKind[] = ['text', 'image', 'file', 'voice', 'video', 'sticker', 'chat_history', 'link', 'system', 'other'];
 
 export interface IngestResult {
   message: Message;
@@ -56,6 +56,15 @@ function normalizeMessageMeta(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
+function parseStoredMeta(value: unknown): Record<string, unknown> {
+  if (typeof value !== 'string' || !value.trim()) return {};
+  try {
+    return normalizeMessageMeta(JSON.parse(value));
+  } catch {
+    return {};
+  }
+}
+
 /** 入站/出站消息的唯一写入方，负责 externalId 去重与联系人缓存更新。 */
 export class MessageService {
   constructor(
@@ -71,10 +80,42 @@ export class MessageService {
     const conversationId = String(inbound.conversationId ?? '').trim();
     const senderId = String(inbound.senderId ?? '').trim() || conversationId;
     if (!conversationId) throw unprocessable('invalid_message', '缺少 conversationId');
-    const content = String(inbound.content ?? '');
-    const externalId = inbound.externalId ? String(inbound.externalId) : null;
+    let content = String(inbound.content ?? '');
+    let externalId = inbound.externalId ? String(inbound.externalId) : null;
     const isSelf = Boolean(inbound.isSelf);
     const meta = normalizeMessageMeta(inbound.meta);
+
+    // 撤回事件由 sidecar 随同消息 ID 送达：原消息（正文、类型、本地归档附件）保持不变，
+    // 只合并 meta.recall；若原消息从未入库，则保存一条独立撤回提示（externalId 加前缀避免抢占原消息 ID）。
+    const recallInput = meta.recall && typeof meta.recall === 'object' && !Array.isArray(meta.recall)
+      ? meta.recall as Record<string, unknown>
+      : null;
+    if (recallInput && externalId) {
+      const targetExternalId = typeof recallInput.targetExternalId === 'string' && recallInput.targetExternalId.trim()
+        ? recallInput.targetExternalId.trim()
+        : externalId;
+      const existing = this.db.prepare('SELECT * FROM messages WHERE account_id = ? AND external_id = ?')
+        .get(accountId, targetExternalId) as Row | undefined;
+      if (existing) {
+        const existingMeta = parseStoredMeta(existing.meta_json);
+        const previous = normalizeMessageMeta(existingMeta.recall);
+        const recallMeta = {
+          ...previous,
+          ...recallInput,
+          targetExternalId,
+          ...(previous.firstRecalledAt !== undefined ? { firstRecalledAt: previous.firstRecalledAt } : {}),
+        };
+        this.db.prepare('UPDATE messages SET meta_json = ? WHERE id = ?')
+          .run(JSON.stringify({ ...existingMeta, recall: recallMeta }), String(existing.id));
+        const updated = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(String(existing.id)) as Row;
+        const message = mapMessage(updated);
+        this.events.emit('message', { message });
+        return { message, duplicate: true };
+      }
+      meta.recall = { ...recallInput, targetExternalId };
+      externalId = `recall:${targetExternalId}`;
+      if (!content.trim()) content = '消息已撤回';
+    }
 
     if (externalId) {
       const existing = this.db.prepare('SELECT * FROM messages WHERE account_id = ? AND external_id = ?')
@@ -304,6 +345,20 @@ export class MessageService {
     }
     const meta = { ...existing, ...patch };
     this.db.prepare('UPDATE messages SET meta_json = ? WHERE id = ?').run(JSON.stringify(meta), id);
+    const updated = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as Row;
+    const message = mapMessage(updated);
+    this.events.emit('message', { message });
+    return message;
+  }
+
+  /** 为入站消息附加项目本地归档的附件路径与结构元数据（保留原正文，不改变类型/方向）。 */
+  attachMedia(id: string, mediaPath: string, metaPatch: Record<string, unknown> = {}): Message | null {
+    const row = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as Row | undefined;
+    if (!row) return null;
+    const existing = parseStoredMeta(row.meta_json);
+    const meta = { ...existing, ...metaPatch };
+    this.db.prepare('UPDATE messages SET media_path = ?, meta_json = ? WHERE id = ?')
+      .run(mediaPath, JSON.stringify(meta), id);
     const updated = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as Row;
     const message = mapMessage(updated);
     this.events.emit('message', { message });

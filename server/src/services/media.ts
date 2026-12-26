@@ -203,3 +203,156 @@ export function storeUploadedMedia(
     sha256: createHash('sha256').update(bytes).digest('hex'),
   };
 }
+
+// ---------- 入站消息附件本地归档 ----------
+// 微信/原生 daemon 会在消息撤回或过期后回收附件；入站即在项目数据目录留一份副本，
+// 使消息时间线不再依赖远端仍可访问。归档目录位于 dataDir/media/inbound（随数据目录备份）。
+const ARCHIVE_IMAGE_MIME: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.mp4': 'video/mp4',
+  '.silk': 'audio/silk',
+  '.amr': 'audio/amr',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.pdf': 'application/pdf',
+  '.txt': 'text/plain',
+};
+
+const MIME_TO_ARCHIVE_EXT: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/png': '.png',
+  'image/gif': '.gif',
+  'image/webp': '.webp',
+  'video/mp4': '.mp4',
+  'audio/silk': '.silk',
+  'audio/amr': '.amr',
+  'audio/mpeg': '.mp3',
+  'audio/mp3': '.mp3',
+  'audio/wav': '.wav',
+  'audio/x-wav': '.wav',
+  'audio/mp4': '.m4a',
+  'audio/ogg': '.ogg',
+  'application/pdf': '.pdf',
+  'text/plain': '.txt',
+};
+
+function sniffImage(bytes: Buffer): { ext: string; contentType: string } | null {
+  if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+    return { ext: '.png', contentType: 'image/png' };
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return { ext: '.jpg', contentType: 'image/jpeg' };
+  }
+  if (bytes.length >= 6 && ['GIF87a', 'GIF89a'].includes(bytes.subarray(0, 6).toString('ascii'))) {
+    return { ext: '.gif', contentType: 'image/gif' };
+  }
+  if (bytes.length >= 12 && bytes.subarray(0, 4).toString('ascii') === 'RIFF' && bytes.subarray(8, 12).toString('ascii') === 'WEBP') {
+    return { ext: '.webp', contentType: 'image/webp' };
+  }
+  return null;
+}
+
+function safeArchiveName(raw: string, fallback: string): string {
+  const base = path.posix.basename(String(raw || '').replace(/\\/g, '/')).replace(/[\x00-\x1f\x7f]/g, '').trim();
+  if (!base || base === '.' || base === '..') return fallback;
+  return [...base].slice(0, 120).join('');
+}
+
+function safeArchiveExt(rawName: string): string {
+  const ext = path.extname(rawName).toLowerCase();
+  return /^\.[a-z0-9]{1,8}$/.test(ext) ? ext : '';
+}
+
+export interface InboundArchiveInput {
+  bytes: Buffer;
+  contentType?: string;
+  filename?: string;
+}
+
+export interface StoredInboundArchive {
+  mediaPath: string;
+  name: string;
+  contentType: string;
+  extension: string;
+  size: number;
+  sha256: string;
+  savedAt: number;
+}
+
+/**
+ * 把一条入站媒体写入项目私有媒体目录的 inbound/ 子目录，返回可直接存入 messages.media_path 的绝对路径。
+ * 图片/表情要求内容确为可识别图片；视频按 mp4 归档；文件/语音保留安全扩展名。
+ */
+export function storeInboundArchiveMedia(
+  config: { mediaDir: string; mediaMaxBytes: number },
+  messageId: string,
+  kind: string,
+  media: InboundArchiveInput,
+  fallbackName = '',
+  now = Date.now(),
+): StoredInboundArchive {
+  const bytes = media.bytes;
+  if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw new Error('入站媒体内容为空');
+  if (bytes.length > config.mediaMaxBytes) throw new Error(`入站媒体超过上限 ${config.mediaMaxBytes} 字节`);
+  const rawName = safeArchiveName(String(media.filename || fallbackName || ''), `${messageId}.bin`);
+  const reportedType = String(media.contentType || '').split(';')[0].trim().toLowerCase();
+  let extension = '';
+  let contentType = reportedType || 'application/octet-stream';
+
+  if (kind === 'image' || kind === 'sticker' || kind === 'other') {
+    const sniffed = sniffImage(bytes);
+    if (sniffed) {
+      extension = sniffed.ext;
+      contentType = sniffed.contentType;
+    } else if (kind === 'image' && reportedType.startsWith('image/') && MIME_TO_ARCHIVE_EXT[reportedType]) {
+      extension = MIME_TO_ARCHIVE_EXT[reportedType];
+      contentType = reportedType;
+    } else {
+      throw new Error('入站表情/图片不是可归档的图片或 MP4 以外的媒体');
+    }
+  } else if (kind === 'video') {
+    extension = '.mp4';
+    contentType = reportedType.startsWith('video/') ? reportedType : 'video/mp4';
+  } else if (kind === 'voice') {
+    const candidate = safeArchiveExt(rawName);
+    extension = candidate && VOICE_EXTENSIONS.has(candidate) ? candidate : (MIME_TO_ARCHIVE_EXT[reportedType] || '.silk');
+    if (!VOICE_EXTENSIONS.has(extension)) extension = '.silk';
+  } else if (kind === 'file') {
+    const candidate = safeArchiveExt(rawName);
+    extension = candidate || MIME_TO_ARCHIVE_EXT[reportedType] || '.bin';
+  } else {
+    throw new Error(`消息类型 ${kind} 无需归档媒体`);
+  }
+
+  const name = rawName === `${messageId}.bin` && extension !== '.bin'
+    ? `${messageId}${extension}`
+    : rawName;
+  if (!contentType || contentType === 'application/octet-stream') {
+    contentType = ARCHIVE_IMAGE_MIME[extension] || 'application/octet-stream';
+  }
+  const inboundDir = path.join(config.mediaDir, 'inbound');
+  fs.mkdirSync(inboundDir, { recursive: true, mode: 0o700 });
+  const safeId = String(messageId).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80) || 'message';
+  const mediaPath = path.join(inboundDir, `${safeId}${extension}`);
+  try {
+    fs.writeFileSync(mediaPath, bytes, { mode: 0o600, flag: 'wx' });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  }
+  return {
+    mediaPath: fs.realpathSync(mediaPath),
+    name,
+    contentType,
+    extension,
+    size: bytes.length,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    savedAt: now,
+  };
+}

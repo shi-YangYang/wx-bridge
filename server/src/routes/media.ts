@@ -95,9 +95,14 @@ export function registerMediaRoutes(app: FastifyInstance, bridge: Bridge): void 
           [bridge.config.agentWorkspace, bridge.config.mediaDir],
           bridge.config.mediaMaxBytes,
         );
+        const storedFile = message.meta.file && typeof message.meta.file === 'object' ? message.meta.file as Record<string, unknown> : {};
+        const downloadName = typeof storedFile.name === 'string' && storedFile.name.trim() ? storedFile.name.trim() : media.name;
+        const storedType = typeof storedFile.contentType === 'string' && storedFile.contentType.trim()
+          ? storedFile.contentType.trim().toLowerCase()
+          : 'application/octet-stream';
         reply.header('Cache-Control', 'private, no-store');
-        reply.header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(media.name)}`);
-        reply.type('application/octet-stream');
+        reply.header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(downloadName)}`);
+        reply.type(storedType);
         return reply.send(fs.createReadStream(media.path));
       }
       if (!message.externalId) throw notFound('message_media_not_found', '该文件消息没有可下载的附件');
@@ -112,6 +117,7 @@ export function registerMediaRoutes(app: FastifyInstance, bridge: Bridge): void 
           messageId: message.externalId,
           maxBytes: bridge.config.mediaMaxBytes,
         });
+        bridge.mediaArchive.cacheDownloaded(message, downloaded);
         const contentType = downloaded.contentType && downloaded.contentType !== 'application/octet-stream'
           ? downloaded.contentType.split(';')[0].trim().toLowerCase()
           : 'application/octet-stream';
@@ -153,6 +159,7 @@ export function registerMediaRoutes(app: FastifyInstance, bridge: Bridge): void 
           messageId: message.externalId,
           maxBytes: bridge.config.mediaMaxBytes,
         });
+        bridge.mediaArchive.cacheDownloaded(message, downloaded);
         let contentType = downloaded.contentType && downloaded.contentType !== 'application/octet-stream'
           ? downloaded.contentType.split(';')[0].trim().toLowerCase()
           : '';
@@ -210,6 +217,7 @@ export function registerMediaRoutes(app: FastifyInstance, bridge: Bridge): void 
           messageId: message.externalId,
           maxBytes: bridge.config.mediaMaxBytes,
         });
+        bridge.mediaArchive.cacheDownloaded(message, downloaded);
         const contentType = downloaded.contentType && downloaded.contentType !== 'application/octet-stream'
           ? downloaded.contentType
           : 'video/mp4';
@@ -258,6 +266,7 @@ export function registerMediaRoutes(app: FastifyInstance, bridge: Bridge): void 
         messageId: message.externalId,
         maxBytes: bridge.config.mediaMaxBytes,
       });
+      bridge.mediaArchive.cacheDownloaded(message, downloaded);
       reply.header('Cache-Control', 'private, max-age=60');
       reply.type(downloaded.contentType);
       return reply.send(downloaded.bytes);

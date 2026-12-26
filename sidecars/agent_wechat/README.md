@@ -169,7 +169,8 @@ curl -X POST http://127.0.0.1:8787/api/accounts \
 - **显示名**：`chats list`（30 秒缓存）→ `contacts get` → 原始 ID；`filehelper` 固定为“文件传输助手”。
 - **群聊 @ 提及**：Agent WeChat 的 `mentions.self=true` 时，若 `body` 中尚未出现 `@<账号昵称>`，适配器会补上
   `@<账号昵称> `，再由 wx-bridge 核心做严格 @ 判定与去除；不会凭空把普通群消息当成 @。
-- **类型**：`type 1/3/34/43/47/49` → `text/image/voice/video/sticker/file`，其余为 `other`；type 47 表情包默认正文为 `[表情]`，只有 `text` 参与旧规则自动回复；Agent 入站接受 `[表情]` 并保存附件到 `inbox/`。
+- **类型**：`type 1/3/34/43/47/49` → `text/image/voice/video/sticker/file`，type 49 `appMessageType=5` → `link`（`meta.link` 携带 title/url/sourceName/description）；其余为 `other`；type 47 表情包默认正文为 `[表情]`。撤回后的 `type 10000` 通知壳转换为 `kind=system` 并携带 `meta.recall.targetExternalId`；watch 同时处理 `message.recalled` 事件并发布 `message` SSE，daemon 尚未更新消息壳时也会补写撤回元数据。只有 `text` 参与旧规则自动回复；Agent 入站接受 `[表情]` 并保存附件到 `inbox/`。
+- **消息持久化**：sidecar 只负责传输；核心在入库后立即把入站媒体归档到项目数据目录 `media/inbound/`，撤回事件只合并原消息的 `meta.recall`，不会删除原正文与附件。
 - **文件传输助手 / 同一账号的其它设备**：从手机向自己的「文件传输助手」发消息，Agent WeChat 仍上报为
   `direction=outgoing`，sidecar 会映射成 `isSelf=true`，wx-bridge 只入库、不触发规则（防回环）。
   要用它验收自动回复，请让**另一个微信账号**给当前账号发私聊，或在群里 @ 当前账号（并配置群规则）。
@@ -177,7 +178,7 @@ curl -X POST http://127.0.0.1:8787/api/accounts \
   `serverId`（缺失时退回 `id`/`localMessageId`/`messageId`）。失败不重试，直接按 `risk/offline/invalid/unsupported/transient`
   返回，由 wx-bridge 的 Governor/调度器决定熔断、退避或失败。
 - **扩展协议**：`GET /stickers`（Saved 表情 ID/说明）、`POST /stickers/preview`（生成临时 PNG 预览，首次缓存未就绪时短暂重试）、`POST /chats`（get/read/unread/mute/unmute/pin/unpin）、`POST /group-members`、`POST /messages/recall`（先 `messages get` 取 serverId 再 recall）。全部通过 Bearer 鉴权，错误沿用 `{ok:false,error:{code,message}}`。
-- **媒体下载**：`POST /media` 接收 `{conversationId, messageId, maxBytes}`，调用 `wx messages media <thread> <id> --output <临时文件> --wait 20`，返回 `{media:{contentBase64, contentType, size, sha256, filename}}`；临时文件随请求清理，超过 `maxBytes` 返回 `invalid`。仅按需调用，不自动下载所有入站媒体。
+- **媒体下载**：`POST /media` 接收 `{conversationId, messageId, maxBytes}`，调用 `wx messages media <thread> <id> --output <临时文件> --wait 20`，返回 `{media:{contentBase64, contentType, size, sha256, filename}}`；临时文件随请求清理，超过 `maxBytes` 返回 `invalid`。此端点仍只按请求下载；核心在消息入库后主动调用一次归档，并在预览时补存，因此已撤回消息的本地附件仍可用。
 - **健康与状态**：`/health` 调 `wx auth status` + `wx me get`；后台轮询 `auth status`，状态变化时通过 SSE
   发送 `status` 事件（`online` + `wxid` + `nickname`）。
 - **心跳**：SSE 每 15 秒发送注释心跳；HTTP 全部 JSON UTF-8，Bearer 鉴权在启用 API Key 时生效。

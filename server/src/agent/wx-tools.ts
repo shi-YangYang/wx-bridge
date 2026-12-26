@@ -9,7 +9,7 @@ import type { UserService } from '../services/users.js';
 import type { AgentToolDefinition, AgentToolContext, JsonObject } from './types.js';
 import { toolArgBoolean, toolArgNumber, toolArgString, truncateText } from './types.js';
 import { enqueueWechatText } from './text-format.js';
-import { assertImageContent } from '../services/media.js';
+import { assertImageContent, resolveSendableMedia } from '../services/media.js';
 
 export interface WxToolDeps {
   messages: MessageService;
@@ -219,14 +219,47 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
       const message = deps.messages.findById(messageId);
       if (!message || message.accountId !== context.accountId) throw new Error('消息不存在或不属于当前账号');
       if (message.kind === 'text') throw new Error('文本消息没有可下载附件');
-      if (!message.externalId) throw new Error('该消息没有可下载的外部消息 ID');
-      const adapter = deps.adapters.get(context.account.adapter);
-      if (typeof adapter.fetchMedia !== 'function') throw new Error('当前适配器不支持媒体下载（仅 sidecar）');
-      const downloaded = await adapter.fetchMedia(context.account, {
-        conversationId: message.conversationId,
-        messageId: message.externalId,
-        maxBytes: deps.config.mediaMaxBytes,
-      });
+      let downloaded: { bytes: Buffer; contentType: string; filename: string; size: number; sha256: string } | null = null;
+      if (message.mediaPath) {
+        try {
+          const localKind = message.kind === 'image' || message.kind === 'sticker' || message.kind === 'other'
+            ? 'image'
+            : message.kind as 'file' | 'voice' | 'video';
+          const local = resolveSendableMedia(
+            message.mediaPath,
+            localKind,
+            [deps.config.agentWorkspace, deps.config.mediaDir],
+            deps.config.mediaMaxBytes,
+          );
+          const ext = path.extname(local.name).toLowerCase();
+          const contentType = ext === '.png' ? 'image/png'
+            : ext === '.gif' ? 'image/gif'
+              : ext === '.webp' ? 'image/webp'
+                : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg'
+                  : ext === '.mp4' ? 'video/mp4'
+                    : ext === '.pdf' ? 'application/pdf'
+                      : ext === '.txt' ? 'text/plain'
+                        : ext === '.mp3' ? 'audio/mpeg'
+                          : ext === '.wav' ? 'audio/wav'
+                            : ext === '.amr' ? 'audio/amr'
+                              : ext === '.ogg' ? 'audio/ogg'
+                                : ext === '.m4a' ? 'audio/mp4'
+                                  : ext === '.silk' ? 'audio/silk' : 'application/octet-stream';
+          downloaded = { bytes: fs.readFileSync(local.path), contentType, filename: local.name, size: local.size, sha256: local.sha256 };
+        } catch {
+          downloaded = null;
+        }
+      }
+      if (!downloaded) {
+        if (!message.externalId) throw new Error('该消息没有可下载的外部消息 ID');
+        const adapter = deps.adapters.get(context.account.adapter);
+        if (typeof adapter.fetchMedia !== 'function') throw new Error('当前适配器不支持媒体下载（仅 sidecar）');
+        downloaded = await adapter.fetchMedia(context.account, {
+          conversationId: message.conversationId,
+          messageId: message.externalId,
+          maxBytes: deps.config.mediaMaxBytes,
+        });
+      }
       const mimeExt: Record<string, string> = {
         'image/png': '.png',
         'image/jpeg': '.jpg',

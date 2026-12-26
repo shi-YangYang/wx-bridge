@@ -52,8 +52,8 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 | `conversationName` | string | 否 | 会话显示名 |
 | `senderId` | string | 否（默认 = conversationId） | 发送者标识；群聊为群成员标识 |
 | `senderName` | string | 否 | 发送者显示名（用于规则模板 `{{nickname}}`） |
-| `kind` | `text \| image \| file \| voice \| video \| sticker \| chat_history \| system \| other` | 否（默认 other） | `sticker` 为表情包（type 47，content 可为 `[表情]`）；`chat_history` 为合并转发的聊天记录（appMessageType 19）；`system` 为系统通知（type 10000/10002，body 为空时尝试 `recall.replacementText`，否则 `系统消息`） |
-| `meta` | object | 否 | 结构化展示元数据，核心原样存入 `messages.meta_json` 并随 `/api/messages` 返回：`quote`（引用回复）、`file`（文件名/大小/类型缓存）、`chatHistory`（标题、条目预览、truncated）等 |
+| `kind` | `text \| image \| file \| voice \| video \| sticker \| chat_history \| link \| system \| other` | 否（默认 other） | `sticker` 为表情包（type 47，content 可为 `[表情]`）；`chat_history` 为合并转发的聊天记录（appMessageType 19）；`link` 为公众号/网页分享卡片（appMessageType 5，content 为 `[链接] <标题>`，`meta.link` 携带标题/URL/来源/摘要）；`system` 为系统通知（type 10000/10002，撤回事件会带 `meta.recall`） |
+| `meta` | object | 否 | 结构化展示元数据，核心存入 `messages.meta_json` 并随 `/api/messages` 返回：`quote`（引用回复）、`file`（文件名/大小/类型缓存）、`chatHistory`（标题、条目预览、truncated）、`link`（`{title,url,sourceName?,description?}`）、`recall`（`{targetExternalId,replacementText?,observedAt?}`）等 |
 | `content` | string | 是（可为空串） | 文本内容；非文本可为空或描述。引用回复为正文文本；文件可为 `[文件]`；聊天记录为 `[聊天记录] <标题>` |
 | `isSelf` | boolean | 否（默认 false） | 自己账号发出的回声。`true` 时只入库，不触发规则与 Webhook |
 | `externalId` | string | 否 | 消息唯一标识，用于去重：`(accountId, externalId)` 重复时只处理一次 |
@@ -111,7 +111,9 @@ data: {"externalId":"sc_1001","conversationId":"wxid_friend","conversationName":
 - `video`：调用 `--video <mediaPath>`；仅 mp4。
 - 非空 caption 由核心作为独立文本 outbox 项另行发送并经过 Governor；媒体请求的 `content` 只是占位/说明，不在此请求中发送。
 
-**原生适配器系统消息映射**：type 10000/10002 → `kind=system`，正文取 `body`（好友添加、撤回提示等）；若 `body` 为空则回退 `recall.replacementText` / `recall.text` / `recall.content`，仍为空则 `系统消息`。
+**原生适配器系统消息映射**：type 10000/10002 → `kind=system`，正文取 `body`（好友添加、撤回提示等）；若消息带 `recall` 对象（撤回后的 `wx messages get` 只返回 `body="[Message recalled]"` 的通知壳），强制 `kind=system`，正文优先 `recall.replacementText` / `recall.text` / `recall.content`，并附带 `meta.recall={targetExternalId: <消息 externalId>, replacementText?, observedAt?, source:"wx"}`。原生适配器同时监听 `message.recalled` 事件（与 `message.committed` 一样读取 `wx messages get` 并发布 `message` SSE）；若 daemon 尚未切换通知壳，适配器仍补写 `recall` 元数据；核心据此只给原消息加撤回标记，不替换正文或已归档附件。
+
+**原生适配器分享卡片映射**：type 49 `appMessageType=5` → `kind=link`，`meta.link={title,url,sourceName?,description?}`；缺失 `link` 字段时从 `[Link] 标题\nURL` 正文回退提取。
 
 **原生适配器消息映射（type 49 appMessageType）**：`57`（引用回复）→ `kind=text`，正文在 `content`，引用发送者与引用内容在 `meta.quote`；`6`（文件）→ `kind=file`，`content=[文件]`，下载时经 `/media` 返回真实文件名与类型并缓存到 `meta.file`；`19`（合并转发的聊天记录）→ `kind=chat_history`，`meta.chatHistory={title,items:[{kind,senderName,text,sentAt?}],truncated,count?}`。type 47 表情包 → `kind=sticker`，`content=[表情]`。其他未知 type 49 归为 `other`。
 - 其他 `kind`（如 `other`）返回 `unsupported`。

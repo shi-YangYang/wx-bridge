@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Button, Input, Spin, Tag } from 'antd';
-import { FileTextOutlined, HistoryOutlined, MessageOutlined, PaperClipOutlined, PictureOutlined, SettingOutlined, SmileOutlined } from '@ant-design/icons';
+import { FileTextOutlined, HistoryOutlined, LinkOutlined, MessageOutlined, PaperClipOutlined, PictureOutlined, SettingOutlined, SmileOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import { formatClock, formatRelative, formatShort, reasonText, truncate } from '@/lib/format';
 import type { ConversationSummary, Message, OutboxItem, StickerInfo } from '@/lib/types';
@@ -20,6 +20,7 @@ const KIND_LABEL: Record<string, string> = {
   video: '视频',
   sticker: '表情',
   chat_history: '聊天记录',
+  link: '链接',
   system: '系统消息',
   other: '其他消息',
   text: '',
@@ -167,6 +168,117 @@ function ChatHistoryCard({ history, content }: { history: ChatHistoryInfo | null
       {items.length > 6 || history?.truncated ? <div className="wb-history-more">仅展示部分内容</div> : null}
     </div>
   );
+}
+
+interface LinkInfo {
+  title: string;
+  url: string;
+  description: string;
+  sourceName: string;
+}
+
+function safeHttpUrl(raw: string): string | null {
+  const value = String(raw ?? '').trim();
+  if (!value || value.length > 4096) return null;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function linkHost(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./i, '');
+  } catch {
+    return '';
+  }
+}
+
+function legacyLinkInfo(content: string): LinkInfo | null {
+  const trimmed = content.trim();
+  const matched = /^\[(?:Link|链接)\]\s*([\s\S]+)$/i.exec(trimmed);
+  if (!matched) return null;
+  if (!/https?:\/\//i.test(matched[1])) return null;
+  const urlMatch = /https?:\/\/[^\s<>"']+/i.exec(matched[1]);
+  const url = urlMatch?.[0] ?? '';
+  if (!url) return null;
+  const beforeUrl = matched[1].slice(0, matched[1].indexOf(url)).trim();
+  const afterUrl = matched[1].slice(matched[1].indexOf(url) + url.length).trim();
+  const lines = beforeUrl.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const title = lines[0] || linkHost(url) || '微信链接';
+  const description = [...lines.slice(1), afterUrl].filter(Boolean).join(' ').trim();
+  return { title, url, description, sourceName: '' };
+}
+
+function linkInfoFromMessage(meta: Record<string, unknown>, kind: string, content: string): LinkInfo | null {
+  const raw = meta.link && typeof meta.link === 'object' ? meta.link as Record<string, unknown> : null;
+  if (raw) {
+    const title = typeof raw.title === 'string' ? raw.title.trim() : '';
+    const url = typeof raw.url === 'string' ? raw.url.trim() : '';
+    const description = typeof raw.description === 'string' ? raw.description.trim() : '';
+    const sourceName = typeof raw.sourceName === 'string' ? raw.sourceName.trim() : '';
+    if (title || url) return { title, url, description, sourceName };
+  }
+  if (kind === 'link') {
+    const fallback = content.replace(/^\[(?:链接|Link)\]\s*/i, '').trim();
+    return fallback ? { title: fallback, url: '', description: '', sourceName: '' } : null;
+  }
+  // 历史消息兼容：旧 sidecar 把分享卡片放在 kind=other 的 `[Link] 标题\nURL` 文本里。
+  if (kind === 'other') return legacyLinkInfo(content);
+  return null;
+}
+
+function LinkShareCard({ link }: { link: LinkInfo }) {
+  const href = safeHttpUrl(link.url);
+  const host = href ? linkHost(href) : '';
+  const source = link.sourceName || host || '微信链接';
+  const body = (
+    <>
+      <div className="wb-link-card-head">
+        <span className="wb-link-card-icon"><LinkOutlined /></span>
+        <span className="wb-link-card-source">{source}</span>
+        <span className="wb-link-card-badge">分享链接</span>
+      </div>
+      <div className="wb-link-card-title"><WeChatEmojiText text={link.title || '微信分享链接'} /></div>
+      {link.description ? <div className="wb-link-card-desc"><WeChatEmojiText text={link.description} /></div> : null}
+      <div className="wb-link-card-foot">
+        <span>{host || '未提供可用链接'}</span>
+        {href ? <span className="wb-link-card-open">打开链接 ↗</span> : null}
+      </div>
+    </>
+  );
+  return href ? (
+    <a className="wb-link-card" href={href} target="_blank" rel="noopener noreferrer nofollow" title="在新标签页打开分享链接">
+      {body}
+    </a>
+  ) : (
+    <div className="wb-link-card">
+      {body}
+    </div>
+  );
+}
+
+function recalledInfo(meta: Record<string, unknown>): { label: string; replacementText: string } | null {
+  const raw = meta.recall && typeof meta.recall === 'object' ? meta.recall as Record<string, unknown> : null;
+  if (!raw) return null;
+  const replacementText = typeof raw.replacementText === 'string' ? raw.replacementText.trim() : '';
+  return { label: '已撤回', replacementText };
+}
+
+function conversationPreview(message: Message): string {
+  const meta = message.meta && typeof message.meta === 'object' ? message.meta : {};
+  const trimmed = message.content.trim();
+  const link = linkInfoFromMessage(meta, message.kind, message.content);
+  let text = link
+    ? `[链接] ${link.title || link.url}`
+    : (message.kind === 'other'
+      ? (trimmed || '[表情]')
+      : (trimmed || `[${KIND_LABEL[message.kind] || '消息'}]`));
+  text = truncate(text.replace(/\s+/g, ' '), 30);
+  if (recalledInfo(meta)) return `已撤回 · ${text}`;
+  return text;
 }
 
 function readFileAsDataUrl(file: File): Promise<string> {
@@ -466,7 +578,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                       </span>
                       <span className="wb-conv-last" style={{ display: 'block' }}>
                         {item.lastMessage.direction === 'out' ? '我：' : ''}
-                        <WeChatEmojiText text={truncate(item.lastMessage.content || (item.lastMessage.kind === 'other' ? '[表情]' : `[${KIND_LABEL[item.lastMessage.kind] || '消息'}]`), 30)} />
+                        <WeChatEmojiText text={conversationPreview(item.lastMessage)} />
                       </span>
                     </span>
                   </button>
@@ -547,6 +659,10 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                       const meta = item.meta && typeof item.meta === 'object' ? item.meta : {};
                       const quote = meta.quote && typeof meta.quote === 'object' ? meta.quote as QuoteInfo : null;
                       const history = meta.chatHistory && typeof meta.chatHistory === 'object' ? meta.chatHistory as ChatHistoryInfo : null;
+                      const link = linkInfoFromMessage(meta, item.kind, item.content);
+                      const recall = recalledInfo(meta);
+                      const recallNeedsAttachment = ['image', 'file', 'voice', 'video', 'sticker'].includes(item.kind) || (item.kind === 'other' && trimmed === '');
+                      const recallNote = recallNeedsAttachment && !item.mediaPath ? '原附件未能归档' : '原文已保存在本地归档';
                       // 历史数据兼容：旧侧车曾把引用回复标为 file（content 为正文），显示为普通文本而非文件卡片。
                       const legacyQuoteText = item.kind === 'file' && trimmed !== '' && !trimmed.startsWith('[文件]') && !item.mediaPath;
                       const isFile = item.kind === 'file' && !legacyQuoteText;
@@ -562,7 +678,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                         ? item.content
                         : `[${KIND_LABEL[item.kind] ?? '消息'}]`;
                       return (
-                        <div className={`wb-bubble-row ${outgoing ? 'out' : 'in'}${isGroupInbound ? ' has-sender' : ''}`} key={item.id}>
+                        <div className={`wb-bubble-row ${outgoing ? 'out' : 'in'}${isGroupInbound ? ' has-sender' : ''}${recall ? ' recalled' : ''}`} key={item.id}>
                           {outgoing ? (
                             <EntityAvatar name={accountName} seed={accountId} size={32} accountId={accountId} kind="self" />
                           ) : isGroupInbound ? (
@@ -572,7 +688,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                           )}
                           <div className="wb-bubble-wrap">
                             {isGroupInbound ? <div className="wb-sender">{item.senderName || item.senderId}</div> : null}
-                            <div className={hasStickerPreview || hasUnknownMedia ? 'wb-sticker-message' : hasMediaPreview ? 'wb-media-message' : isFile || isHistory ? 'wb-structured-message' : 'wb-bubble'}>
+                            <div className={hasStickerPreview || hasUnknownMedia ? 'wb-sticker-message' : hasMediaPreview ? 'wb-media-message' : isFile || isHistory || link ? 'wb-structured-message' : 'wb-bubble'}>
                               {hasStickerPreview || hasUnknownMedia ? (
                                 <InlineMedia message={item} label={item.kind === 'sticker' ? '表情' : '其他消息'} />
                               ) : hasMediaPreview ? (
@@ -582,6 +698,8 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                                 </>
                               ) : isFile ? (
                                 <FileCard message={item} />
+                              ) : link ? (
+                                <LinkShareCard link={link} />
                               ) : isHistory ? (
                                 <ChatHistoryCard history={history} content={item.content} />
                               ) : (
@@ -592,9 +710,12 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                               )}
                             </div>
                             <div className="wb-bubble-meta">
+                              {recall ? (
+                                <span className="wb-recall-chip" title={`${recall.replacementText || '发送方已撤回该消息'} · ${recallNote}`}>已撤回</span>
+                              ) : null}
                               {item.role === 'agent' ? <span className="wb-role-tag">Agent</span> : null}
                               <span>{formatClock(item.createdAt)}</span>
-                              {item.kind !== 'text' && !legacyQuoteText ? <span className="wb-kind-chip">{KIND_LABEL[item.kind] ?? '消息'}</span> : null}
+                              {item.kind !== 'text' && !legacyQuoteText ? <span className="wb-kind-chip">{link ? '链接' : (KIND_LABEL[item.kind] ?? '消息')}</span> : null}
                             </div>
                           </div>
                         </div>
