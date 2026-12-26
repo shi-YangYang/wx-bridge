@@ -7,7 +7,7 @@ import {
   SendOutlined, SettingOutlined, StarFilled, StarOutlined, TeamOutlined, UserAddOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
 import { api, errorMessage, responseErrorMessage } from '@/lib/api';
-import { formatDateTime, formatShort, linkHost, safeHttpUrl, truncate } from '@/lib/format';
+import { formatDateTime, formatShort, friendRequestStatus, friendRequestStatusMeta, linkHost, safeHttpUrl, truncate } from '@/lib/format';
 import { useAppState } from '@/state/AppState';
 import { EntityAvatar, ErrorState, LoadingBlock, NoAccountState } from '@/components/ui';
 import { useImagePreview } from '@/components/ImagePreview';
@@ -77,23 +77,6 @@ function contactLabelNames(contact: JsonRecord, labels: JsonRecord[]): string[] 
     const found = labels.find((item) => Number(item.id) === Number(label));
     return String(found?.name || label || '');
   }).filter(Boolean);
-}
-
-const REQUEST_STATE_LABEL: Record<string, string> = {
-  contact: '已是好友',
-  pending: '等待通过',
-  accepted: '已通过',
-  rejected: '已拒绝',
-  ignored: '已忽略',
-  canceled: '已取消',
-  expired: '已过期',
-  sent: '已发送',
-};
-
-function requestStateLabel(item: JsonRecord): string {
-  const state = String(item.state || '').trim();
-  if (!state) return item.isContact ? '已是好友' : '已处理';
-  return REQUEST_STATE_LABEL[state] || state;
 }
 
 function contactDisplayName(contact: JsonRecord): string {
@@ -166,6 +149,7 @@ function SocialContent({ accountId }: { accountId: string }) {
   const { accounts, selectedId } = useAppState();
   const account = accounts.find((item) => item.id === selectedId);
   const [tab, setTab] = useState<TabKey>('requests');
+  const [momentAuthor, setMomentAuthor] = useState<{ id: string; name: string } | null>(null);
   const capabilitiesQuery = useQuery({
     queryKey: ['social', accountId, 'capabilities'],
     queryFn: () => api<{ capabilities: JsonRecord }>(`/api/social/capabilities?accountId=${encodeURIComponent(accountId)}`),
@@ -175,7 +159,7 @@ function SocialContent({ accountId }: { accountId: string }) {
   if (capabilitiesQuery.isError) return <ErrorState error={capabilitiesQuery.error} onRetry={() => void capabilitiesQuery.refetch()} />;
   const unsupported = caps && !caps.friendRequests && !caps.moments && !caps.contacts && !caps.groups;
   const tabs: Array<{ key: TabKey; label: string; icon: React.ReactNode; enabled: boolean }> = [
-    { key: 'requests', label: '好友申请', icon: <UserAddOutlined />, enabled: Boolean(caps?.friendRequests) },
+    { key: 'requests', label: '新的朋友', icon: <UserAddOutlined />, enabled: Boolean(caps?.friendRequests) },
     { key: 'contacts', label: '联系人', icon: <TeamOutlined />, enabled: Boolean(caps?.contacts) },
     { key: 'moments', label: '朋友圈', icon: <CameraOutlined />, enabled: Boolean(caps?.moments) },
     { key: 'groups', label: '群组', icon: <TeamOutlined />, enabled: Boolean(caps?.groups) },
@@ -187,7 +171,7 @@ function SocialContent({ accountId }: { accountId: string }) {
           {tabs.map((item) => (
             <button key={item.key} type="button" role="tab" aria-selected={tab === item.key} disabled={!item.enabled}
               className={`wb-social-tab${tab === item.key ? ' active' : ''}`}
-              onClick={() => setTab(item.key)}>
+              onClick={() => { setTab(item.key); if (item.key === 'moments') setMomentAuthor(null); }}>
               {item.icon}<span>{item.label}</span>
             </button>
           ))}
@@ -200,8 +184,8 @@ function SocialContent({ accountId }: { accountId: string }) {
       {unsupported ? <div className="wb-state"><Empty description="当前账号适配器不支持社交扩展（仅 sidecar）" /></div> : (
         <>
           {tab === 'requests' && <FriendRequestsTab accountId={accountId} remoteReject={caps?.friendRequestRemoteReject === true} />}
-          {tab === 'contacts' && <ContactsTab accountId={accountId} />}
-          {tab === 'moments' && <MomentsTab accountId={accountId} accountWxid={account?.wxid ?? ''} />}
+          {tab === 'contacts' && <ContactsTab accountId={accountId} onViewMoments={caps?.moments ? (contact) => { setMomentAuthor({ id: String(contact.id), name: contactDisplayName(contact) }); setTab('moments'); } : undefined} />}
+          {tab === 'moments' && <MomentsTab accountId={accountId} accountWxid={account?.wxid ?? ''} author={momentAuthor} onClearAuthor={() => setMomentAuthor(null)} />}
           {tab === 'groups' && <GroupsTab accountId={accountId} />}
         </>
       )}
@@ -209,13 +193,13 @@ function SocialContent({ accountId }: { accountId: string }) {
   );
 }
 
-// ---------------------------------------------------------------- 好友申请
+// ---------------------------------------------------------------- 新的朋友
 function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; remoteReject: boolean }) {
   const { message: toast } = App.useApp();
   const queryClient = useQueryClient();
   const remarkLookup = useContactRemarkLookup(accountId);
   const [direction, setDirection] = useState('all');
-  const [actionable, setActionable] = useState(false);
+  const [onlyPending, setOnlyPending] = useState(false);
   const [query, setQuery] = useState('');
   const [accepting, setAccepting] = useState<JsonRecord | null>(null);
   const [privacy, setPrivacy] = useState({ chatsOnly: false, hideMyPosts: false, hideTheirPosts: false });
@@ -228,15 +212,15 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
   const [searching, setSearching] = useState(false);
   const refresh = () => void queryClient.invalidateQueries({ queryKey: ['social', accountId] });
   const listQuery = useQuery({
-    queryKey: ['social', accountId, 'friend-requests', direction, actionable, query],
-    queryFn: () => api<JsonRecord>(`/api/friend-requests?accountId=${encodeURIComponent(accountId)}&limit=100${direction !== 'all' ? `&direction=${direction}` : ''}${actionable ? '&actionable=1' : ''}${query.trim() ? `&search=${encodeURIComponent(query.trim())}` : ''}`),
+    queryKey: ['social', accountId, 'friend-requests', direction, query],
+    queryFn: () => api<JsonRecord>(`/api/friend-requests?accountId=${encodeURIComponent(accountId)}&limit=100${direction !== 'all' ? `&direction=${direction}` : ''}${query.trim() ? `&search=${encodeURIComponent(query.trim())}` : ''}`),
     refetchInterval: 30_000,
   });
   const acceptMutation = useMutation({
     mutationFn: async (item: JsonRecord) => api(`/api/friend-requests/${encodeURIComponent(item.id)}/accept`, {
       method: 'POST', body: { accountId, expectedVersion: item.version, ...privacy, idempotencyKey: uniqId() },
     }),
-    onSuccess: () => { toast.success('已同意好友申请'); setAccepting(null); refresh(); },
+    onSuccess: () => { toast.success('已同意申请'); setAccepting(null); refresh(); },
     onError: (e) => toast.error(err(e)),
   });
   const rejectMutation = useMutation({
@@ -265,7 +249,7 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
         body: { accountId, recipientRef: sendTarget.recipientRef, message: sendMessage.trim(), ...sendPrivacy, idempotencyKey: uniqId() },
       });
     },
-    onSuccess: () => { toast.success('好友申请已发送'); setSendTarget(null); setSendMessage(''); refresh(); },
+    onSuccess: () => { toast.success('申请已发送'); setSendTarget(null); setSendMessage(''); refresh(); },
     onError: (e) => toast.error(err(e)),
   });
   const runSearch = async () => {
@@ -288,9 +272,11 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
     setAddOpen(false);
   };
   const items: JsonRecord[] = listQuery.data?.items ?? [];
-  const ordered = [...items].sort((a, b) => Number(Boolean(b.actionable)) - Number(Boolean(a.actionable)) || timestampOf(b.updatedAt) - timestampOf(a.updatedAt));
-  const pendingIncoming = Number(listQuery.data?.pendingIncomingCount ?? 0);
-  const hasFilter = Boolean(query.trim()) || actionable || direction !== 'all';
+  const ordered = [...items]
+    .filter((item) => !onlyPending || friendRequestStatus(item) === 'pending')
+    .sort((a, b) => Number(Boolean(b.actionable)) - Number(Boolean(a.actionable)) || timestampOf(b.updatedAt) - timestampOf(a.updatedAt));
+  const pendingCount = items.filter((item) => friendRequestStatus(item) === 'pending').length;
+  const hasFilter = Boolean(query.trim()) || onlyPending || direction !== 'all';
   const requestName = (item: JsonRecord) => remarkLookup.get(String(item.peerId || item.id || '')) || item.displayName || '微信用户';
   return (
     <div className="wb-social-body">
@@ -302,20 +288,20 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
             onChange={(value) => setDirection(String(value))}
             options={[{ value: 'all', label: '全部' }, { value: 'incoming', label: '收到的' }, { value: 'outgoing', label: '发出的' }]}
           />
-          <Checkbox checked={actionable} onChange={(e) => setActionable(e.target.checked)}>仅待处理</Checkbox>
+          <Checkbox checked={onlyPending} onChange={(e) => setOnlyPending(e.target.checked)}>仅申请中</Checkbox>
         </div>
         <div className="wb-social-toolbar-right">
-          {pendingIncoming > 0
-            ? <span className="wb-request-pending-pill"><i />{pendingIncoming} 条待处理</span>
-            : <span className="wb-social-count">{hasFilter ? `找到 ${items.length} 条` : '暂无待处理'}</span>}
+          {pendingCount > 0
+            ? <span className="wb-request-pending-pill"><i />{pendingCount} 条申请中</span>
+            : <span className="wb-social-count">{hasFilter ? `找到 ${ordered.length} 条` : `共 ${items.length} 条`}</span>}
           <Button type="primary" icon={<UserAddOutlined />} onClick={openAdd}>添加好友</Button>
         </div>
       </div>
       {listQuery.isLoading ? <div className="wb-center-pad"><Spin /></div> : listQuery.isError ? <ErrorState error={listQuery.error} onRetry={() => void listQuery.refetch()} /> : ordered.length === 0 ? (
         <div className="wb-social-empty-state">
           <span className="wb-empty-icon"><UserAddOutlined /></span>
-          <strong>{hasFilter ? '没有符合条件的申请' : '还没有好友申请'}</strong>
-          <span>{hasFilter ? '换一个关键词，或清除筛选条件再试。' : '可以搜索微信号或手机号，主动添加想联系的人。'}</span>
+          <strong>{hasFilter ? '没有符合条件的记录' : '暂无新的朋友'}</strong>
+          <span>{hasFilter ? '换一个关键词，或清除筛选条件再试。' : '可以搜索微信号或手机号，主动添加朋友。'}</span>
           {!hasFilter ? <Button type="primary" icon={<UserAddOutlined />} onClick={openAdd}>添加好友</Button> : null}
         </div>
       ) : (
@@ -323,6 +309,7 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
           {ordered.map((item) => {
             const incoming = item.direction === 'incoming';
             const message = String(item.message || '').trim();
+            const statusMeta = friendRequestStatusMeta(item);
             return (
               <div className={`wb-social-row wb-request-row${item.actionable ? ' is-actionable' : ''}`} key={item.id}>
                 <EntityAvatar name={requestName(item)} seed={String(item.peerId || item.id)} size={44} accountId={accountId} kind="contact" target={item.peerId || ''} />
@@ -330,9 +317,7 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
                   <div className="wb-social-row-title">
                     <span className="wb-request-name">{requestName(item)}</span>
                     <Tag bordered={false} className={`wb-request-direction ${incoming ? 'in' : 'out'}`}>{incoming ? '收到' : '发出'}</Tag>
-                    {item.actionable
-                      ? <Tag bordered={false} color="orange">待处理</Tag>
-                      : <Tag bordered={false} className="wb-soft-tag">{requestStateLabel(item)}</Tag>}
+                    <Tag bordered={false} color={statusMeta.color}>{statusMeta.label}</Tag>
                   </div>
                   {message
                     ? <div className="wb-request-message"><WeChatEmojiText text={message} /></div>
@@ -342,7 +327,7 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
                 <div className="wb-social-row-actions">
                   {incoming && item.actionable ? <Button type="primary" size="small" onClick={() => { setAccepting(item); setPrivacy({ chatsOnly: false, hideMyPosts: false, hideTheirPosts: false }); }}>同意</Button> : null}
                   {incoming && item.actionable ? (
-                    <Popconfirm title={remoteReject ? '拒绝这条好友申请？' : '拒绝这条好友申请？'} description={remoteReject ? '将在微信端拒绝这条申请，成功后从本地列表移除。' : '当前内核不支持远端拒绝，只会清除并隐藏本地申请。'} okText={remoteReject ? '拒绝' : '本地拒绝'} cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => rejectMutation.mutateAsync(item)}>
+                    <Popconfirm title={remoteReject ? '拒绝这条申请？' : '拒绝这条申请？'} description={remoteReject ? '将在微信端拒绝这条申请，成功后从本地列表移除。' : '当前内核不支持远端拒绝，只会清除并隐藏本地申请。'} okText={remoteReject ? '拒绝' : '本地拒绝'} cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => rejectMutation.mutateAsync(item)}>
                       <Button size="small" className="wb-request-reject" loading={rejectMutation.isPending}>拒绝</Button>
                     </Popconfirm>
                   ) : null}
@@ -358,7 +343,7 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
         </div>
       )}
       <Modal open={addOpen} title="添加好友" footer={null} onCancel={() => setAddOpen(false)} destroyOnHidden width={520}>
-        <div className="wb-add-friend-intro">输入对方的微信号或绑定手机号，查找后即可发送好友申请。</div>
+        <div className="wb-add-friend-intro">输入对方的微信号或绑定手机号，查找后即可发送申请。</div>
         <div className="wb-add-friend-search">
           <Input autoFocus allowClear prefix={<UserAddOutlined />} placeholder="微信号或手机号" value={discover} onChange={(e) => setDiscover(e.target.value)} onPressEnter={() => void runSearch()} />
           <Button type="primary" icon={<SearchOutlined />} loading={searching} onClick={() => void runSearch()}>查找</Button>
@@ -383,18 +368,18 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
           </div>
         )}
       </Modal>
-      <Modal open={Boolean(accepting)} title="同意好友申请" okText="确认同意" cancelText="取消" confirmLoading={acceptMutation.isPending}
+      <Modal open={Boolean(accepting)} title="同意申请" okText="确认同意" cancelText="取消" confirmLoading={acceptMutation.isPending}
         onCancel={() => setAccepting(null)} onOk={() => accepting && acceptMutation.mutate(accepting)} destroyOnHidden width={460}>
-        <div className="wb-social-note">同意“{accepting ? requestName(accepting) : '微信用户'}”的好友申请。可设置关系隐私：</div>
+        <div className="wb-social-note">同意“{accepting ? requestName(accepting) : '微信用户'}”的申请。可设置关系隐私：</div>
         <div className="wb-social-switch-list">
           <label><span>仅聊天（对方看不到朋友圈）</span><Switch checked={privacy.chatsOnly} onChange={(v) => setPrivacy((p) => ({ ...p, chatsOnly: v }))} /></label>
           <label><span>不让对方看我的朋友圈</span><Switch checked={privacy.hideMyPosts} onChange={(v) => setPrivacy((p) => ({ ...p, hideMyPosts: v }))} /></label>
           <label><span>不看对方的朋友圈</span><Switch checked={privacy.hideTheirPosts} onChange={(v) => setPrivacy((p) => ({ ...p, hideTheirPosts: v }))} /></label>
         </div>
       </Modal>
-      <Modal open={Boolean(sendTarget)} title="发送好友申请" okText="发送申请" cancelText="取消" confirmLoading={sendMutation.isPending}
+      <Modal open={Boolean(sendTarget)} title="发送申请" okText="发送申请" cancelText="取消" confirmLoading={sendMutation.isPending}
         okButtonProps={{ disabled: !sendMessage.trim() }} onCancel={() => setSendTarget(null)} onOk={() => sendMutation.mutate()} destroyOnHidden width={480}>
-        <div className="wb-social-note">向 {sendTarget ? remarkLookup.get(String(sendTarget.id || sendTarget.username || '')) || personName(sendTarget) : '好友'} 发送好友申请</div>
+        <div className="wb-social-note">向 {sendTarget ? remarkLookup.get(String(sendTarget.id || sendTarget.username || '')) || personName(sendTarget) : '好友'} 发送申请</div>
         <div className="wb-form-field" style={{ margin: '12px 0' }}>
           <label>验证消息</label>
           <Input.TextArea value={sendMessage} onChange={(e) => setSendMessage(e.target.value)} rows={3} maxLength={200} placeholder="介绍一下自己" />
@@ -410,7 +395,7 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
 }
 
 // ---------------------------------------------------------------- 联系人
-function ContactsTab({ accountId }: { accountId: string }) {
+function ContactsTab({ accountId, onViewMoments }: { accountId: string; onViewMoments?: (contact: JsonRecord) => void }) {
   const { message: toast } = App.useApp();
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
@@ -593,6 +578,7 @@ function ContactsTab({ accountId }: { accountId: string }) {
                 </dl>
                 <div className="wb-contact-detail-actions">
                   <Button type="primary" icon={<EditOutlined />} onClick={() => openEdit(selected)}>编辑资料</Button>
+                  {onViewMoments ? <Button icon={<CameraOutlined />} onClick={() => onViewMoments(selected)}>朋友圈</Button> : null}
                   <Popconfirm title="删除这个联系人？" description="将解除好友关系，聊天记录仍保留。" okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => removeMutation.mutateAsync(String(selected.id))}>
                     <Button danger loading={removeMutation.isPending}>删除好友</Button>
                   </Popconfirm>
@@ -727,12 +713,15 @@ function MomentMedia({
   );
 }
 
-function MomentsTab({ accountId, accountWxid }: { accountId: string; accountWxid: string }) {
+function MomentsTab({ accountId, accountWxid, author, onClearAuthor }: {
+  accountId: string;
+  accountWxid: string;
+  author: { id: string; name: string } | null;
+  onClearAuthor: () => void;
+}) {
   const { message: toast } = App.useApp();
   const queryClient = useQueryClient();
   const { openImage } = useImagePreview();
-  const [author, setAuthor] = useState('');
-  const [scope, setScope] = useState('all');
   const [postOpen, setPostOpen] = useState(false);
   const [noticesOpen, setNoticesOpen] = useState(false);
   const [postText, setPostText] = useState('');
@@ -786,9 +775,10 @@ function MomentsTab({ accountId, accountWxid }: { accountId: string; accountWxid
     queryFn: () => api<JsonRecord>(`/api/moments/status?accountId=${encodeURIComponent(accountId)}`),
     refetchInterval: 60_000,
   });
+  const authorId = author?.id ?? '';
   const feedQuery = useInfiniteQuery({
-    queryKey: ['social', accountId, 'moments', author, scope],
-    queryFn: ({ pageParam }) => api<JsonRecord>(`/api/moments?accountId=${encodeURIComponent(accountId)}&limit=12${author.trim() ? `&author=${encodeURIComponent(author.trim())}` : ''}${scope === 'pinned' ? '&pinned=1' : ''}${pageParam ? `&before=${encodeURIComponent(String(pageParam))}` : ''}`),
+    queryKey: ['social', accountId, 'moments', authorId],
+    queryFn: ({ pageParam }) => api<JsonRecord>(`/api/moments?accountId=${encodeURIComponent(accountId)}&limit=12${authorId ? `&author=${encodeURIComponent(authorId)}` : ''}${pageParam ? `&before=${encodeURIComponent(String(pageParam))}` : ''}`),
     initialPageParam: '',
     getNextPageParam: (lastPage) => (typeof lastPage.next === 'string' && lastPage.next ? lastPage.next : undefined),
   });
@@ -804,7 +794,7 @@ function MomentsTab({ accountId, accountWxid }: { accountId: string; accountWxid
     }, { rootMargin: '320px 0px' });
     observer.observe(node);
     return () => observer.disconnect();
-  }, [feedQuery.hasNextPage, feedQuery.isFetchingNextPage, feedQuery.data?.pages.length, author, scope]);
+  }, [feedQuery.hasNextPage, feedQuery.isFetchingNextPage, feedQuery.data?.pages.length, authorId]);
   const noticesQuery = useQuery({
     queryKey: ['social', accountId, 'moment-notices'],
     queryFn: () => api<JsonRecord>(`/api/moments/notices?accountId=${encodeURIComponent(accountId)}&limit=50`),
@@ -869,7 +859,6 @@ function MomentsTab({ accountId, accountWxid }: { accountId: string; accountWxid
     loadingMoreRef.current = true;
     void feedQuery.fetchNextPage().finally(() => { loadingMoreRef.current = false; });
   };
-  const statusFeed = statusQuery.data?.feed ?? {};
   const unreadNotices = Number(statusQuery.data?.unreadNoticeCount ?? 0);
   const downloadMoment = async (id: string) => {
     try {
@@ -890,20 +879,12 @@ function MomentsTab({ accountId, accountWxid }: { accountId: string; accountWxid
     <div className="wb-social-body">
       <div className="wb-social-toolbar">
         <div className="wb-social-toolbar-left">
-          <Select
-            allowClear
-            showSearch
-            optionFilterProp="label"
-            className="wb-moment-author-filter"
-            value={author || undefined}
-            onChange={(value) => setAuthor(value ? String(value) : '')}
-            options={contactOptions}
-            loading={contactsQuery.isLoading}
-            placeholder="查看好友相册"
-            style={{ width: 190 }}
-          />
-          <Segmented value={scope} onChange={(value) => setScope(String(value))} options={[{ value: 'all', label: '全部动态' }, { value: 'pinned', label: '置顶' }]} />
-          {statusFeed.hasUnread ? <span className="wb-feed-unread-pill"><i />有新动态</span> : null}
+          {author ? (
+            <div className="wb-moment-author-scope">
+              <span><strong>{author.name}</strong> 的朋友圈</span>
+              <Button size="small" type="text" onClick={onClearAuthor}>查看全部</Button>
+            </div>
+          ) : null}
         </div>
         <div className="wb-social-toolbar-right">
           <Badge count={unreadNotices} size="small" overflowCount={99}>
@@ -915,8 +896,8 @@ function MomentsTab({ accountId, accountWxid }: { accountId: string; accountWxid
       {feedQuery.isLoading ? <div className="wb-center-pad"><Spin /></div> : feedQuery.isError ? <ErrorState error={feedQuery.error} onRetry={() => void feedQuery.refetch()} /> : feed.length === 0 ? (
         <div className="wb-social-empty-state">
           <span className="wb-empty-icon"><CameraOutlined /></span>
-          <strong>{author || scope === 'pinned' ? '没有找到相关动态' : '朋友圈还是一张白纸'}</strong>
-          <span>{author ? '换一位好友，或清除筛选查看全部动态。' : '记录这一刻，分享文字、照片和视频。'}</span>
+          <strong>{author ? '这位好友还没有发布动态' : '朋友圈还是一张白纸'}</strong>
+          <span>{author ? '可以返回查看其他人的动态。' : '记录这一刻，分享文字、照片和视频。'}</span>
           <Button type="primary" icon={<CameraOutlined />} onClick={() => { resetComposer(); setPostOpen(true); }}>发布第一条动态</Button>
         </div>
       ) : (
@@ -933,14 +914,11 @@ function MomentsTab({ accountId, accountWxid }: { accountId: string; accountWxid
                 <header className="wb-moment-head">
                   <EntityAvatar name={moment.authorName || moment.author || '微信好友'} seed={String(moment.author || moment.id)} size={40} accountId={accountId} kind="contact" target={String(moment.author || '')} />
                   <div className="wb-moment-byline">
-                    <div className="wb-moment-author">{displayPerson(moment.author, moment.authorName)}{moment.pinned ? <Tag bordered={false} color="green">置顶</Tag> : null}</div>
+                    <div className="wb-moment-author">{displayPerson(moment.author, moment.authorName)}</div>
                     <div className="wb-moment-time">{formatSocialTime(moment.createdAt)}</div>
                   </div>
                   {isOwn ? (
                     <div className="wb-moment-own-actions">
-                      <Tooltip title={moment.pinned ? '取消置顶' : '置顶'}>
-                        <Button size="small" type="text" className={`wb-icon-button${moment.pinned ? ' active' : ''}`} icon={<PushpinOutlined />} aria-label={moment.pinned ? '取消置顶' : '置顶'} onClick={() => mutate(() => api(`/api/moments/${encodeURIComponent(moment.id)}/${moment.pinned ? 'unpin' : 'pin'}`, { method: 'POST', body: { accountId } }), moment.pinned ? '已取消置顶' : '已置顶')} />
-                      </Tooltip>
                       <Popconfirm title="删除这条朋友圈？" description="删除后不可恢复。" okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => { void api(`/api/moments/${encodeURIComponent(moment.id)}?accountId=${encodeURIComponent(accountId)}`, { method: 'DELETE' }).then(() => { toast.success('已删除'); refresh(); }).catch((e) => toast.error(err(e))); }}>
                         <Tooltip title="删除"><Button size="small" type="text" className="wb-icon-button" danger icon={<DeleteOutlined />} aria-label="删除朋友圈" /></Tooltip>
                       </Popconfirm>

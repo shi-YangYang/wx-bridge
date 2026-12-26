@@ -621,25 +621,6 @@ button, input, textarea, select {
   vertical-align: 0;
 }
 
-.wb-warmup {
-  margin-top: 14px;
-  padding: 11px 12px;
-  border-radius: 11px;
-  background: #f5f9f6;
-  border: 1px solid var(--wb-line-2);
-  font-size: 12.5px;
-  color: var(--wb-ink-2);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.wb-warmup strong {
-  color: var(--wb-ink);
-  font-weight: 600;
-}
-
 /* ---------- 列表 / 事件 ---------- */
 .wb-event {
   display: flex;
@@ -3844,10 +3825,6 @@ kbd,
   margin-top: 4px;
 }
 
-.wb-ov-quota-panel .wb-warmup {
-  margin-top: 14px;
-}
-
 .wb-ov-quota-panel {
   background: linear-gradient(180deg, rgba(249, 252, 250, 0.55), transparent 40%);
 }
@@ -4305,10 +4282,6 @@ kbd,
   color: var(--wb-ink-2);
   font-size: 12px;
   line-height: 1.55;
-}
-
-.wb-risk-surface .wb-ov-panel .wb-warmup {
-  margin-top: 16px;
 }
 
 .wb-risk-surface .wb-policy-list {
@@ -5387,8 +5360,7 @@ a.wb-link-card:hover {
 .wb-social-form-grid { display: flex; flex-direction: column; gap: 14px; margin-top: 12px; }
 
 /* ---------- 好友申请 ---------- */
-.wb-request-pending-pill,
-.wb-feed-unread-pill {
+.wb-request-pending-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -5402,8 +5374,7 @@ a.wb-link-card:hover {
   white-space: nowrap;
 }
 
-.wb-request-pending-pill i,
-.wb-feed-unread-pill i { width: 6px; height: 6px; border-radius: 50%; background: #15a06d; }
+.wb-request-pending-pill i { width: 6px; height: 6px; border-radius: 50%; background: #15a06d; }
 
 .wb-request-row { align-items: flex-start; gap: 13px; padding: 16px 24px; }
 .wb-request-row.is-actionable { background: linear-gradient(90deg, #f1faf5 0, #fff 220px); }
@@ -5563,7 +5534,24 @@ a.wb-link-card:hover {
 .wb-tag-manager-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--wb-line-2); color: var(--wb-muted); font-size: 12px; }
 
 /* ---------- 朋友圈 ---------- */
-.wb-moment-author-filter { width: 190px; }
+.wb-moment-author-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 0 4px 0 12px;
+  border: 1px solid var(--wb-line);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--wb-ink-2);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.wb-moment-author-scope > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.wb-moment-author-scope strong { color: var(--wb-ink); font-weight: 600; }
+.wb-moment-author-scope .ant-btn { flex: 0 0 auto; height: 26px; padding-inline: 8px; font-size: 12.5px; }
 .wb-social-toolbar .ant-badge { display: inline-flex; }
 
 .wb-moments-grid {
@@ -5964,25 +5952,6 @@ a.wb-link-card:hover {
 .wb-risk-queue-node small { color: var(--wb-muted); font-size: 11.5px; line-height: 1.5; }
 .wb-risk-queue-arrow { display: flex; align-items: center; color: #9bb5a7; font-size: 16px; }
 
-.wb-risk-queue-foot {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  padding-top: 4px;
-  color: var(--wb-muted);
-  font-size: 12px;
-  line-height: 1.55;
-}
-
-.wb-risk-pace-chip {
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: #eaf6f0;
-  color: #21664d;
-  font-weight: 550;
-}
-
 .wb-risk-rules { display: flex; flex-direction: column; gap: 11px; padding: 4px 0 2px; }
 .wb-risk-rule { display: flex; align-items: flex-start; gap: 9px; }
 .wb-risk-rule-icon {
@@ -6062,8 +6031,6 @@ a.wb-link-card:hover {
   font-variant-numeric: tabular-nums;
 }
 .wb-ov-protect-item small { color: var(--wb-muted); font-size: 11.5px; font-weight: 450; }
-.wb-ov-quota-panel .wb-warmup { margin-top: 14px; }
-
 .wb-reply-global-card {
   display: flex;
   align-items: center;
