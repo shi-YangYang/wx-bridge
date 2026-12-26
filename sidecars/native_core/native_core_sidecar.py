@@ -172,7 +172,12 @@ def _normalize_cli_error(code: str, message: str) -> tuple[str, str]:
     """去掉嵌套 JSON 包装与 daemon 回执前缀，保留稳定的业务错误码。"""
     clean_code = str(code or "unknown").strip() or "unknown"
     clean_message = str(message or "").strip()
-    for _ in range(3):
+    for _ in range(4):
+        clean_message = clean_message.strip()
+        match = re.match(r"^daemon request failed \([^)]*\):\s*(.+)$", clean_message, flags=re.S)
+        if match and match.group(1).strip():
+            clean_message = match.group(1).strip()
+            continue
         if not clean_message.startswith("{"):
             break
         try:
@@ -182,15 +187,13 @@ def _normalize_cli_error(code: str, message: str) -> tuple[str, str]:
         inner_error = inner.get("error") if isinstance(inner, dict) else None
         if not isinstance(inner_error, dict):
             break
-        if clean_code == "unknown" and inner_error.get("code"):
+        if clean_code in ("unknown", "invalid", "error") and inner_error.get("code"):
             clean_code = str(inner_error.get("code")).strip() or clean_code
         inner_message = str(inner_error.get("message") or "").strip()
         if not inner_message or inner_message == clean_message:
+            clean_message = str(inner_error.get("code") or clean_code or "").strip()
             break
         clean_message = inner_message
-    match = re.match(r"^daemon request failed \([^)]*\):\s*(.+)$", clean_message, flags=re.S)
-    if match and match.group(1).strip():
-        clean_message = match.group(1).strip()
     return clean_code, (clean_message or "wx 命令失败")[:800]
 
 
@@ -608,7 +611,11 @@ class NativeCoreDriver:
         if proc.returncode != 0 or err:
             if isinstance(err, dict):
                 code = str(err.get("code") or "unknown")
-                message = str(err.get("message") or err)
+                message_value = err.get("message")
+                if isinstance(message_value, dict):
+                    message_value = message_value.get("message") or message_value.get("code")
+                # 回执只有 code、没有 message 时用 code 作为消息，不能把 dict repr 传到上层。
+                message = str(message_value or err.get("code") or "wx 命令失败")
                 code, message = _normalize_cli_error(code, message)
             else:
                 code = "unknown"

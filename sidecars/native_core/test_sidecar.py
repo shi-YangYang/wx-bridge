@@ -27,6 +27,9 @@ log = os.environ.get("FAKE_WX_LOG")
 if log:
     with open(log, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(args, ensure_ascii=False) + "\n")
+if os.environ.get("FAKE_WX_ERROR_STDERR") == "2":
+    print(json.dumps({"error": {"code": "article_link_required", "retryable": False}}), file=sys.stderr)
+    sys.exit(1)
 if os.environ.get("FAKE_WX_ERROR_STDERR") == "1":
     print("warning: request rejected", file=sys.stderr)
     print(json.dumps({"error": {"code": "article_link_required", "message": "daemon request failed (409 Conflict): article_link_required", "retryable": False}}), file=sys.stderr)
@@ -559,6 +562,14 @@ class DriverCliTest(unittest.TestCase):
         self.assertEqual(ctx.exception.message, "article_link_required")
         self.assertNotIn("{", ctx.exception.message)
         self.assertEqual(sc._normalize_cli_error("unknown", json.dumps({"error": {"code": "article_link_required", "message": json.dumps({"error": {"code": "article_link_required", "message": "daemon request failed (409 Conflict): article_link_required"}})}})), ("article_link_required", "article_link_required"))
+        self.assertEqual(sc._normalize_cli_error("article_link_required", "daemon request failed (409 Conflict): " + json.dumps({"error": {"code": "article_link_required", "message": "article_link_required"}})), ("article_link_required", "article_link_required"))
+        self.assertEqual(sc._normalize_cli_error("unknown", json.dumps({"error": {"code": "article_link_required"}})), ("article_link_required", "article_link_required"))
+        os.environ["FAKE_WX_ERROR_STDERR"] = "2"
+        with self.assertRaises(sc.CliFailure) as no_message:
+            self.driver._run_json(["moments", "article", "m1"])
+        self.assertEqual(no_message.exception.code, "article_link_required")
+        self.assertEqual(no_message.exception.message, "article_link_required")
+        self.assertNotIn("{", no_message.exception.message)
 
     def test_watch_loop_fetches_message_and_publishes_sidecar_event(self):
         os.environ["FAKE_WX_MESSAGES"] = json.dumps({
