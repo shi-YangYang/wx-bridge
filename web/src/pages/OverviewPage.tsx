@@ -58,8 +58,7 @@ function OverviewContent({ accountId }: { accountId: string }) {
   if (query.isLoading) return <LoadingBlock rows={8} />;
   if (query.error || !query.data) return <ErrorState error={query.error} onRetry={() => void query.refetch()} />;
 
-  const { account, governor, stats, series, recentMessages, recentRiskEvents } = query.data;
-  const { warmup } = governor;
+  const { account, stats, series, recentMessages, recentRiskEvents } = query.data;
   const riskText = account.status === 'risk_paused'
     ? `账号因「${RISK_TYPE_LABEL[account.riskReason ?? ''] ?? account.riskReason ?? '风控信号'}」暂停发送，${account.riskUntil ? `预计 ${formatShort(account.riskUntil)} 自动恢复（约 ${formatCountdown(account.riskUntil - Date.now())}后）。` : '等待人工处理。'}`
     : '发送已手动暂停。队列中的消息会保留，恢复后继续发送。';
@@ -174,13 +173,6 @@ function OverviewContent({ accountId }: { accountId: string }) {
                   <span>连续风控</span>
                   <strong>{account.riskStrikes}<small> 次</small></strong>
                 </div>
-              </div>
-              <div className="wb-warmup">
-                {warmup.active ? (
-                  <span>新号适应期 <strong>第 {warmup.day} / {warmup.days} 天</strong></span>
-                ) : (
-                  <span><strong>新号适应期已结束</strong></span>
-                )}
               </div>
             </div>
           </div>

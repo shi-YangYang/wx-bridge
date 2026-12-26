@@ -17,15 +17,47 @@ export const STATUS_META: Record<AccountStatus, { label: string; badge: 'success
   risk_paused: { label: '风控暂停', badge: 'danger' },
 };
 
-export const OUTBOX_STATUS_META: Record<OutboxStatus, { label: string; color: string }> = {
-  pending: { label: '排队中', color: 'gold' },
-  sending: { label: '发送中', color: 'processing' },
+export type OutboxDisplayStatus = 'pending' | 'sent' | 'failed';
+
+/** 对外只展示微信式三态：发送中、已发送、发送失败；内部调度细分状态仍保留在数据库。 */
+export const OUTBOX_DISPLAY_META: Record<OutboxDisplayStatus, { label: string; color: string }> = {
+  pending: { label: '发送中', color: 'processing' },
   sent: { label: '已发送', color: 'success' },
-  failed: { label: '失败', color: 'error' },
-  cancelled: { label: '已取消', color: 'default' },
-  expired: { label: '已过期', color: 'default' },
-  blocked: { label: '已拦截', color: 'warning' },
+  failed: { label: '发送失败', color: 'error' },
 };
+
+export function outboxDisplayStatus(status: OutboxStatus): OutboxDisplayStatus {
+  if (status === 'pending' || status === 'sending') return 'pending';
+  if (status === 'sent') return 'sent';
+  return 'failed';
+}
+
+export function outboxStatusMeta(status: OutboxStatus): { label: string; color: string } {
+  return OUTBOX_DISPLAY_META[outboxDisplayStatus(status)];
+}
+
+export type FriendRequestStatus = 'pending' | 'added' | 'rejected';
+
+/** 好友申请对外只保留三态：申请中、已添加、已拒绝；原生细分状态在这里收敛。 */
+export const FRIEND_REQUEST_STATUS_META: Record<FriendRequestStatus, { label: string; color: string }> = {
+  pending: { label: '申请中', color: 'orange' },
+  added: { label: '已添加', color: 'green' },
+  rejected: { label: '已拒绝', color: 'default' },
+};
+
+export function friendRequestStatus(item: { state?: unknown; isContact?: unknown; actionable?: unknown }): FriendRequestStatus {
+  const state = String(item.state ?? '').trim().toLowerCase();
+  if (['accepted', 'added', 'contact', 'friend'].includes(state)) return 'added';
+  if (['rejected', 'refused', 'ignored', 'canceled', 'cancelled', 'expired', 'deleted', 'failed'].includes(state)) return 'rejected';
+  if (['pending', 'waiting', 'sent', 'requested', 'applying'].includes(state)) return 'pending';
+  if (item.isContact === true) return 'added';
+  if (item.actionable === true) return 'pending';
+  return 'rejected';
+}
+
+export function friendRequestStatusMeta(item: { state?: unknown; isContact?: unknown; actionable?: unknown }): { label: string; color: string } {
+  return FRIEND_REQUEST_STATUS_META[friendRequestStatus(item)];
+}
 
 export const SOURCE_LABEL: Record<OutboxSource, string> = {
   rule: '规则',

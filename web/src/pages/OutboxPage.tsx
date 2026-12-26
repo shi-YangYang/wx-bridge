@@ -4,14 +4,15 @@ import { App, Button, Input, Modal, Popconfirm, Segmented, Table, Tag, Tooltip }
 import type { ColumnsType } from 'antd/es/table';
 import { PictureOutlined, SendOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
-import { formatDateTime, formatRelative, formatShort, OUTBOX_STATUS_META, reasonText, SOURCE_LABEL, truncate } from '@/lib/format';
+import { formatDateTime, formatRelative, formatShort, outboxDisplayStatus, outboxStatusMeta, reasonText, SOURCE_LABEL, truncate } from '@/lib/format';
+import type { OutboxDisplayStatus } from '@/lib/format';
 import type { ConversationSummary, OutboxItem, OutboxStatus } from '@/lib/types';
 import { useImagePreview } from '@/components/ImagePreview';
 import { useAppState } from '@/state/AppState';
 import { EmptyState, ErrorState, LoadingBlock, NoAccountState } from '@/components/ui';
 import { PageActions } from '@/components/PageChrome';
 
-type FilterKey = 'all' | 'pending' | 'sent' | 'failed' | 'blocked' | 'expired' | 'cancelled';
+type FilterKey = 'all' | OutboxDisplayStatus;
 
 const MEDIA_KIND_META: Record<Exclude<OutboxItem['kind'], 'text'>, { label: string; color: string }> = {
   image: { label: '图片', color: 'blue' },
@@ -68,7 +69,7 @@ function OutboxContent({ accountId }: { accountId: string }) {
   const cancelMutation = useMutation({
     mutationFn: (id: string) => api(`/api/outbox/${id}/cancel`, { method: 'POST', body: {} }),
     onSuccess: () => {
-      toast.success('已取消排队中的消息');
+      toast.success('已移除待发送消息');
       void queryClient.invalidateQueries({ queryKey: ['outbox'] });
     },
     onError: (error) => toast.error(errorMessage(error)),
@@ -116,11 +117,17 @@ function OutboxContent({ accountId }: { accountId: string }) {
   });
 
   const counts = query.data?.counts;
+  const groupedCounts = useMemo(() => {
+    const result: Record<OutboxDisplayStatus, number> = { pending: 0, sent: 0, failed: 0 };
+    for (const [status, count] of Object.entries(counts ?? {})) {
+      result[outboxDisplayStatus(status as OutboxStatus)] += Number(count) || 0;
+    }
+    return result;
+  }, [counts]);
   const items = useMemo(() => {
     const all = query.data?.items ?? [];
     if (filter === 'all') return all;
-    if (filter === 'pending') return all.filter((item) => item.status === 'pending' || item.status === 'sending');
-    return all.filter((item) => item.status === filter);
+    return all.filter((item) => outboxDisplayStatus(item.status) === filter);
   }, [query.data, filter]);
 
   const total = counts ? Object.values(counts).reduce((sum, value) => sum + value, 0) : 0;
@@ -202,7 +209,7 @@ function OutboxContent({ accountId }: { accountId: string }) {
       key: 'status',
       width: 176,
       render: (_value, item) => {
-        const meta = OUTBOX_STATUS_META[item.status];
+        const meta = outboxStatusMeta(item.status);
         const reason = reasonText(item);
         return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
@@ -299,12 +306,9 @@ function OutboxContent({ accountId }: { accountId: string }) {
               onChange={setFilter}
               options={[
                 { value: 'all', label: `全部 ${total}` },
-                { value: 'pending', label: `排队中 ${counts ? counts.pending + counts.sending : 0}` },
-                { value: 'sent', label: `已发送 ${counts?.sent ?? 0}` },
-                { value: 'failed', label: `失败 ${counts?.failed ?? 0}` },
-                { value: 'blocked', label: `已拦截 ${counts?.blocked ?? 0}` },
-                { value: 'expired', label: `已过期 ${counts?.expired ?? 0}` },
-                { value: 'cancelled', label: `已取消 ${counts?.cancelled ?? 0}` },
+                { value: 'pending', label: `发送中 ${groupedCounts.pending}` },
+                { value: 'sent', label: `已发送 ${groupedCounts.sent}` },
+                { value: 'failed', label: `发送失败 ${groupedCounts.failed}` },
               ]}
               style={{ maxWidth: '100%', overflowX: 'auto' }}
             />

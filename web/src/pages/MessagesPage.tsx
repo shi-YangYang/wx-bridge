@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Button, Input, Spin, Tag } from 'antd';
 import { FileTextOutlined, HistoryOutlined, LinkOutlined, MessageOutlined, PaperClipOutlined, PictureOutlined, SettingOutlined, SmileOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
-import { formatClock, formatRelative, formatShort, isOutgoingMessage, linkHost, reasonText, safeHttpUrl, truncate } from '@/lib/format';
+import { formatClock, formatRelative, formatShort, isOutgoingMessage, linkHost, outboxStatusMeta, reasonText, safeHttpUrl, truncate } from '@/lib/format';
 import type { ConversationSummary, Message, OutboxItem, StickerInfo } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
 import { EmptyState, ErrorState, EntityAvatar, NoAccountState } from '@/components/ui';
@@ -632,13 +632,14 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                         return <div className="wb-day-sep" key={row.key}>{row.label}</div>;
                       }
                       if (row.type === 'pending') {
+                        const pendingMeta = outboxStatusMeta(row.item.status);
                         return (
                           <div className="wb-bubble-row out pending" key={`pending-${row.item.id}`}>
                             <div className="wb-bubble-wrap">
                               <div className="wb-bubble"><WeChatEmojiText text={row.item.content} /></div>
                               <div className="wb-bubble-meta">
-                                <Tag color="gold" bordered={false} style={{ marginInlineEnd: 0 }}>
-                                  {row.item.status === 'sending' ? '发送中' : '排队中'}
+                                <Tag color={pendingMeta.color} bordered={false} style={{ marginInlineEnd: 0 }}>
+                                  {pendingMeta.label}
                                 </Tag>
                                 <span>{reasonText(row.item)}</span>
                                 <span>预计 {formatShort(row.item.nextAttemptAt)}</span>

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Button, Checkbox, Form, Input, Modal, Popconfirm, Radio, Spin } from 'antd';
+import { App, Button, Form, Input, Modal, Popconfirm, Radio, Spin } from 'antd';
 import { CheckCircleFilled, EditOutlined, PlusOutlined, QrcodeOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import { formatDateTime, formatShort, RISK_TYPE_LABEL } from '@/lib/format';
@@ -14,7 +14,6 @@ interface AccountFormValues {
   adapter?: 'sidecar' | 'mock';
   baseUrl?: string;
   apiKey?: string;
-  skipWarmup?: boolean;
 }
 
 interface OnboardingInfo {
@@ -119,7 +118,7 @@ export function AccountsPage() {
       ) : (
         <div className="wb-account-grid">
           {accounts.map((account) => {
-            const seniority = account.warmupStartedAt ? `接入于 ${formatDateTime(account.warmupStartedAt)}` : '已跳过养号期';
+            const seniority = `接入于 ${formatDateTime(account.warmupStartedAt ?? account.createdAt)}`;
             const canLogin = localAccountIds.has(account.id) && !account.connected;
             return (
               <div className="wb-account-card" key={account.id}>
@@ -389,7 +388,7 @@ function AccountModal({
   useEffect(() => {
     if (!open) return;
     form.resetFields();
-    if (!localMode) form.setFieldsValue({ adapter: 'sidecar', skipWarmup: false });
+    if (!localMode) form.setFieldsValue({ adapter: 'sidecar' });
   }, [open, form, localMode]);
 
   const mutation = useMutation({
@@ -410,7 +409,6 @@ function AccountModal({
           name: values.name.trim(),
           adapter: targetAdapter,
           adapterConfig,
-          ...(values.skipWarmup ? { warmupStartedAt: null } : {}),
         },
       });
     },
@@ -482,9 +480,6 @@ function AccountModal({
                 本地模拟适配器不连接真实微信，用于开发与演示。
               </div>
             )}
-            <Form.Item name="skipWarmup" valuePropName="checked" style={{ marginBottom: 0 }}>
-              <Checkbox>跳过养号期</Checkbox>
-            </Form.Item>
           </>
         )}
       </Form>

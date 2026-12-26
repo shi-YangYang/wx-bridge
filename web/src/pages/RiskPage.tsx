@@ -98,7 +98,7 @@ function RiskContent({ accountId }: { accountId: string }) {
   if (overviewQuery.isLoading) return <LoadingBlock rows={8} />;
   if (overviewQuery.error || !overviewQuery.data) return <ErrorState error={overviewQuery.error} onRetry={() => void overviewQuery.refetch()} />;
 
-  const { account, governor, stats, statusCounts, series } = overviewQuery.data;
+  const { account, stats, statusCounts, series } = overviewQuery.data;
   const events = eventsQuery.data?.events ?? [];
   const paused = account.status === 'paused' || account.status === 'risk_paused';
   const now = Date.now();
@@ -111,7 +111,6 @@ function RiskContent({ accountId }: { accountId: string }) {
       ? '已暂停'
       : cooldownUntil && cooldownUntil > now ? formatCountdown(cooldownUntil - now) : '就绪';
   const maxRank = ranking.length > 0 ? ranking[0].count : 1;
-  const warmup = governor.warmup;
   const protections = protectionsQuery.data?.protections;
   const configurableRows = [
     {
@@ -193,12 +192,6 @@ function RiskContent({ accountId }: { accountId: string }) {
               <ActivityLegend />
             </div>
             <div className="wb-risk-chart"><ActivityChart series={series} /></div>
-            <div className="wb-risk-queue-foot">
-              <span className="wb-risk-pace-chip">{warmup.active ? `新号适应期 ${warmup.day}/${warmup.days} 天` : '新号适应期已结束'}</span>
-              <span>拦截 {stats.guardBlocked24h}</span>
-              <span>过期 {stats.expired24h}</span>
-              <span>失败 {stats.failed24h}</span>
-            </div>
           </div>
 
           <div className="wb-ov-panel">

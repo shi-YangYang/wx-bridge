@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ApiError, cleanErrorMessage, errorMessage, responseErrorMessage } from '../../web/src/lib/api.js';
-import { linkHost, safeHttpUrl } from '../../web/src/lib/format.js';
+import { friendRequestStatus, friendRequestStatusMeta, linkHost, outboxDisplayStatus, outboxStatusMeta, safeHttpUrl } from '../../web/src/lib/format.js';
 import { EVENT_TYPES } from '../../web/src/lib/useBridgeEvents.js';
 
 test('Web 错误归一化：嵌套 JSON/daemon 前缀/裸错误码均转可读中文且不泄漏原始对象', async () => {
@@ -53,4 +53,33 @@ test('Web 安全外链：只放行 http/https，拒绝脚本/数据协议与超�
 test('Web SSE 事件订阅覆盖 social，确保好友/群组/朋友圈事件能驱动缓存刷新', () => {
   for (const type of ['message', 'account', 'outbox', 'risk', 'social']) assert.ok((EVENT_TYPES as readonly string[]).includes(type), `EVENT_TYPES 应包含 ${type}`);
   assert.doesNotThrow(() => new Set(EVENT_TYPES));
+});
+
+test('发送队列状态归一：只保留发送中/已发送/发送失败三态', () => {
+  assert.equal(outboxDisplayStatus('pending'), 'pending');
+  assert.equal(outboxDisplayStatus('sending'), 'pending');
+  assert.equal(outboxStatusMeta('pending').label, '发送中');
+  assert.equal(outboxDisplayStatus('sent'), 'sent');
+  assert.equal(outboxStatusMeta('sent').label, '已发送');
+  for (const raw of ['failed', 'blocked', 'expired', 'cancelled'] as const) {
+    assert.equal(outboxDisplayStatus(raw), 'failed');
+    assert.equal(outboxStatusMeta(raw).label, '发送失败');
+  }
+});
+
+test('好友申请状态归一：只保留申请中/已添加/已拒绝', () => {
+  const labels = new Set<string>();
+  for (const item of [{ state: 'pending' }, { state: 'waiting' }, { state: 'sent' }, { actionable: true }]) {
+    assert.equal(friendRequestStatus(item), 'pending');
+    labels.add(friendRequestStatusMeta(item).label);
+  }
+  for (const item of [{ state: 'accepted' }, { state: 'contact' }, { isContact: true }]) {
+    assert.equal(friendRequestStatus(item), 'added');
+    labels.add(friendRequestStatusMeta(item).label);
+  }
+  for (const item of [{ state: 'rejected' }, { state: 'ignored' }, { state: 'canceled' }, { state: 'cancelled' }, { state: 'expired' }, { state: 'unknown-closed' }]) {
+    assert.equal(friendRequestStatus(item), 'rejected');
+    labels.add(friendRequestStatusMeta(item).label);
+  }
+  assert.deepEqual([...labels].sort(), ['已拒绝', '已添加', '申请中']);
 });
