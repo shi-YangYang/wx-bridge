@@ -670,7 +670,7 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
     actions: readonly string[],
   ): AgentToolDefinition => ({
     name,
-    description: `${description} Actions: ${actions.join(', ')}. Pass action plus an optional payload object (or JSON string) matching the wx-bridge social API; writes are audited and return action_id.`,
+    description: `${description} Actions: ${actions.join(', ')}. Pass action plus an optional payload object matching the wx-bridge social API; writes are audited and return action_id.`,
     parameters: {
       type: 'object',
       properties: {
