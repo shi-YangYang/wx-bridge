@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Button, Input, Segmented, Spin, Switch, Table, Tag, Tooltip } from 'antd';
+import { App, Table } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
   CheckCircleOutlined,
@@ -12,7 +12,6 @@ import {
 import { api, errorMessage } from '@/lib/api';
 import { formatDateTime, formatRelative } from '@/lib/format';
 import type {
-  AgentSettingsResponse,
   AgentToolsResponse,
   ConversationReplyMode,
   ConversationReplySetting,
@@ -20,6 +19,7 @@ import type {
 } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
 import { EmptyState, EntityAvatar, ErrorState, NoAccountState } from '@/components/ui';
+import { BeButton, BeFlex, BeInput, BePanel, BeRow, BeSegmented, BeSpin, BeStack, BeTag, BeText, BeTitle, BeTooltip } from '@/components/beui';
 
 function effectiveFor(mode: ConversationReplyMode, globalDefault: boolean): boolean {
   if (mode === 'on') return true;
@@ -93,28 +93,6 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
     onError: (error) => toast.error(errorMessage(error)),
   });
 
-  const globalMutation = useMutation({
-    mutationFn: (enabled: boolean) => api<AgentSettingsResponse>('/api/agent/settings', {
-      method: 'PUT',
-      body: { autoReply: enabled },
-    }),
-    onSuccess: (next) => {
-      queryClient.setQueryData<ConversationReplySettings>(queryKey, (previous) => (
-        previous
-          ? {
-              ...previous,
-              globalAutoReply: next.autoReply,
-              items: previous.items.map((item) => ({ ...item, effective: effectiveFor(item.mode, next.autoReply) })),
-            }
-          : previous
-      ));
-      queryClient.setQueryData<AgentSettingsResponse>(['agent', 'settings'], next);
-      queryClient.setQueryData<AgentToolsResponse>(['agent', 'tools'], (previous) => (previous ? { ...previous, autoReply: next.autoReply } : previous));
-      toast.success(next.autoReply ? '全局自动回复已开启' : '全局自动回复已关闭');
-    },
-    onError: (error) => toast.error(errorMessage(error)),
-  });
-
   const stats = useMemo(() => ({
     effective: items.filter((item) => item.effective).length,
     on: items.filter((item) => item.mode === 'on').length,
@@ -127,7 +105,7 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
     return items.filter((item) => item.name.toLowerCase().includes(needle));
   }, [items, keyword]);
 
-  const controlsLocked = bulkMutation.isPending || globalMutation.isPending;
+  const controlsLocked = bulkMutation.isPending;
 
   const columns: ColumnsType<ConversationReplySetting> = [
     {
@@ -135,7 +113,7 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
       key: 'conversation',
       width: 250,
       render: (_value, record) => (
-        <div className="wb-reply-conversation">
+        <BeRow className="wb-reply-conversation" align="center" gap={10} wrap="nowrap">
           <EntityAvatar
             name={record.name}
             seed={record.conversationId}
@@ -144,13 +122,13 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
             kind={record.conversationType === 'group' ? 'group' : 'contact'}
             target={record.conversationId}
           />
-          <div className="wb-reply-conversation-info">
-            <span className="wb-reply-conversation-name">{record.name}</span>
-            <Tag bordered={false} color={record.conversationType === 'group' ? 'green' : 'default'} className="wb-reply-type-tag">
+          <BeStack className="wb-reply-conversation-info" gap={3} align="flex-start">
+            <BeText as="span" strong className="wb-reply-conversation-name">{record.name}</BeText>
+            <BeTag bordered={false} color={record.conversationType === 'group' ? 'green' : 'default'} className="wb-reply-type-tag">
               {record.conversationType === 'group' ? '群聊' : '私聊'}
-            </Tag>
-          </div>
-        </div>
+            </BeTag>
+          </BeStack>
+        </BeRow>
       ),
     },
     {
@@ -159,10 +137,10 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
       width: 130,
       render: (value: number) => (
         value ? (
-          <Tooltip title={formatDateTime(value, true)}>
-            <span className="wb-reply-time">{formatRelative(value)}</span>
-          </Tooltip>
-        ) : <span className="wb-muted">暂无</span>
+          <BeTooltip title={formatDateTime(value, true)}>
+            <BeText as="span" className="wb-reply-time">{formatRelative(value)}</BeText>
+          </BeTooltip>
+        ) : <BeText as="span" className="wb-muted">暂无</BeText>
       ),
     },
     {
@@ -170,12 +148,12 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
       key: 'effective',
       width: 124,
       render: (_value, record) => (
-        <Tooltip title={record.mode === 'inherit' ? '跟随全局默认' : record.mode === 'on' ? '单独开启' : '单独关闭'}>
-          <span className={`wb-reply-effective ${record.effective ? 'on' : 'off'}`}>
+        <BeTooltip title={record.mode === 'inherit' ? '跟随全局默认' : record.mode === 'on' ? '单独开启' : '单独关闭'}>
+          <BeText as="span" className={`wb-reply-effective ${record.effective ? 'on' : 'off'}`}>
             <i />
             {record.effective ? '会回复' : '不回复'}
-          </span>
-        </Tooltip>
+          </BeText>
+        </BeTooltip>
       ),
     },
     {
@@ -183,7 +161,7 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
       key: 'mode',
       width: 264,
       render: (_value, record) => (
-        <Segmented<ConversationReplyMode>
+        <BeSegmented<ConversationReplyMode>
           className="wb-reply-mode"
           value={record.mode}
           disabled={controlsLocked}
@@ -201,42 +179,26 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
   return (
     <>
       {listQuery.isLoading ? (
-        <div className="wb-loading-state" style={{ display: 'grid', placeItems: 'center', minHeight: 260 }}>
-          <Spin />
-        </div>
+        <BeFlex className="wb-loading-state" justify="center" align="center" style={{ minHeight: 260 }}>
+          <BeSpin />
+        </BeFlex>
       ) : listQuery.isError ? (
         <ErrorState error={listQuery.error} onRetry={() => void listQuery.refetch()} />
       ) : (
-        <div className="wb-stack">
+        <BeStack className="wb-stack wb-reply-page" gap={0}>
           {toolsQuery.isSuccess && !toolsQuery.data.enabled ? (
-            <div className="wb-agent-settings-warning">Agent 当前未启用；开启回复时，Agent 不可用的会话仍按旧规则（如满足触发条件）兜底。</div>
+            <BePanel className="wb-agent-settings-warning">Agent 当前未启用；开启回复时，Agent 不可用的会话仍按旧规则（如满足触发条件）兜底。</BePanel>
           ) : null}
 
-          <div className="wb-reply-global-card">
-            <div className="wb-reply-global-copy">
-              <strong>全局自动回复</strong>
-              <span className={`wb-reply-global-state ${listQuery.data?.globalAutoReply ? 'on' : ''}`}>
-                {listQuery.data?.globalAutoReply ? '已开启' : '已关闭'}
-              </span>
-            </div>
-            <Switch
-              checked={Boolean(listQuery.data?.globalAutoReply)}
-              loading={globalMutation.isPending}
-              disabled={globalMutation.isPending}
-              aria-label="全局自动回复"
-              onChange={(checked) => globalMutation.mutate(checked)}
-            />
-          </div>
-
-          <div className="wb-reply-surface">
-          <div className="wb-reply-table-card">
-            <div className="wb-reply-table-head">
-              <div>
-                <h3>会话与群聊</h3>
-                <p>共 {items.length} 个会话 · 当前会回复 {stats.effective} 个 · 单独开启 {stats.on} 个 · 单独关闭 {stats.off} 个</p>
-              </div>
-              <div className="wb-reply-bulk-actions">
-                <Button
+          <BePanel className="wb-reply-surface">
+          <BeStack className="wb-reply-table-card" gap={0}>
+            <BeRow className="wb-reply-table-head" align="flex-start" justify="space-between" gap={16} wrap="wrap">
+              <BeStack gap={2}>
+                <BeTitle>会话与群聊</BeTitle>
+                <BeText as="p" type="secondary" className="wb-reply-summary">共 {items.length} 个会话 · 当前会回复 {stats.effective} 个 · 单独开启 {stats.on} 个 · 单独关闭 {stats.off} 个</BeText>
+              </BeStack>
+              <BeRow className="wb-reply-bulk-actions" align="center" gap={7} wrap="wrap">
+                <BeButton
                   size="small"
                   icon={<CheckCircleOutlined />}
                   loading={bulkMutation.isPending && bulkMutation.variables === 'on'}
@@ -244,8 +206,8 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
                   onClick={() => bulkMutation.mutate('on')}
                 >
                   一键全部开启
-                </Button>
-                <Button
+                </BeButton>
+                <BeButton
                   size="small"
                   icon={<StopOutlined />}
                   loading={bulkMutation.isPending && bulkMutation.variables === 'off'}
@@ -253,8 +215,8 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
                   onClick={() => bulkMutation.mutate('off')}
                 >
                   一键全部关闭
-                </Button>
-                <Button
+                </BeButton>
+                <BeButton
                   size="small"
                   icon={<ReloadOutlined />}
                   loading={bulkMutation.isPending && bulkMutation.variables === 'inherit'}
@@ -262,28 +224,28 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
                   onClick={() => bulkMutation.mutate('inherit')}
                 >
                   全部跟随全局
-                </Button>
-              </div>
-            </div>
+                </BeButton>
+              </BeRow>
+            </BeRow>
 
-            <div className="wb-reply-search">
-              <Input
+            <BeFlex className="wb-reply-search" align="center">
+              <BeInput
                 allowClear
                 value={keyword}
                 onChange={(event) => setKeyword(event.target.value)}
                 placeholder="搜索会话名称"
                 prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
               />
-            </div>
+            </BeFlex>
 
             {items.length === 0 ? (
-              <div className="wb-reply-empty">
+              <BeStack className="wb-reply-empty">
                 <EmptyState
                   icon={<GlobalOutlined />}
                   title="还没有会话记录"
                   description="收到或发出第一条消息后，会话会出现在这里，可单独控制是否自动回复。"
                 />
-              </div>
+              </BeStack>
             ) : (
               <Table<ConversationReplySetting>
                 rowKey="conversationId"
@@ -295,9 +257,9 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
                 locale={{ emptyText: '没有匹配的会话' }}
               />
             )}
-          </div>
-          </div>
-        </div>
+          </BeStack>
+          </BePanel>
+        </BeStack>
       )}
     </>
   );

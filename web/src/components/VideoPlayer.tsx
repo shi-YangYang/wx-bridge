@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { BeButton, BeLink, BeRangeInput } from '@/components/beui';
 
 function formatVideoTime(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return '0:00';
@@ -100,7 +101,7 @@ export function VideoPlayer({ src, poster, className, ariaLabel = '视频消息'
     if (fallback !== undefined) return <>{fallback}</>;
     return (
       <div className="wb-media-fallback">
-        <a href={src} target="_blank" rel="noopener noreferrer">[视频] 点击打开</a>
+        <BeLink href={src} target="_blank" rel="noopener noreferrer">[视频] 点击打开</BeLink>
       </div>
     );
   }
@@ -197,20 +198,20 @@ export function VideoPlayer({ src, poster, className, ariaLabel = '视频消息'
       />
 
       {!playing ? (
-        <button
-          type="button"
+        <BeButton
+          type="text"
           className="wb-video-center"
           aria-label={ended ? '重新播放视频' : '播放视频'}
           onClick={toggle}
         >
           {ended ? <ReplayGlyph /> : <PlayGlyph size={24} />}
-        </button>
+        </BeButton>
       ) : null}
 
       {!playing && duration > 0 ? <span className="wb-video-duration">{formatVideoTime(duration)}</span> : null}
 
       <div className="wb-video-controls">
-        <input
+        <BeRangeInput
           type="range"
           className="wb-video-range"
           min={0}
@@ -224,17 +225,17 @@ export function VideoPlayer({ src, poster, className, ariaLabel = '视频消息'
           }}
         />
         <div className="wb-video-control-row">
-          <button type="button" className="wb-video-btn" aria-label={playing ? '暂停' : '播放'} onClick={toggle}>
+          <BeButton type="text" className="wb-video-btn" aria-label={playing ? '暂停' : '播放'} onClick={toggle}>
             {playing ? <PauseGlyph /> : <PlayGlyph />}
-          </button>
+          </BeButton>
           <span className="wb-video-time">{timeLabel}</span>
           <span className="wb-video-spacer" />
-          <button type="button" className="wb-video-btn" aria-label={muted ? '取消静音' : '静音'} onClick={toggleMute}>
+          <BeButton type="text" className="wb-video-btn" aria-label={muted ? '取消静音' : '静音'} onClick={toggleMute}>
             <VolumeGlyph muted={muted} />
-          </button>
-          <button type="button" className="wb-video-btn" aria-label={fullscreen ? '退出全屏' : '全屏'} onClick={toggleFullscreen}>
+          </BeButton>
+          <BeButton type="text" className="wb-video-btn" aria-label={fullscreen ? '退出全屏' : '全屏'} onClick={toggleFullscreen}>
             <FullscreenGlyph active={fullscreen} />
-          </button>
+          </BeButton>
         </div>
       </div>
     </div>

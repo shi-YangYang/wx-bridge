@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Button, Input, Spin, Tag } from 'antd';
+import { App } from 'antd';
 import { FileTextOutlined, HistoryOutlined, LinkOutlined, MessageOutlined, PaperClipOutlined, PictureOutlined, SettingOutlined, SmileOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import { formatClock, formatRelative, formatShort, isOutgoingMessage, linkHost, outboxStatusMeta, reasonText, safeHttpUrl, truncate } from '@/lib/format';
@@ -13,6 +13,7 @@ import { ChatComposer } from '@/components/ChatComposer';
 import { VideoPlayer } from '@/components/VideoPlayer';
 import { useImagePreview } from '@/components/ImagePreview';
 import { WeChatEmojiText } from '@/components/WeChatEmoji';
+import { BeButton, BeFileInput, BeLink, BeInput, BeSpin, BeTag } from '@/components/beui';
 
 const KIND_LABEL: Record<string, string> = {
   image: '图片',
@@ -54,7 +55,7 @@ function InlineMedia({ message, label }: { message: Message; label: string }) {
   if (mode === 'failed') {
     return (
       <div className="wb-media-fallback">
-        <a href={url} target="_blank" rel="noopener noreferrer">[{label}] 点击查看</a>
+        <BeLink href={url} target="_blank" rel="noopener noreferrer">[{label}] 点击查看</BeLink>
       </div>
     );
   }
@@ -73,8 +74,8 @@ function InlineMedia({ message, label }: { message: Message; label: string }) {
     );
   }
   return (
-    <button
-      type="button"
+    <BeButton
+      type="text"
       className="wb-inline-media-trigger"
       title="查看图片"
       aria-label={`查看${label}大图`}
@@ -91,7 +92,7 @@ function InlineMedia({ message, label }: { message: Message; label: string }) {
         draggable={false}
         onError={() => setMode('video')}
       />
-    </button>
+    </BeButton>
   );
 }
 
@@ -101,8 +102,8 @@ function MessageImage({ message }: { message: Message }) {
   if (failed) return <div>[图片]</div>;
   const url = `/api/messages/${encodeURIComponent(message.id)}/media`;
   return (
-    <button
-      type="button"
+    <BeButton
+      type="text"
       title="查看图片"
       aria-label="查看图片大图"
       className="wb-media-link"
@@ -119,7 +120,7 @@ function MessageImage({ message }: { message: Message }) {
         className="wb-media-image"
         onError={() => setFailed(true)}
       />
-    </button>
+    </BeButton>
   );
 }
 
@@ -134,13 +135,13 @@ function fileDisplayName(message: Message): string {
 function FileCard({ message }: { message: Message }) {
   const href = `/api/messages/${encodeURIComponent(message.id)}/media`;
   return (
-    <a className="wb-file-card" href={href} download title="点击下载文件">
+    <BeLink className="wb-file-card" href={href} download title="点击下载文件">
       <span className="wb-file-icon"><FileTextOutlined /></span>
       <span className="wb-file-info">
         <span className="wb-file-name">{fileDisplayName(message)}</span>
         <span className="wb-file-sub">文件 · 点击下载</span>
       </span>
-    </a>
+    </BeLink>
   );
 }
 
@@ -254,9 +255,9 @@ function LinkShareCard({ link }: { link: LinkInfo }) {
     </>
   );
   return href ? (
-    <a className="wb-link-card" href={href} target="_blank" rel="noopener noreferrer nofollow" title="在新标签页打开分享链接">
+    <BeLink className="wb-link-card" href={href} target="_blank" rel="noopener noreferrer nofollow" title="在新标签页打开分享链接">
       {body}
-    </a>
+    </BeLink>
   ) : (
     <div className="wb-link-card">
       {body}
@@ -507,7 +508,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
 
   const headerAction = (
     <PageActions>
-      <Button icon={<SettingOutlined />} onClick={() => navigate('/agent-settings')}>Agent 设置</Button>
+      <BeButton icon={<SettingOutlined />} onClick={() => navigate('/agent-settings')}>Agent 设置</BeButton>
     </PageActions>
   );
 
@@ -516,7 +517,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
       <>
         {headerAction}
         <div className="wb-loading-state" style={{ display: 'grid', placeItems: 'center', minHeight: 320 }}>
-          <Spin />
+          <BeSpin />
         </div>
       </>
     );
@@ -546,7 +547,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
         <div className="wb-chat">
           <div className="wb-chat-list">
             <div className="wb-chat-search">
-              <Input
+              <BeInput
                 allowClear
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
@@ -561,8 +562,8 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                 </div>
               ) : (
                 filteredConversations.map((item) => (
-                  <button
-                    type="button"
+                  <BeButton
+                    type="text"
                     key={item.conversationId}
                     className={`wb-conv ${item.conversationId === selectedConversation ? 'active' : ''}`}
                     onClick={() => setSelectedConversation(item.conversationId)}
@@ -584,7 +585,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                         <WeChatEmojiText text={conversationPreview(item.lastMessage)} />
                       </span>
                     </span>
-                  </button>
+                  </BeButton>
                 ))
               )}
             </div>
@@ -606,9 +607,9 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                     <div style={{ minWidth: 0 }}>
                       <div className="wb-chat-head-name">
                         {currentConversation.name}
-                        <Tag bordered={false} style={{ marginLeft: 8, fontWeight: 500 }}>
+                        <BeTag bordered={false} style={{ marginLeft: 8, fontWeight: 500 }}>
                           {currentConversation.conversationType === 'group' ? '群聊' : '私聊'}
-                        </Tag>
+                        </BeTag>
                       </div>
                       <div className="wb-chat-head-id">{currentConversation.conversationId}</div>
                     </div>
@@ -618,7 +619,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                 <div className="wb-chat-msgs" ref={scrollRef}>
                   {messagesQuery.isLoading ? (
                     <div style={{ display: 'grid', placeItems: 'center', padding: 24 }}>
-                      <Spin />
+                      <BeSpin />
                     </div>
                   ) : messagesQuery.error ? (
                     <div className="wb-muted">消息加载失败：{errorMessage(messagesQuery.error)}</div>
@@ -638,9 +639,9 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                             <div className="wb-bubble-wrap">
                               <div className="wb-bubble"><WeChatEmojiText text={row.item.content} /></div>
                               <div className="wb-bubble-meta">
-                                <Tag color={pendingMeta.color} bordered={false} style={{ marginInlineEnd: 0 }}>
+                                <BeTag color={pendingMeta.color} bordered={false} style={{ marginInlineEnd: 0 }}>
                                   {pendingMeta.label}
-                                </Tag>
+                                </BeTag>
                                 <span>{reasonText(row.item)}</span>
                                 <span>预计 {formatShort(row.item.nextAttemptAt)}</span>
                               </div>
@@ -739,7 +740,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                     leftExtra={
                       <div className="wb-composer-tools">
                       <div className="wb-sticker-trigger" ref={stickerPickerRef}>
-                        <Button
+                        <BeButton
                           type="text"
                           size="small"
                           className="wb-sticker-btn"
@@ -749,7 +750,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                           aria-haspopup="dialog"
                         >
                           表情包
-                        </Button>
+                        </BeButton>
                         {stickerOpen ? (
                           <div className="wb-sticker-pop" role="dialog" aria-label="选择表情包">
                             <div className="wb-sticker-pop-head">
@@ -757,11 +758,11 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                               {stickersQuery.data ? <span className="wb-sticker-pop-count">{stickersQuery.data.items.length}</span> : null}
                             </div>
                             {stickersQuery.isLoading ? (
-                              <div className="wb-sticker-pop-state"><Spin size="small" /></div>
+                              <div className="wb-sticker-pop-state"><BeSpin size="small" /></div>
                             ) : stickersQuery.isError ? (
                               <div className="wb-sticker-pop-state">
                                 表情包加载失败
-                                <Button size="small" type="text" onClick={() => void stickersQuery.refetch()}>重试</Button>
+                                <BeButton size="small" type="text" onClick={() => void stickersQuery.refetch()}>重试</BeButton>
                               </div>
                             ) : stickersQuery.data && !stickersQuery.data.supported ? (
                               <div className="wb-sticker-pop-state">当前适配器不支持表情包</div>
@@ -770,8 +771,8 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                             ) : (
                               <div className="wb-sticker-grid">
                                 {(stickersQuery.data?.items ?? []).map((sticker, index) => (
-                                  <button
-                                    type="button"
+                                  <BeButton
+                                    type="text"
                                     key={sticker.id}
                                     className="wb-sticker-item"
                                     title={sticker.caption || `表情 ${index + 1}`}
@@ -786,14 +787,14 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                                       draggable={false}
                                       onError={(event) => { event.currentTarget.style.visibility = 'hidden'; }}
                                     />
-                                  </button>
+                                  </BeButton>
                                 ))}
                               </div>
                             )}
                           </div>
                         ) : null}
                       </div>
-                      <Button
+                      <BeButton
                         type="text"
                         size="small"
                         className="wb-sticker-btn"
@@ -803,8 +804,8 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                         onClick={() => imageInputRef.current?.click()}
                       >
                         图片
-                      </Button>
-                      <Button
+                      </BeButton>
+                      <BeButton
                         type="text"
                         size="small"
                         className="wb-sticker-btn"
@@ -814,18 +815,16 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                         onClick={() => fileInputRef.current?.click()}
                       >
                         文件
-                      </Button>
-                      <input
+                      </BeButton>
+                      <BeFileInput
                         ref={imageInputRef}
-                        type="file"
                         accept="image/jpeg,image/png,image/gif,image/webp"
                         className="wb-hidden-file-input"
                         onChange={(event) => handleMediaSelected('image', event)}
                         aria-label="选择图片"
                       />
-                      <input
+                      <BeFileInput
                         ref={fileInputRef}
-                        type="file"
                         className="wb-hidden-file-input"
                         onChange={(event) => handleMediaSelected('file', event)}
                         aria-label="选择文件"

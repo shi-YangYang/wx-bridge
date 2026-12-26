@@ -56,6 +56,9 @@ export class OpenAiProvider implements LlmProvider {
     model: string;
     timeoutMs: number;
     headers?: Record<string, string>;
+    reasoningEffort?: string;
+    maxTokens?: number;
+    openRouterCompatible?: boolean;
   }) {}
 
   async complete(input: { messages: LlmMessage[]; tools: ProviderToolSchema[]; sessionId?: string; temperature?: number }): Promise<LlmCompletion> {
@@ -71,6 +74,10 @@ export class OpenAiProvider implements LlmProvider {
         stream: false,
       };
       if (typeof input.temperature === 'number' && Number.isFinite(input.temperature)) body.temperature = input.temperature;
+      if (this.options.maxTokens && this.options.maxTokens > 0) body.max_tokens = this.options.maxTokens;
+      if (this.options.openRouterCompatible && this.options.reasoningEffort) {
+        body.reasoning = { effort: this.options.reasoningEffort };
+      }
       if (input.tools.length > 0) {
         body.tools = input.tools;
         body.tool_choice = 'auto';
@@ -167,7 +174,7 @@ export class MockProvider implements LlmProvider {
   }
 }
 
-export function createProvider(config: AppConfig): LlmProvider {
+export function createProvider(config: AppConfig, options: { model?: string; reasoningEffort?: string; maxTokens?: number } = {}): LlmProvider {
   if (config.agentProvider === 'mock') return new MockProvider();
   if (!config.agentApiKey) {
     // 未配置 key 时构造一个会明确报错的 provider；是否接受入站由 AgentService.isAvailable() 决定
@@ -181,8 +188,11 @@ export function createProvider(config: AppConfig): LlmProvider {
   return new OpenAiProvider({
     baseUrl: config.agentBaseUrl,
     apiKey: config.agentApiKey,
-    model: config.agentModel,
+    model: options.model || config.agentModel,
     timeoutMs: config.agentTimeoutMs,
     headers: config.agentHeaders,
+    reasoningEffort: options.reasoningEffort,
+    maxTokens: options.maxTokens,
+    openRouterCompatible: /openrouter\.ai/i.test(config.agentBaseUrl),
   });
 }

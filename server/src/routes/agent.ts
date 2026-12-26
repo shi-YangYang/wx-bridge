@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Bridge } from '../bridge.js';
 import { badRequest } from '../domain/errors.js';
 import { parseBody, queryInt, queryString } from './helpers.js';
-import { agentChatSchema, agentConversationReplyBulkSchema, agentConversationReplySchema, agentSettingsSchema } from './schemas.js';
+import { agentApiProfileSchema, agentApiTestSchema, agentChatSchema, agentConversationReplyBulkSchema, agentConversationReplySchema, agentSettingsSchema } from './schemas.js';
 
 /** 服务端 Agent API：对话、工具目录、会话/消息与运行记录（管理端认证）。 */
 export function registerAgentRoutes(app: FastifyInstance, bridge: Bridge): void {
@@ -29,6 +29,38 @@ export function registerAgentRoutes(app: FastifyInstance, bridge: Bridge): void 
       configured: bridge.agent.isConfigured(),
       provider: bridge.agent.providerInfo(),
     };
+  });
+
+  app.get('/api/agent/api-keys', async () => bridge.agent.apiKeySettings());
+
+  app.post('/api/agent/api-keys', async (request) => {
+    const body = parseBody(agentApiProfileSchema, request.body);
+    return bridge.agent.saveApiProfile(body);
+  });
+
+  app.post('/api/agent/api-keys/test', async (request) => {
+    const body = parseBody(agentApiTestSchema, request.body);
+    return bridge.agent.testApiProfile(body);
+  });
+
+  app.delete('/api/agent/api-keys/:id', async (request) => {
+    const { id } = request.params as { id: string };
+    return bridge.agent.deleteApiProfile(id);
+  });
+
+  app.post('/api/agent/api-keys/:id/activate', async (request) => {
+    const { id } = request.params as { id: string };
+    return bridge.agent.activateApiProfile(id);
+  });
+
+  app.get('/api/agent/api-keys/:id/models', async (request) => {
+    const { id } = request.params as { id: string };
+    return bridge.agent.getCachedApiModels(id);
+  });
+
+  app.post('/api/agent/api-keys/:id/models', async (request) => {
+    const { id } = request.params as { id: string };
+    return bridge.agent.fetchApiModels(id);
   });
 
   app.get('/api/agent/conversation-replies', async (request) => {

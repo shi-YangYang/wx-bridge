@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, App, Button } from 'antd';
+import { App } from 'antd';
 import { ArrowRightOutlined, MessageOutlined, SendOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import {
@@ -25,6 +25,7 @@ import {
   RiskEventList,
   StatusBadge,
 } from '@/components/ui';
+import { BeAlert, BeButton } from '@/components/beui';
 
 function messageName(message: Message): string {
   return message.conversationName || message.senderName || message.conversationId;
@@ -71,40 +72,40 @@ function OverviewContent({ accountId }: { accountId: string }) {
 
       <div className="wb-stack">
         {account.status === 'risk_paused' || account.status === 'paused' ? (
-          <Alert
+          <BeAlert
             type="warning"
             showIcon
             style={{ borderRadius: 12 }}
             message={riskText}
             action={
-              <Button size="small" type="primary" loading={resume.isPending} onClick={() => resume.mutate()}>
+              <BeButton size="small" type="primary" loading={resume.isPending} onClick={() => resume.mutate()}>
                 恢复发送
-              </Button>
+              </BeButton>
             }
           />
         ) : null}
         {!account.enabled ? (
-          <Alert
+          <BeAlert
             type="info"
             showIcon
             style={{ borderRadius: 12 }}
             message="账号已停用，适配器未连接，不能收发消息。"
             action={
               <Link to="/accounts">
-                <Button size="small">前往启用</Button>
+                <BeButton size="small">前往启用</BeButton>
               </Link>
             }
           />
         ) : null}
         {account.enabled && account.status === 'offline' ? (
-          <Alert
+          <BeAlert
             type="info"
             showIcon
             style={{ borderRadius: 12 }}
             message={account.riskReason === 'session_expired' ? '微信会话已失效，请重新登录 sidecar；上线后队列会自动继续。' : '账号当前离线，适配器尚未连接。队列中的消息会等待上线后发送。'}
             action={
               <Link to="/accounts">
-                <Button size="small">查看账号</Button>
+                <BeButton size="small">查看账号</BeButton>
               </Link>
             }
           />

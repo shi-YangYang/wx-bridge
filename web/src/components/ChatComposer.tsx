@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
-import { Button, Input } from 'antd';
+
 import { SendOutlined } from '@ant-design/icons';
+import { BeButton, BeInput, BeTextArea } from '@/components/beui';
 
 interface ChatComposerProps {
   value: string;
@@ -37,7 +38,7 @@ export function ChatComposer({
   };
   return (
     <div className={`wb-chat-composer ${disabled ? 'is-disabled' : ''}`}>
-      <Input.TextArea
+      <BeTextArea
         className="wb-chat-composer-input"
         variant="borderless"
         aria-label="消息输入框"
@@ -64,7 +65,7 @@ export function ChatComposer({
       />
       <div className="wb-chat-composer-foot">
         {leftExtra ? <div className="wb-chat-composer-leading">{leftExtra}</div> : null}
-        <Button
+        <BeButton
           type="primary"
           className="wb-chat-composer-send"
           icon={<SendOutlined />}
@@ -73,7 +74,7 @@ export function ChatComposer({
           onClick={submit}
         >
           发送
-        </Button>
+        </BeButton>
       </div>
     </div>
   );

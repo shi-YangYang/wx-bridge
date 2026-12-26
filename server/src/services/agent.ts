@@ -8,7 +8,8 @@ import type { LoggerLike } from '../domain/logger.js';
 import type { Account, ConversationType, Message } from '../domain/types.js';
 import type { Db } from '../db/index.js';
 import { buildAgentTools, selectAgentTools } from '../agent/registry.js';
-import { createProvider, LlmProviderError, type LlmProvider } from '../agent/provider.js';
+import { createProvider, LlmProviderError, OpenAiProvider, type LlmProvider } from '../agent/provider.js';
+import { fetchProviderModels, isOpenRouterBase, maskApiKey, normalizeApiBaseUrl, testApiConnection, type AgentModelInfo, type ApiConnectionResult } from '../agent/api-catalog.js';
 import type {
   AgentToolContext,
   AgentToolDefinition,
@@ -142,6 +143,56 @@ export interface AgentSettings {
   temperature: number;
   maxSteps: number;
   historyLimit: number;
+  model: string;
+  reasoningEffort: string;
+  maxTokens: number;
+  enabledTools: string[];
+}
+
+interface StoredApiProfile {
+  id: string;
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface ModelsCacheEntry {
+  fetchedAt: number;
+  models: AgentModelInfo[];
+}
+
+export interface AgentApiProfileInput {
+  id?: string;
+  name: string;
+  baseUrl: string;
+  apiKey?: string;
+}
+
+export interface AgentApiProfileView {
+  id: string;
+  name: string;
+  baseUrl: string;
+  keyPreview: string;
+  isOpenRouter: boolean;
+  active: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AgentApiKeysResponse {
+  profiles: AgentApiProfileView[];
+  activeId: string | null;
+  envFallback: {
+    configured: boolean;
+    provider: string;
+    model: string;
+    baseUrl: string | null;
+    keyPreview: string;
+  };
+  cachedModels: AgentModelInfo[];
+  modelsFetchedAt: number | null;
 }
 
 export type ConversationReplyMode = 'inherit' | 'on' | 'off';
@@ -163,7 +214,6 @@ export interface ConversationReplySettings {
 export class AgentService {
   private readonly tools: AgentToolDefinition[];
   private readonly toolMap: Map<string, AgentToolDefinition>;
-  private readonly provider: LlmProvider;
   private readonly queues = new Map<string, Promise<void>>();
 
   constructor(private readonly deps: AgentServiceDeps) {
@@ -177,7 +227,6 @@ export class AgentService {
     });
     this.tools = selectAgentTools(allTools, deps.config.agentTools);
     this.toolMap = new Map(this.tools.map((tool) => [tool.name, tool]));
-    this.provider = createProvider(deps.config);
   }
 
   isConfigured(): boolean {
@@ -185,8 +234,9 @@ export class AgentService {
   }
 
   isAvailable(): boolean {
-    return this.deps.config.agentEnabled
-      && (this.deps.config.agentProvider === 'mock' || Boolean(this.deps.config.agentApiKey));
+    if (!this.deps.config.agentEnabled) return false;
+    if (this.activeApiProfile()) return true;
+    return this.deps.config.agentProvider === 'mock' || Boolean(this.deps.config.agentApiKey);
   }
 
   private readSetting(key: string): string | undefined {
@@ -205,7 +255,7 @@ export class AgentService {
     `).run(key, value);
   }
 
-  /** 全局 Agent 配置：自动回复、自定义系统提示词、temperature、最大工具步数与历史条数。 */
+  /** 全局 Agent 配置：除自动回复/提示词/运行参数外，还包含模型、思考强度、输出上限与工具白名单。 */
   getSettings(): AgentSettings {
     const autoReplyRaw = this.readSetting('agent.auto_reply');
     const autoReply = autoReplyRaw === undefined ? true : autoReplyRaw !== '0' && autoReplyRaw !== 'false';
@@ -220,7 +270,24 @@ export class AgentService {
     const historyLimit = Number.isFinite(historyRaw) && historyRaw >= 2
       ? Math.min(200, Math.max(2, Math.round(historyRaw)))
       : Math.min(200, Math.max(2, this.deps.config.agentHistoryLimit));
-    return { autoReply, systemPrompt: customPrompt, temperature, maxSteps, historyLimit };
+    const model = (this.readSetting('agent.model') || '').trim() || this.deps.config.agentModel;
+    const reasoningEffort = (this.readSetting('agent.reasoning_effort') || '').trim();
+    const maxTokensRaw = Number(this.readSetting('agent.max_tokens'));
+    const maxTokens = Number.isFinite(maxTokensRaw) && maxTokensRaw >= 0
+      ? Math.min(32768, Math.max(0, Math.round(maxTokensRaw)))
+      : 0;
+    const validToolNames = new Set(this.tools.map((tool) => tool.name));
+    let enabledTools = this.tools.map((tool) => tool.name);
+    const storedTools = this.readSetting('agent.enabled_tools');
+    if (storedTools) {
+      try {
+        const parsed = JSON.parse(storedTools) as unknown;
+        if (Array.isArray(parsed)) enabledTools = parsed.filter((name): name is string => typeof name === 'string' && validToolNames.has(name));
+      } catch {
+        // 损坏的工具白名单回退为全部启用
+      }
+    }
+    return { autoReply, systemPrompt: customPrompt, temperature, maxSteps, historyLimit, model, reasoningEffort, maxTokens, enabledTools };
   }
 
   updateSettings(patch: Partial<AgentSettings>): AgentSettings {
@@ -229,9 +296,211 @@ export class AgentService {
     if (patch.temperature !== undefined) this.writeSetting('agent.temperature', String(patch.temperature));
     if (patch.maxSteps !== undefined) this.writeSetting('agent.max_steps', String(Math.round(patch.maxSteps)));
     if (patch.historyLimit !== undefined) this.writeSetting('agent.history_limit', String(Math.round(patch.historyLimit)));
+    if (patch.model !== undefined) this.writeSetting('agent.model', patch.model.trim());
+    if (patch.reasoningEffort !== undefined) this.writeSetting('agent.reasoning_effort', patch.reasoningEffort.trim());
+    if (patch.maxTokens !== undefined) this.writeSetting('agent.max_tokens', String(Math.round(patch.maxTokens)));
+    if (patch.enabledTools !== undefined) {
+      const valid = new Set(this.tools.map((tool) => tool.name));
+      this.writeSetting('agent.enabled_tools', JSON.stringify([...new Set(patch.enabledTools.filter((name) => valid.has(name)))]));
+    }
     const settings = this.getSettings();
     this.deps.events.emit('agent', { action: 'settings', ...settings });
     return settings;
+  }
+
+  // ---------- API Key / 模型目录（密钥只写不回传） ----------
+
+  private readApiProfiles(): StoredApiProfile[] {
+    const raw = this.readSetting('agent.api_profiles');
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      return parsed.flatMap((item) => {
+        if (!item || typeof item !== 'object') return [];
+        const row = item as Record<string, unknown>;
+        if (typeof row.id !== 'string' || typeof row.name !== 'string' || typeof row.baseUrl !== 'string' || typeof row.apiKey !== 'string') return [];
+        return [{
+          id: row.id,
+          name: row.name,
+          baseUrl: row.baseUrl,
+          apiKey: row.apiKey,
+          createdAt: Number(row.createdAt) || 0,
+          updatedAt: Number(row.updatedAt) || 0,
+        }];
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  private writeApiProfiles(profiles: StoredApiProfile[]): void {
+    if (profiles.length === 0) this.writeSetting('agent.api_profiles', null);
+    else this.writeSetting('agent.api_profiles', JSON.stringify(profiles));
+  }
+
+  private activeApiProfile(): StoredApiProfile | null {
+    const profiles = this.readApiProfiles();
+    if (profiles.length === 0) return null;
+    const activeId = this.readSetting('agent.active_api_profile');
+    return profiles.find((profile) => profile.id === activeId) || profiles[0];
+  }
+
+  private readModelsCache(): Record<string, ModelsCacheEntry> {
+    const raw = this.readSetting('agent.models_cache');
+    if (!raw) return {};
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, ModelsCacheEntry> : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private writeModelsCache(cache: Record<string, ModelsCacheEntry>): void {
+    this.writeSetting('agent.models_cache', JSON.stringify(cache));
+  }
+
+  apiKeySettings(): AgentApiKeysResponse {
+    const profiles = this.readApiProfiles();
+    const active = this.activeApiProfile();
+    const cache = active ? this.readModelsCache()[active.id] : undefined;
+    return {
+      profiles: profiles.map((profile) => ({
+        id: profile.id,
+        name: profile.name,
+        baseUrl: profile.baseUrl,
+        keyPreview: maskApiKey(profile.apiKey),
+        isOpenRouter: isOpenRouterBase(profile.baseUrl),
+        active: active?.id === profile.id,
+        createdAt: profile.createdAt,
+        updatedAt: profile.updatedAt,
+      })),
+      activeId: active?.id ?? null,
+      envFallback: {
+        configured: this.deps.config.agentProvider === 'mock' || Boolean(this.deps.config.agentApiKey),
+        provider: this.deps.config.agentProvider,
+        model: this.deps.config.agentModel,
+        baseUrl: this.deps.config.agentProvider === 'openai' ? this.deps.config.agentBaseUrl : null,
+        keyPreview: maskApiKey(this.deps.config.agentApiKey || ''),
+      },
+      cachedModels: cache?.models ?? [],
+      modelsFetchedAt: cache?.fetchedAt ?? null,
+    };
+  }
+
+  saveApiProfile(input: AgentApiProfileInput): AgentApiKeysResponse & { savedProfileId: string } {
+    const name = input.name.trim();
+    if (!name) throw unprocessable('invalid', '请填写 API 名称');
+    if (name.length > 60) throw unprocessable('invalid', 'API 名称不能超过 60 个字符');
+    const baseUrl = normalizeApiBaseUrl(input.baseUrl);
+    const profiles = this.readApiProfiles();
+    const now = this.deps.clock.now();
+    const id = input.id?.trim();
+    const nextKey = input.apiKey?.trim() || '';
+    if (id) {
+      const index = profiles.findIndex((profile) => profile.id === id);
+      if (index < 0) throw notFound('api_profile_not_found', 'API 配置不存在');
+      const current = profiles[index];
+      profiles[index] = {
+        ...current,
+        name,
+        baseUrl,
+        ...(nextKey ? { apiKey: nextKey } : {}),
+        updatedAt: now,
+      };
+    } else {
+      if (!nextKey) throw unprocessable('invalid', '请填写 API Key');
+      profiles.push({ id: newId('api'), name, baseUrl, apiKey: nextKey, createdAt: now, updatedAt: now });
+    }
+    this.writeApiProfiles(profiles);
+    const newIdValue = id || profiles[profiles.length - 1].id;
+    if (!id || !this.readSetting('agent.active_api_profile')) this.writeSetting('agent.active_api_profile', newIdValue);
+    const cache = this.readModelsCache();
+    delete cache[newIdValue];
+    this.writeModelsCache(cache);
+    this.deps.events.emit('agent', { action: 'api_profile_saved' });
+    return { ...this.apiKeySettings(), savedProfileId: newIdValue };
+  }
+
+  deleteApiProfile(id: string): AgentApiKeysResponse {
+    const profiles = this.readApiProfiles();
+    const remaining = profiles.filter((profile) => profile.id !== id);
+    if (remaining.length === profiles.length) throw notFound('api_profile_not_found', 'API 配置不存在');
+    this.writeApiProfiles(remaining);
+    const activeId = this.readSetting('agent.active_api_profile');
+    if (activeId === id) {
+      if (remaining[0]) this.writeSetting('agent.active_api_profile', remaining[0].id);
+      else this.writeSetting('agent.active_api_profile', null);
+    }
+    const cache = this.readModelsCache();
+    delete cache[id];
+    this.writeModelsCache(cache);
+    this.deps.events.emit('agent', { action: 'api_profile_deleted' });
+    return this.apiKeySettings();
+  }
+
+  activateApiProfile(id: string): AgentApiKeysResponse {
+    const profile = this.readApiProfiles().find((item) => item.id === id);
+    if (!profile) throw notFound('api_profile_not_found', 'API 配置不存在');
+    this.writeSetting('agent.active_api_profile', id);
+    this.deps.events.emit('agent', { action: 'api_profile_activated', id });
+    return this.apiKeySettings();
+  }
+
+  async testApiProfile(input: { id?: string; baseUrl?: string; apiKey?: string }): Promise<ApiConnectionResult> {
+    const profile = input.id ? this.readApiProfiles().find((item) => item.id === input.id) : null;
+    if (input.id && !profile) throw notFound('api_profile_not_found', 'API 配置不存在');
+    const baseUrl = input.baseUrl?.trim() || profile?.baseUrl || '';
+    const apiKey = input.apiKey?.trim() || profile?.apiKey || '';
+    return testApiConnection(baseUrl, apiKey);
+  }
+
+  getCachedApiModels(id: string): { profileId: string; fetchedAt: number | null; models: AgentModelInfo[] } {
+    const profile = this.readApiProfiles().find((item) => item.id === id);
+    if (!profile) throw notFound('api_profile_not_found', 'API 配置不存在');
+    const entry = this.readModelsCache()[id];
+    return { profileId: id, fetchedAt: entry?.fetchedAt ?? null, models: entry?.models ?? [] };
+  }
+
+  async fetchApiModels(id: string): Promise<{ profileId: string; fetchedAt: number; models: AgentModelInfo[] }> {
+    const profile = this.readApiProfiles().find((item) => item.id === id);
+    if (!profile) throw notFound('api_profile_not_found', 'API 配置不存在');
+    const models = await fetchProviderModels(profile.baseUrl, profile.apiKey);
+    const fetchedAt = this.deps.clock.now();
+    const cache = this.readModelsCache();
+    cache[id] = { fetchedAt, models };
+    this.writeModelsCache(cache);
+    this.deps.events.emit('agent', { action: 'models_fetched', profileId: id, count: models.length });
+    return { profileId: id, fetchedAt, models };
+  }
+
+  private activeProvider(): LlmProvider {
+    const settings = this.getSettings();
+    const profile = this.activeApiProfile();
+    if (profile) {
+      const openrouter = isOpenRouterBase(profile.baseUrl);
+      return new OpenAiProvider({
+        baseUrl: profile.baseUrl,
+        apiKey: profile.apiKey,
+        model: settings.model,
+        timeoutMs: this.deps.config.agentTimeoutMs,
+        headers: openrouter ? { 'HTTP-Referer': 'https://wx-bridge.local', 'X-Title': 'wx-bridge' } : undefined,
+        reasoningEffort: settings.reasoningEffort,
+        maxTokens: settings.maxTokens,
+        openRouterCompatible: openrouter,
+      });
+    }
+    return createProvider(this.deps.config, {
+      model: settings.model,
+      reasoningEffort: settings.reasoningEffort,
+      maxTokens: settings.maxTokens,
+    });
+  }
+
+  private activeTools(): AgentToolDefinition[] {
+    const enabled = new Set(this.getSettings().enabledTools);
+    return this.tools.filter((tool) => enabled.has(tool.name));
   }
 
   /** 全局自动回复开关（持久化在 settings 表）；默认开启，开启时所有聊天默认接入 Agent。 */
@@ -350,9 +619,18 @@ export class AgentService {
   }
 
   providerInfo(): { name: string; model: string; baseUrl: string | null } {
+    const profile = this.activeApiProfile();
+    const model = this.getSettings().model;
+    if (profile) {
+      return {
+        name: isOpenRouterBase(profile.baseUrl) ? 'openrouter' : 'openai',
+        model,
+        baseUrl: profile.baseUrl,
+      };
+    }
     return {
       name: this.deps.config.agentProvider,
-      model: this.deps.config.agentModel,
+      model,
       baseUrl: this.deps.config.agentProvider === 'openai' ? this.deps.config.agentBaseUrl : null,
     };
   }
@@ -705,7 +983,7 @@ export class AgentService {
   // ---------- 执行 Agent 循环 ----------
 
   private providerTools(): ProviderToolSchema[] {
-    return this.tools.map((tool) => ({
+    return this.activeTools().map((tool) => ({
       type: 'function',
       function: { name: tool.name, description: tool.description, parameters: tool.parameters },
     }));
@@ -734,8 +1012,9 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
 
   private async executeTool(call: ToolCall, context: AgentToolContext): Promise<{ ok: boolean; output: string }> {
     const toolName = call.function?.name || '';
-    const tool = this.toolMap.get(toolName);
-    if (!tool) return { ok: false, output: `Error: 工具不可用：${toolName || '(unknown)'}` };
+    const baseTool = this.toolMap.get(toolName);
+    const tool = baseTool && this.getSettings().enabledTools.includes(toolName) ? baseTool : undefined;
+    if (!tool) return { ok: false, output: `Error: 工具不可用或未启用：${toolName || '(unknown)'}` };
     let args: JsonObject;
     try {
       const parsed = JSON.parse(call.function.arguments || '{}');
@@ -766,7 +1045,7 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
     let lastError: unknown;
     for (let attempt = 0; attempt <= this.deps.config.agentMaxRetries; attempt += 1) {
       try {
-        return await this.provider.complete(input);
+        return await this.activeProvider().complete(input);
       } catch (error) {
         lastError = error;
         const retryable = error instanceof LlmProviderError && error.retryable;

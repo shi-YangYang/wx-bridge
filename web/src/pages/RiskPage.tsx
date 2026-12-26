@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Button, Drawer, Input, InputNumber, Popconfirm, Spin, Switch, Tooltip } from 'antd';
+import { App } from 'antd';
 import { InfoCircleOutlined, SettingOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import { formatCountdown, formatShort, RISK_TYPE_LABEL } from '@/lib/format';
@@ -15,6 +15,7 @@ import type {
 import { useAppState } from '@/state/AppState';
 import { ActivityChart, ActivityLegend, AnimatedCount, ErrorState, LoadingBlock, NoAccountState, RiskEventList, StatusBadge } from '@/components/ui';
 import { PageActions } from '@/components/PageChrome';
+import { BeButton, BeDrawer, BeInput, BeInputNumber, BePopconfirm, BeSpin, BeSwitch, BeTooltip } from '@/components/beui';
 
 const BUILTIN_RULES = ['逐条串行发送', '会话独立冷却', '回复优先不补发', '风控暂停保留队列'];
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -142,23 +143,23 @@ function RiskContent({ accountId }: { accountId: string }) {
   return (
     <>
       <PageActions>
-        <Button icon={<SettingOutlined />} onClick={() => setDrawerOpen(true)}>保护设置</Button>
+        <BeButton icon={<SettingOutlined />} onClick={() => setDrawerOpen(true)}>保护设置</BeButton>
         {paused ? (
           account.status === 'risk_paused' ? (
-            <Popconfirm
+            <BePopconfirm
               title="提前恢复发送？"
               description="提前恢复不会重置连续风控次数，保留当前安全冷却等级。"
               okText="提前恢复"
               cancelText="等待自动恢复"
               onConfirm={() => resumeMutation.mutate()}
             >
-              <Button type="primary" loading={resumeMutation.isPending}>恢复发送</Button>
-            </Popconfirm>
+              <BeButton type="primary" loading={resumeMutation.isPending}>恢复发送</BeButton>
+            </BePopconfirm>
           ) : (
-            <Button type="primary" loading={resumeMutation.isPending} onClick={() => resumeMutation.mutate()}>恢复发送</Button>
+            <BeButton type="primary" loading={resumeMutation.isPending} onClick={() => resumeMutation.mutate()}>恢复发送</BeButton>
           )
         ) : (
-          <Button danger loading={pauseMutation.isPending} onClick={() => pauseMutation.mutate()}>暂停发送</Button>
+          <BeButton danger loading={pauseMutation.isPending} onClick={() => pauseMutation.mutate()}>暂停发送</BeButton>
         )}
       </PageActions>
 
@@ -329,7 +330,7 @@ function ProtectionDrawer({
   const disabled = saveMutation.isPending;
 
   return (
-    <Drawer
+    <BeDrawer
       open={open}
       title="保护设置"
       width="min(480px, 100vw)"
@@ -338,16 +339,16 @@ function ProtectionDrawer({
       destroyOnHidden={false}
       footer={
         <div className="wb-protect-footer">
-          <Button type="text" disabled={!data || disabled} onClick={() => data && setDraft(cloneProtection(data.defaults))}>恢复默认</Button>
+          <BeButton type="text" disabled={!data || disabled} onClick={() => data && setDraft(cloneProtection(data.defaults))}>恢复默认</BeButton>
           <div className="wb-protect-footer-actions">
-            <Button onClick={onClose} disabled={disabled}>取消</Button>
-            <Button type="primary" loading={disabled} disabled={!draft || quietInvalid} onClick={() => draft && saveMutation.mutate(draft)}>保存</Button>
+            <BeButton onClick={onClose} disabled={disabled}>取消</BeButton>
+            <BeButton type="primary" loading={disabled} disabled={!draft || quietInvalid} onClick={() => draft && saveMutation.mutate(draft)}>保存</BeButton>
           </div>
         </div>
       }
     >
       {loading && !data ? (
-        <div className="wb-protect-state"><Spin /></div>
+        <div className="wb-protect-state"><BeSpin /></div>
       ) : error && !data ? (
         <div className="wb-protect-state"><ErrorState error={error} onRetry={onRetry} /></div>
       ) : draft ? (
@@ -356,15 +357,15 @@ function ProtectionDrawer({
             <div className="wb-protect-row-head">
               <div className="wb-protect-label">
                 <strong>夜间免打扰</strong>
-                <Tooltip title="时段内只排队，不发送消息"><InfoCircleOutlined /></Tooltip>
+                <BeTooltip title="时段内只排队，不发送消息"><InfoCircleOutlined /></BeTooltip>
               </div>
-              <Switch checked={draft.quietHours.enabled} disabled={disabled} aria-label="夜间免打扰" onChange={(checked) => update((next) => { next.quietHours.enabled = checked; })} />
+              <BeSwitch checked={draft.quietHours.enabled} disabled={disabled} aria-label="夜间免打扰" onChange={(checked) => update((next) => { next.quietHours.enabled = checked; })} />
             </div>
             {draft.quietHours.enabled ? (
               <div className="wb-protect-inline-fields">
-                <Input type="time" value={draft.quietHours.start} disabled={disabled} aria-label="免打扰开始时间" onChange={(event) => update((next) => { next.quietHours.start = event.target.value; })} />
+                <BeInput type="time" value={draft.quietHours.start} disabled={disabled} aria-label="免打扰开始时间" onChange={(event) => update((next) => { next.quietHours.start = event.target.value; })} />
                 <span>至</span>
-                <Input type="time" value={draft.quietHours.end} disabled={disabled} aria-label="免打扰结束时间" onChange={(event) => update((next) => { next.quietHours.end = event.target.value; })} />
+                <BeInput type="time" value={draft.quietHours.end} disabled={disabled} aria-label="免打扰结束时间" onChange={(event) => update((next) => { next.quietHours.end = event.target.value; })} />
               </div>
             ) : null}
             {quietInvalid ? <div className="wb-protect-error">开始时间与结束时间不能相同</div> : null}
@@ -374,14 +375,14 @@ function ProtectionDrawer({
             <div className="wb-protect-row-head">
               <div className="wb-protect-label">
                 <strong>重复内容拦截</strong>
-                <Tooltip title="同一会话在时间窗内不重复发送相同内容"><InfoCircleOutlined /></Tooltip>
+                <BeTooltip title="同一会话在时间窗内不重复发送相同内容"><InfoCircleOutlined /></BeTooltip>
               </div>
-              <Switch checked={draft.duplicateGuard.enabled} disabled={disabled} aria-label="重复内容拦截" onChange={(checked) => update((next) => { next.duplicateGuard.enabled = checked; })} />
+              <BeSwitch checked={draft.duplicateGuard.enabled} disabled={disabled} aria-label="重复内容拦截" onChange={(checked) => update((next) => { next.duplicateGuard.enabled = checked; })} />
             </div>
             {draft.duplicateGuard.enabled ? (
               <div className="wb-protect-inline-fields">
                 <span>窗口</span>
-                <InputNumber value={draft.duplicateGuard.windowMinutes} min={1} max={1440} precision={0} disabled={disabled} aria-label="重复内容拦截窗口" onChange={(value) => update((next) => { if (typeof value === 'number') next.duplicateGuard.windowMinutes = Math.round(value); })} />
+                <BeInputNumber value={draft.duplicateGuard.windowMinutes} min={1} max={1440} precision={0} disabled={disabled} aria-label="重复内容拦截窗口" onChange={(value) => update((next) => { if (typeof value === 'number') next.duplicateGuard.windowMinutes = Math.round(value); })} />
                 <span>分钟</span>
               </div>
             ) : null}
@@ -391,18 +392,18 @@ function ProtectionDrawer({
             <div className="wb-protect-row-head">
               <div className="wb-protect-label">
                 <strong>群发与链接拦截</strong>
-                <Tooltip title="相同内容或链接在时间窗内发往过多会话时拦截"><InfoCircleOutlined /></Tooltip>
+                <BeTooltip title="相同内容或链接在时间窗内发往过多会话时拦截"><InfoCircleOutlined /></BeTooltip>
               </div>
-              <Switch checked={draft.broadcastGuard.enabled} disabled={disabled} aria-label="群发与链接拦截" onChange={(checked) => update((next) => { next.broadcastGuard.enabled = checked; })} />
+              <BeSwitch checked={draft.broadcastGuard.enabled} disabled={disabled} aria-label="群发与链接拦截" onChange={(checked) => update((next) => { next.broadcastGuard.enabled = checked; })} />
             </div>
             {draft.broadcastGuard.enabled ? (
               <div className="wb-protect-inline-fields">
                 <span>达到</span>
-                <InputNumber value={draft.broadcastGuard.conversations} min={2} max={50} precision={0} disabled={disabled} aria-label="群发会话数阈值" onChange={(value) => update((next) => { if (typeof value === 'number') next.broadcastGuard.conversations = Math.round(value); })} />
+                <BeInputNumber value={draft.broadcastGuard.conversations} min={2} max={50} precision={0} disabled={disabled} aria-label="群发会话数阈值" onChange={(value) => update((next) => { if (typeof value === 'number') next.broadcastGuard.conversations = Math.round(value); })} />
                 <span>个会话</span>
                 <span className="wb-protect-sep">/</span>
                 <span>窗口</span>
-                <InputNumber value={draft.broadcastGuard.windowMinutes} min={1} max={1440} precision={0} disabled={disabled} aria-label="群发拦截窗口" onChange={(value) => update((next) => { if (typeof value === 'number') next.broadcastGuard.windowMinutes = Math.round(value); })} />
+                <BeInputNumber value={draft.broadcastGuard.windowMinutes} min={1} max={1440} precision={0} disabled={disabled} aria-label="群发拦截窗口" onChange={(value) => update((next) => { if (typeof value === 'number') next.broadcastGuard.windowMinutes = Math.round(value); })} />
                 <span>分钟</span>
               </div>
             ) : null}
@@ -411,12 +412,12 @@ function ProtectionDrawer({
           <div className="wb-protect-row wb-protect-row-toggle">
             <div className="wb-protect-label">
               <strong>群聊回复需 @</strong>
-              <Tooltip title="群聊中只有 @ 当前账号的消息才触发自动回复"><InfoCircleOutlined /></Tooltip>
+              <BeTooltip title="群聊中只有 @ 当前账号的消息才触发自动回复"><InfoCircleOutlined /></BeTooltip>
             </div>
-            <Switch checked={draft.requireMention} disabled={disabled} aria-label="群聊回复需 @" onChange={(checked) => update((next) => { next.requireMention = checked; })} />
+            <BeSwitch checked={draft.requireMention} disabled={disabled} aria-label="群聊回复需 @" onChange={(checked) => update((next) => { next.requireMention = checked; })} />
           </div>
         </div>
       ) : null}
-    </Drawer>
+    </BeDrawer>
   );
 }

@@ -187,9 +187,55 @@ export interface AgentSettingsResponse {
   temperature: number;
   maxSteps: number;
   historyLimit: number;
+  model: string;
+  reasoningEffort: string;
+  maxTokens: number;
+  enabledTools: string[];
   available: boolean;
   configured: boolean;
   provider: AgentProviderInfo;
+}
+
+export interface AgentModelInfo {
+  id: string;
+  name: string;
+  contextLength?: number;
+  reasoning: boolean;
+  reasoningEfforts: string[];
+  defaultReasoningEffort: string;
+}
+
+export interface AgentApiProfile {
+  id: string;
+  name: string;
+  baseUrl: string;
+  keyPreview: string;
+  isOpenRouter: boolean;
+  active: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AgentApiKeysResponse {
+  profiles: AgentApiProfile[];
+  activeId: string | null;
+  envFallback: {
+    configured: boolean;
+    provider: string;
+    model: string;
+    baseUrl: string | null;
+    keyPreview: string;
+  };
+  cachedModels: AgentModelInfo[];
+  modelsFetchedAt: number | null;
+  savedProfileId?: string;
+}
+
+export interface ApiConnectionResult {
+  ok: boolean;
+  status: number;
+  latencyMs: number;
+  message: string;
 }
 
 export type ConversationReplyMode = 'inherit' | 'on' | 'off';

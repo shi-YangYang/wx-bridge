@@ -160,7 +160,27 @@ export const agentSettingsSchema = z.object({
   temperature: z.number().min(0, 'temperature 范围为 0–2').max(2, 'temperature 范围为 0–2').optional(),
   maxSteps: z.number().int('最大步数必须是整数').min(1, '最大步数范围为 1–12').max(12, '最大步数范围为 1–12').optional(),
   historyLimit: z.number().int('历史条数必须是整数').min(2, '历史条数范围为 2–200').max(200, '历史条数范围为 2–200').optional(),
+  model: z.string().trim().max(200, '模型 ID 不能超过 200 个字符').optional(),
+  reasoningEffort: z.string().trim().max(32, '思考强度名称不能超过 32 个字符').optional(),
+  maxTokens: z.number().int('最大输出 token 必须是整数').min(0, '最大输出 token 范围为 0–32768').max(32768, '最大输出 token 范围为 0–32768').optional(),
+  enabledTools: z.array(z.string().trim().min(1).max(120)).max(64, '最多选择 64 个工具').optional(),
 }).strict().refine((value) => Object.keys(value).length > 0, '至少修改一项 Agent 设置');
+
+const agentApiProfileFields = {
+  name: z.string().trim().min(1, '请填写 API 名称').max(60, 'API 名称不能超过 60 个字符'),
+  baseUrl: z.string().trim().min(1, '请填写 API 地址').max(500, 'API 地址过长'),
+  apiKey: z.string().trim().max(500, 'API Key 过长').optional(),
+};
+export const agentApiProfileSchema = z.object({
+  id: z.string().trim().min(1).max(120).optional(),
+  ...agentApiProfileFields,
+}).strict();
+export const agentApiTestSchema = z.object({
+  id: z.string().trim().min(1).max(120).optional(),
+  name: z.string().trim().max(60).optional(),
+  baseUrl: z.string().trim().max(500).optional(),
+  apiKey: z.string().trim().max(500).optional(),
+}).strict();
 
 export const webhookCreateSchema = z.object({
   url: httpUrlSchema,

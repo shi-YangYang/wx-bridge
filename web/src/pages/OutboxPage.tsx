@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Button, Input, Modal, Popconfirm, Segmented, Table, Tag, Tooltip } from 'antd';
+import { App, Table } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { PictureOutlined, SendOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
@@ -11,6 +11,7 @@ import { useImagePreview } from '@/components/ImagePreview';
 import { useAppState } from '@/state/AppState';
 import { EmptyState, ErrorState, LoadingBlock, NoAccountState } from '@/components/ui';
 import { PageActions } from '@/components/PageChrome';
+import { BeButton, BeFileInput, BeInput, BeLink, BeModal, BePanel, BePopconfirm, BeRow, BeSegmented, BeStack, BeTag, BeText, BeTitle, BeTooltip } from '@/components/beui';
 
 type FilterKey = 'all' | OutboxDisplayStatus;
 
@@ -49,6 +50,7 @@ function OutboxContent({ accountId }: { accountId: string }) {
   const [mediaFile, setMediaFile] = useState<File | null>(null);
   const [mediaTarget, setMediaTarget] = useState('');
   const [mediaCaption, setMediaCaption] = useState('');
+  const [detailItem, setDetailItem] = useState<OutboxItem | null>(null);
 
   const conversationsQuery = useQuery({
     queryKey: ['conversations', accountId],
@@ -137,51 +139,55 @@ function OutboxContent({ accountId }: { accountId: string }) {
       title: '内容',
       dataIndex: 'content',
       render: (value: string, item) => (
-        <div>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, maxWidth: '100%' }}>
-            {item.kind === 'image' && item.mediaPath ? (
-              <button
-                type="button"
-                title="查看图片预览"
-                aria-label="查看图片大图"
-                className="wb-outbox-image-trigger"
-                onClick={(event) => {
-                  const image = event.currentTarget.querySelector('img');
-                  openImage(
-                    `/api/outbox/${encodeURIComponent(item.id)}/media`,
-                    '图片预览',
-                    { width: image?.naturalWidth, height: image?.naturalHeight },
-                  );
+        <BeRow align="center" gap={6} wrap="nowrap" className="wb-outbox-content-cell">
+          {item.kind === 'image' && item.mediaPath ? (
+            <BeButton
+              type="text"
+              title="查看图片预览"
+              aria-label="查看图片大图"
+              className="wb-outbox-image-trigger"
+              onClick={(event) => {
+                const image = event.currentTarget.querySelector('img');
+                openImage(
+                  `/api/outbox/${encodeURIComponent(item.id)}/media`,
+                  '图片预览',
+                  { width: image?.naturalWidth, height: image?.naturalHeight },
+                );
+              }}
+            >
+              <img
+                src={`/api/outbox/${encodeURIComponent(item.id)}/media`}
+                alt="图片预览"
+                loading="lazy"
+                style={{ width: 44, height: 44, objectFit: 'cover', borderRadius: 8, border: '1px solid rgba(127,127,127,0.2)' }}
+                onError={(event) => {
+                  const image = event.currentTarget as HTMLImageElement;
+                  image.style.display = 'none';
+                  image.parentElement?.style.setProperty('display', 'none');
                 }}
-              >
-                <img
-                  src={`/api/outbox/${encodeURIComponent(item.id)}/media`}
-                  alt="图片预览"
-                  loading="lazy"
-                  style={{ width: 44, height: 44, objectFit: 'cover', borderRadius: 8, border: '1px solid rgba(127,127,127,0.2)' }}
-                  onError={(event) => {
-                    const image = event.currentTarget as HTMLImageElement;
-                    image.style.display = 'none';
-                    image.parentElement?.style.setProperty('display', 'none');
-                  }}
-                />
-              </button>
-            ) : null}
-            {item.kind !== 'text' ? (
-              <Tag color={MEDIA_KIND_META[item.kind].color} bordered={false} style={{ marginInlineEnd: 0, flex: '0 0 auto' }}>
-                {MEDIA_KIND_META[item.kind].label}
-              </Tag>
-            ) : null}
-            <Tooltip title={<span style={{ whiteSpace: 'pre-wrap' }}>{value}</span>}>
-              <span style={{ fontWeight: 500 }}>{truncate(value.replace(/\n/g, ' ↵ '), 46)}</span>
-            </Tooltip>
-            {item.kind === 'file' && item.mediaPath ? (
-              <a href={`/api/outbox/${encodeURIComponent(item.id)}/file`} className="wb-link" style={{ marginLeft: 6 }}>
-                下载
-              </a>
-            ) : null}
-          </span>
-        </div>
+              />
+            </BeButton>
+          ) : null}
+          {item.kind !== 'text' ? (
+            <BeTag color={MEDIA_KIND_META[item.kind].color} bordered={false} className="wb-outbox-kind-tag">
+              {MEDIA_KIND_META[item.kind].label}
+            </BeTag>
+          ) : null}
+          <BeButton
+            type="text"
+            className="wb-outbox-content-trigger"
+            aria-label={`查看详细内容：${truncate(value.replace(/\n/g, ' '), 36)}`}
+            title="点击查看详细内容"
+            onClick={() => setDetailItem(item)}
+          >
+            <BeText as="span" strong className="wb-outbox-content-text">{truncate(value.replace(/\n/g, ' ↵ '), 46)}</BeText>
+          </BeButton>
+          {item.kind === 'file' && item.mediaPath ? (
+            <BeLink href={`/api/outbox/${encodeURIComponent(item.id)}/file`} className="wb-link wb-outbox-download">
+              下载
+            </BeLink>
+          ) : null}
+        </BeRow>
       ),
     },
     {
@@ -189,9 +195,9 @@ function OutboxContent({ accountId }: { accountId: string }) {
       dataIndex: 'conversationId',
       width: 168,
       render: (value: string) => (
-        <span style={{ fontWeight: 500 }} title={value}>
+        <BeText as="span" strong title={value}>
           {conversationNames.get(value) || (value === 'filehelper' ? '文件传输助手' : value)}
-        </span>
+        </BeText>
       ),
     },
     {
@@ -199,9 +205,9 @@ function OutboxContent({ accountId }: { accountId: string }) {
       dataIndex: 'source',
       width: 82,
       render: (value: OutboxItem['source']) => (
-        <Tag bordered={false} style={{ marginInlineEnd: 0 }}>
+        <BeTag bordered={false} style={{ marginInlineEnd: 0 }}>
           {SOURCE_LABEL[value]}
-        </Tag>
+        </BeTag>
       ),
     },
     {
@@ -212,18 +218,16 @@ function OutboxContent({ accountId }: { accountId: string }) {
         const meta = outboxStatusMeta(item.status);
         const reason = reasonText(item);
         return (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
-            <Tag color={meta.color} bordered={false} style={{ marginInlineEnd: 0 }}>
+          <BeStack gap={4} align="flex-start">
+            <BeTag color={meta.color} bordered={false} style={{ marginInlineEnd: 0 }}>
               {meta.label}
-            </Tag>
+            </BeTag>
             {reason ? (
-              <Tooltip title={item.lastError && item.status === 'failed' ? item.lastError : reason}>
-                <span style={{ color: 'var(--wb-ink-2)', fontSize: 13.5, maxWidth: 175 }}>
-                  {truncate(reason, 24)}
-                </span>
-              </Tooltip>
+              <BeTooltip title={item.lastError && item.status === 'failed' ? item.lastError : reason}>
+                <BeText as="span" className="wb-outbox-reason">{truncate(reason, 24)}</BeText>
+              </BeTooltip>
             ) : null}
-          </div>
+          </BeStack>
         );
       },
     },
@@ -234,15 +238,15 @@ function OutboxContent({ accountId }: { accountId: string }) {
       render: (_value, item) => {
         const when = item.status === 'sent' ? item.sentAt ?? item.updatedAt : item.status === 'pending' || item.status === 'sending' ? item.nextAttemptAt : item.updatedAt;
         return (
-          <Tooltip title={`创建 ${formatDateTime(item.createdAt, true)}${item.sentAt ? ` · 发送 ${formatDateTime(item.sentAt, true)}` : ''}`}>
-            <div style={{ fontSize: 13.5, color: '#344054' }}>
-              {item.status === 'sent' ? '已发送 ' : item.status === 'pending' || item.status === 'sending' ? '计划 ' : ''}
-              {formatShort(when)}
-            </div>
-            <div style={{ color: 'var(--wb-ink-2)', fontSize: 13.5 }}>
-              {formatRelative(when)}
-            </div>
-          </Tooltip>
+          <BeTooltip title={`创建 ${formatDateTime(item.createdAt, true)}${item.sentAt ? ` · 发送 ${formatDateTime(item.sentAt, true)}` : ''}`}>
+            <BeStack gap={1}>
+              <BeText as="span" className="wb-outbox-time-main">
+                {item.status === 'sent' ? '已发送 ' : item.status === 'pending' || item.status === 'sending' ? '计划 ' : ''}
+                {formatShort(when)}
+              </BeText>
+              <BeText as="span" type="secondary">{formatRelative(when)}</BeText>
+            </BeStack>
+          </BeTooltip>
         );
       },
     },
@@ -251,7 +255,7 @@ function OutboxContent({ accountId }: { accountId: string }) {
       dataIndex: 'attempts',
       width: 64,
       align: 'right',
-      render: (value: number) => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{value}</span>,
+      render: (value: number) => <BeText as="span" className="wb-tabular">{value}</BeText>,
     },
     {
       title: '操作',
@@ -260,7 +264,7 @@ function OutboxContent({ accountId }: { accountId: string }) {
       render: (_value, item) => {
         if (item.status === 'pending') {
           return (
-            <Popconfirm
+            <BePopconfirm
               title="取消这条消息？"
               description="取消后不会发送，也不会被重试。"
               okText="取消发送"
@@ -268,20 +272,18 @@ function OutboxContent({ accountId }: { accountId: string }) {
               okButtonProps={{ danger: true }}
               onConfirm={() => cancelMutation.mutate(item.id)}
             >
-              <button type="button" className="wb-link" style={{ color: '#dc2626' }}>
-                取消
-              </button>
-            </Popconfirm>
+              <BeButton type="link" size="small" className="wb-link wb-outbox-action-danger">取消</BeButton>
+            </BePopconfirm>
           );
         }
         if (item.status === 'failed') {
           return (
-            <button type="button" className="wb-link" onClick={() => retryMutation.mutate(item.id)} disabled={retryMutation.isPending}>
+            <BeButton type="link" size="small" className="wb-link" loading={retryMutation.isPending} onClick={() => retryMutation.mutate(item.id)}>
               重试
-            </button>
+            </BeButton>
           );
         }
-        return <span className="wb-muted">—</span>;
+        return <BeText as="span" className="wb-muted">—</BeText>;
       },
     },
   ];
@@ -289,9 +291,9 @@ function OutboxContent({ accountId }: { accountId: string }) {
   return (
     <>
       <PageActions>
-        <Button type="primary" icon={<PictureOutlined />} onClick={() => setMediaOpen(true)}>
+        <BeButton type="primary" icon={<PictureOutlined />} onClick={() => setMediaOpen(true)}>
           发送媒体
-        </Button>
+        </BeButton>
       </PageActions>
       {query.isLoading ? (
         <LoadingBlock rows={6} />
@@ -301,7 +303,7 @@ function OutboxContent({ accountId }: { accountId: string }) {
         <div className="wb-table-surface">
           <div className="wb-table-surface-toolbar">
             <div className="wb-table-toolbar-title">发送记录</div>
-            <Segmented<FilterKey>
+            <BeSegmented<FilterKey>
               value={filter}
               onChange={setFilter}
               options={[
@@ -336,7 +338,7 @@ function OutboxContent({ accountId }: { accountId: string }) {
           )}
         </div>
       )}
-      <Modal
+      <BeModal
         open={mediaOpen}
         title="发送图片/文件/语音/视频"
         okText="上传并入队"
@@ -349,7 +351,7 @@ function OutboxContent({ accountId }: { accountId: string }) {
         destroyOnHidden
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <Segmented<'image' | 'file' | 'voice' | 'video'>
+          <BeSegmented<'image' | 'file' | 'voice' | 'video'>
             value={mediaKind}
             onChange={(value) => {
               setMediaKind(value);
@@ -362,13 +364,13 @@ function OutboxContent({ accountId }: { accountId: string }) {
               { label: '视频', value: 'video' },
             ]}
           />
-          <Input
+          <BeInput
             value={mediaTarget}
             onChange={(event) => setMediaTarget(event.target.value)}
             placeholder="目标会话 ID（wxid_… 或群 ID）"
             disabled={mediaSendMutation.isPending}
           />
-          <input
+          <BeFileInput
             key={`${mediaKind}-${mediaOpen ? 'open' : 'closed'}`}
             type="file"
             accept={mediaKind === 'image' ? '.jpg,.jpeg,.png,.gif,.webp' : mediaKind === 'voice' ? '.silk,.amr,.mp3,.wav,.m4a,.ogg' : mediaKind === 'video' ? '.mp4' : undefined}
@@ -377,7 +379,7 @@ function OutboxContent({ accountId }: { accountId: string }) {
             aria-label={mediaKind === 'image' ? '选择图片' : mediaKind === 'voice' ? '选择语音' : mediaKind === 'video' ? '选择视频' : '选择文件'}
             style={{ fontSize: 13 }}
           />
-          <Input
+          <BeInput
             value={mediaCaption}
             onChange={(event) => setMediaCaption(event.target.value)}
             placeholder="添加说明（可选）"
@@ -389,7 +391,78 @@ function OutboxContent({ accountId }: { accountId: string }) {
             </span>
           ) : null}
         </div>
-      </Modal>
+      </BeModal>
+      <BeModal
+        open={Boolean(detailItem)}
+        title="发送详情"
+        onCancel={() => setDetailItem(null)}
+        footer={<BeButton onClick={() => setDetailItem(null)}>关闭</BeButton>}
+        width={640}
+        destroyOnHidden
+      >
+        {detailItem ? (
+          <BeStack gap={14} className="wb-outbox-detail">
+            <BePanel className="wb-outbox-detail-content">
+              <BeText as="span" type="secondary">完整内容</BeText>
+              <BeText as="p" className="wb-outbox-detail-fulltext">{detailItem.content || '（无文本内容）'}</BeText>
+            </BePanel>
+            <BeStack gap={8}>
+              <BeRow justify="space-between" gap={14} align="flex-start">
+                <BeText type="secondary">会话</BeText>
+                <BeText strong>{conversationNames.get(detailItem.conversationId) || (detailItem.conversationId === 'filehelper' ? '文件传输助手' : detailItem.conversationId)}</BeText>
+              </BeRow>
+              <BeRow justify="space-between" gap={14} align="flex-start">
+                <BeText type="secondary">状态</BeText>
+                <BeRow gap={6} align="center" wrap="wrap">
+                  <BeTag color={outboxStatusMeta(detailItem.status).color} bordered={false}>{outboxStatusMeta(detailItem.status).label}</BeTag>
+                  {reasonText(detailItem) ? <BeText as="span" type="secondary">{reasonText(detailItem)}</BeText> : null}
+                </BeRow>
+              </BeRow>
+              <BeRow justify="space-between" gap={14} align="flex-start">
+                <BeText type="secondary">类型 / 来源</BeText>
+                <BeRow gap={6} align="center">
+                  <BeTag bordered={false}>{detailItem.kind === 'text' ? '文本' : MEDIA_KIND_META[detailItem.kind]?.label || detailItem.kind}</BeTag>
+                  <BeTag bordered={false}>{SOURCE_LABEL[detailItem.source]}</BeTag>
+                </BeRow>
+              </BeRow>
+              <BeRow justify="space-between" gap={14} align="flex-start">
+                <BeText type="secondary">创建时间</BeText>
+                <BeText>{formatDateTime(detailItem.createdAt, true)}</BeText>
+              </BeRow>
+              {detailItem.sentAt ? (
+                <BeRow justify="space-between" gap={14} align="flex-start">
+                  <BeText type="secondary">发送时间</BeText>
+                  <BeText>{formatDateTime(detailItem.sentAt, true)}</BeText>
+                </BeRow>
+              ) : null}
+              {detailItem.status === 'pending' || detailItem.status === 'sending' ? (
+                <BeRow justify="space-between" gap={14} align="flex-start">
+                  <BeText type="secondary">下次尝试</BeText>
+                  <BeText>{formatDateTime(detailItem.nextAttemptAt, true)}</BeText>
+                </BeRow>
+              ) : null}
+              <BeRow justify="space-between" gap={14} align="flex-start">
+                <BeText type="secondary">尝试次数</BeText>
+                <BeText>{detailItem.attempts}</BeText>
+              </BeRow>
+              {detailItem.lastError ? (
+                <BeRow justify="space-between" gap={14} align="flex-start">
+                  <BeText type="secondary">最近错误</BeText>
+                  <BeText className="wb-outbox-detail-error">{detailItem.lastError}</BeText>
+                </BeRow>
+              ) : null}
+            </BeStack>
+            {detailItem.mediaPath ? (
+              <BeRow gap={8} align="center" wrap="wrap">
+                {detailItem.kind === 'file' ? <BeLink href={`/api/outbox/${encodeURIComponent(detailItem.id)}/file`}>下载文件</BeLink> : null}
+                {detailItem.kind === 'image' ? (
+                  <BeButton onClick={() => { const target = detailItem; setDetailItem(null); openImage(`/api/outbox/${encodeURIComponent(target.id)}/media`, '图片预览'); }}>查看图片预览</BeButton>
+                ) : null}
+              </BeRow>
+            ) : null}
+          </BeStack>
+        ) : null}
+      </BeModal>
     </>
   );
 }

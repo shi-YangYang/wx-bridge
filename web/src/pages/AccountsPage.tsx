@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Button, Form, Input, Modal, Popconfirm, Radio, Spin } from 'antd';
+import { App, Form, Radio } from 'antd';
 import { CheckCircleFilled, EditOutlined, PlusOutlined, QrcodeOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import { formatDateTime, formatShort, RISK_TYPE_LABEL } from '@/lib/format';
@@ -8,6 +8,7 @@ import type { AccountView } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
 import { EntityAvatar, LoadingBlock, StatusBadge } from '@/components/ui';
 import { PageActions } from '@/components/PageChrome';
+import { BeButton, BeInput, BePasswordInput, BeModal, BePopconfirm, BeSpin } from '@/components/beui';
 
 interface AccountFormValues {
   name: string;
@@ -96,9 +97,9 @@ export function AccountsPage() {
     <>
       {canAdd && accounts.length > 0 ? (
         <PageActions>
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => setModalOpen(true)}>
+          <BeButton type="primary" icon={<PlusOutlined />} onClick={() => setModalOpen(true)}>
             添加账号
-          </Button>
+          </BeButton>
         </PageActions>
       ) : null}
 
@@ -110,9 +111,9 @@ export function AccountsPage() {
             {localMode ? '输入一个账号名称，然后用手机微信扫码登录。' : '添加账号并连接微信，开始管理消息与自动回复。'}
           </div>
           {canAdd ? (
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setModalOpen(true)}>
+            <BeButton type="primary" icon={<PlusOutlined />} onClick={() => setModalOpen(true)}>
               添加账号
-            </Button>
+            </BeButton>
           ) : null}
         </div>
       ) : (
@@ -148,23 +149,23 @@ export function AccountsPage() {
 
                 <div className="wb-account-actions">
                   {canLogin ? (
-                    <Button
+                    <BeButton
                       size="small"
                       type="primary"
                       icon={<QrcodeOutlined />}
                       onClick={() => beginLogin(account.id, account.name)}
                     >
                       扫码登录
-                    </Button>
+                    </BeButton>
                   ) : null}
-                  <Button
+                  <BeButton
                     size="small"
                     icon={<EditOutlined />}
                     onClick={() => setEditAccount(account)}
                   >
                     编辑
-                  </Button>
-                  <Popconfirm
+                  </BeButton>
+                  <BePopconfirm
                     title="删除这个账号？"
                     description="账号的聊天记录、发送队列与风控记录会一并删除，且无法恢复。"
                     okText="删除账号"
@@ -172,15 +173,15 @@ export function AccountsPage() {
                     okButtonProps={{ danger: true }}
                     onConfirm={() => deleteMutation.mutate(account.id)}
                   >
-                    <Button
+                    <BeButton
                       size="small"
                       type="text"
                       danger
                       loading={deleteMutation.isPending && deleteMutation.variables === account.id}
                     >
                       删除
-                    </Button>
-                  </Popconfirm>
+                    </BeButton>
+                  </BePopconfirm>
                 </div>
               </div>
             );
@@ -307,7 +308,7 @@ function LoginModal({
   };
 
   return (
-    <Modal
+    <BeModal
       open={open}
       title={accountName ? `扫码登录 · ${accountName}` : '扫码登录'}
       footer={null}
@@ -322,22 +323,22 @@ function LoginModal({
             <CheckCircleFilled className="wb-login-success-icon" />
             <div className="wb-login-success-title">登录成功</div>
             <div className="wb-login-status">微信账号已在线</div>
-            <Button type="primary" onClick={onClose}>完成</Button>
+            <BeButton type="primary" onClick={onClose}>完成</BeButton>
           </div>
         ) : status === 'failed' || status === 'cancelled' ? (
           <div className="wb-login-fail">
             <div className="wb-login-fail-title">登录未完成</div>
             <div className="wb-login-status">{login?.message || '请重新获取二维码'}</div>
             <div className="wb-login-actions">
-              <Button type="primary" loading={startMutation.isPending} onClick={start}>重新获取二维码</Button>
-              <Button onClick={onClose}>取消</Button>
+              <BeButton type="primary" loading={startMutation.isPending} onClick={start}>重新获取二维码</BeButton>
+              <BeButton onClick={onClose}>取消</BeButton>
             </div>
           </div>
         ) : (
           <>
             <div className="wb-login-qr">
               {login?.authenticated ? (
-                <Spin />
+                <BeSpin />
               ) : login?.qrReady ? (
                 <img
                   key={qrTick}
@@ -347,7 +348,7 @@ function LoginModal({
                 />
               ) : (
                 <div className="wb-login-qr-placeholder">
-                  <Spin />
+                  <BeSpin />
                   <span>正在生成二维码…</span>
                 </div>
               )}
@@ -360,11 +361,11 @@ function LoginModal({
                   : '请使用手机微信扫一扫并确认登录'}
             </div>
             {!login?.authenticated ? <div className="wb-login-hint">打开手机微信 → 扫一扫</div> : null}
-            <Button onClick={close} loading={cancelMutation.isPending}>取消</Button>
+            <BeButton onClick={close} loading={cancelMutation.isPending}>取消</BeButton>
           </>
         )}
       </div>
-    </Modal>
+    </BeModal>
   );
 }
 
@@ -429,7 +430,7 @@ function AccountModal({
   };
 
   return (
-    <Modal
+    <BeModal
       open={open}
       title="添加账号"
       okText={localMode ? '添加并登录' : '添加并连接'}
@@ -443,7 +444,7 @@ function AccountModal({
     >
       <Form<AccountFormValues> form={form} layout="vertical" requiredMark={false} style={{ marginTop: 12 }}>
         <Form.Item name="name" label="账号名称" rules={[{ required: true, whitespace: true, message: '请填写账号名称' }, { max: 60, message: '不超过 60 个字符' }]}>
-          <Input placeholder="例如：我的微信" maxLength={60} autoComplete="off" onPressEnter={() => void submit()} />
+          <BeInput placeholder="例如：我的微信" maxLength={60} autoComplete="off" onPressEnter={() => void submit()} />
         </Form.Item>
 
         {localMode ? (
@@ -469,10 +470,10 @@ function AccountModal({
                     { pattern: /^https?:\/\/.+/i, message: '请填写以 http:// 或 https:// 开头的地址' },
                   ]}
                 >
-                  <Input placeholder="例如：http://192.168.1.10:8790" />
+                  <BeInput placeholder="例如：http://192.168.1.10:8790" />
                 </Form.Item>
                 <Form.Item name="apiKey" label="API Key（可选）">
-                  <Input.Password placeholder="sidecar 的 API Key" autoComplete="new-password" />
+                  <BePasswordInput placeholder="sidecar 的 API Key" autoComplete="new-password" />
                 </Form.Item>
               </>
             ) : (
@@ -483,7 +484,7 @@ function AccountModal({
           </>
         )}
       </Form>
-    </Modal>
+    </BeModal>
   );
 }
 
@@ -534,7 +535,7 @@ function AccountEditModal({
   };
 
   return (
-    <Modal
+    <BeModal
       open={Boolean(account)}
       title="编辑账号"
       okText="保存修改"
@@ -562,9 +563,9 @@ function AccountEditModal({
             { max: 60, message: '不超过 60 个字符' },
           ]}
         >
-          <Input placeholder="例如：我的微信" maxLength={60} autoComplete="off" />
+          <BeInput placeholder="例如：我的微信" maxLength={60} autoComplete="off" />
         </Form.Item>
       </Form>
-    </Modal>
+    </BeModal>
   );
 }

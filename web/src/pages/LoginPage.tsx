@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react';
-import { App as AntdApp, Button, Input } from 'antd';
+import { App as AntdApp } from 'antd';
 import { KeyOutlined, LockOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
+import { BeButton, BeInput, BePasswordInput } from '@/components/beui';
 
 /** 管理密码登录（默认 1234，也兼容管理令牌）：换取 HttpOnly 会话 Cookie。 */
 export function LoginPage({ onLoggedIn }: { onLoggedIn: () => void }) {
@@ -41,7 +42,7 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: () => void }) {
         <label className="wb-login-label" htmlFor="admin-password">
           管理密码
         </label>
-        <Input.Password
+        <BePasswordInput
           id="admin-password"
           size="large"
           value={password}
@@ -51,7 +52,7 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: () => void }) {
           autoComplete="current-password"
           autoFocus
         />
-        <Button
+        <BeButton
           type="primary"
           size="large"
           htmlType="submit"
@@ -61,7 +62,7 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: () => void }) {
           style={{ marginTop: 14 }}
         >
           进入控制台
-        </Button>
+        </BeButton>
 
         <p className="wb-login-hint">
           默认密码 <span className="wb-mono">1234</span>，可在服务端通过 <span className="wb-mono">WX_BRIDGE_ADMIN_PASSWORD</span> 修改。

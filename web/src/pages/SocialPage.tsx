@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { App, Badge, Button, Checkbox, Empty, Input, Modal, Popconfirm, Segmented, Select, Spin, Switch, Tag, Tooltip } from 'antd';
+import { App } from 'antd';
 import {
   BellOutlined, CameraOutlined, CheckOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, LikeFilled, LikeOutlined,
   LinkOutlined, PictureOutlined, PlusOutlined, PushpinOutlined, QrcodeOutlined, ReloadOutlined, SearchOutlined,
@@ -14,6 +14,7 @@ import { EntityAvatar, ErrorState, LoadingBlock, NoAccountState } from '@/compon
 import { useImagePreview } from '@/components/ImagePreview';
 import { VideoPlayer } from '@/components/VideoPlayer';
 import { WeChatEmojiText } from '@/components/WeChatEmoji';
+import { BeButton, BeFileInput, BeBadge, BeCheckbox, BeEmpty, BeInput, BeTextArea, BeModal, BePopconfirm, BeSegmented, BeSelect, BeSpin, BeSwitch, BeTag, BeTooltip } from '@/components/beui';
 
 export type SocialSection = 'requests' | 'contacts' | 'moments' | 'groups';
 type JsonRecord = Record<string, any>;
@@ -127,15 +128,15 @@ function PromptModal({ state, onClose }: { state: PromptState | null; onClose: (
     try { await state.onOk(value); onClose(); } finally { setBusy(false); }
   };
   return (
-    <Modal open title={state.title} okText={state.okText ?? '确定'} cancelText="取消" confirmLoading={busy}
+    <BeModal open title={state.title} okText={state.okText ?? '确定'} cancelText="取消" confirmLoading={busy}
       onOk={() => void submit()} onCancel={onClose} destroyOnHidden width={480}>
       <div className="wb-form-field" style={{ marginTop: 12 }}>
         <label>{state.label}</label>
         {state.multiline
-          ? <Input.TextArea autoFocus value={value} onChange={(e) => setValue(e.target.value)} placeholder={state.placeholder} rows={5} maxLength={4000} />
-          : <Input autoFocus value={value} onChange={(e) => setValue(e.target.value)} placeholder={state.placeholder} onPressEnter={() => void submit()} maxLength={500} />}
+          ? <BeTextArea autoFocus value={value} onChange={(e) => setValue(e.target.value)} placeholder={state.placeholder} rows={5} maxLength={4000} />
+          : <BeInput autoFocus value={value} onChange={(e) => setValue(e.target.value)} placeholder={state.placeholder} onPressEnter={() => void submit()} maxLength={500} />}
       </div>
-    </Modal>
+    </BeModal>
   );
 }
 
@@ -176,7 +177,7 @@ function SocialContent({ accountId, section }: { accountId: string; section: Soc
   };
   return (
     <div className="wb-social-page">
-      {!sectionEnabled ? <div className="wb-state"><Empty description="当前账号适配器不支持该功能（仅 sidecar）" /></div> : (
+      {!sectionEnabled ? <div className="wb-state"><BeEmpty description="当前账号适配器不支持该功能（仅 sidecar）" /></div> : (
         <>
           {section === 'requests' && <FriendRequestsTab accountId={accountId} remoteReject={caps?.friendRequestRemoteReject === true} />}
           {section === 'contacts' && (
@@ -290,27 +291,27 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
     <div className="wb-social-body">
       <div className="wb-social-toolbar">
         <div className="wb-social-toolbar-left">
-          <Input allowClear className="wb-social-search" prefix={<SearchOutlined />} placeholder="搜索名字或验证消息" value={query} onChange={(e) => setQuery(e.target.value)} style={{ width: 260 }} />
-          <Segmented
+          <BeInput allowClear className="wb-social-search" prefix={<SearchOutlined />} placeholder="搜索名字或验证消息" value={query} onChange={(e) => setQuery(e.target.value)} style={{ width: 260 }} />
+          <BeSegmented
             value={direction}
             onChange={(value) => setDirection(String(value))}
             options={[{ value: 'all', label: '全部' }, { value: 'incoming', label: '收到的' }, { value: 'outgoing', label: '发出的' }]}
           />
-          <Checkbox checked={onlyPending} onChange={(e) => setOnlyPending(e.target.checked)}>仅申请中</Checkbox>
+          <BeCheckbox checked={onlyPending} onChange={(e) => setOnlyPending(e.target.checked)}>仅申请中</BeCheckbox>
         </div>
         <div className="wb-social-toolbar-right">
           {pendingCount > 0
             ? <span className="wb-request-pending-pill"><i />{pendingCount} 条申请中</span>
             : <span className="wb-social-count">{hasFilter ? `找到 ${ordered.length} 条` : `共 ${items.length} 条`}</span>}
-          <Button type="primary" icon={<UserAddOutlined />} onClick={openAdd}>添加好友</Button>
+          <BeButton type="primary" icon={<UserAddOutlined />} onClick={openAdd}>添加好友</BeButton>
         </div>
       </div>
-      {listQuery.isLoading ? <div className="wb-center-pad"><Spin /></div> : listQuery.isError ? <ErrorState error={listQuery.error} onRetry={() => void listQuery.refetch()} /> : ordered.length === 0 ? (
+      {listQuery.isLoading ? <div className="wb-center-pad"><BeSpin /></div> : listQuery.isError ? <ErrorState error={listQuery.error} onRetry={() => void listQuery.refetch()} /> : ordered.length === 0 ? (
         <div className="wb-social-empty-state">
           <span className="wb-empty-icon"><UserAddOutlined /></span>
           <strong>{hasFilter ? '没有符合条件的记录' : '暂无新的朋友'}</strong>
           <span>{hasFilter ? '换一个关键词，或清除筛选条件再试。' : '可以搜索微信号或手机号，主动添加朋友。'}</span>
-          {!hasFilter ? <Button type="primary" icon={<UserAddOutlined />} onClick={openAdd}>添加好友</Button> : null}
+          {!hasFilter ? <BeButton type="primary" icon={<UserAddOutlined />} onClick={openAdd}>添加好友</BeButton> : null}
         </div>
       ) : (
         <div className="wb-social-list">
@@ -324,8 +325,8 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
                 <div className="wb-social-row-main">
                   <div className="wb-social-row-title">
                     <span className="wb-request-name">{requestName(item)}</span>
-                    <Tag bordered={false} className={`wb-request-direction ${incoming ? 'in' : 'out'}`}>{incoming ? '收到' : '发出'}</Tag>
-                    <Tag bordered={false} color={statusMeta.color}>{statusMeta.label}</Tag>
+                    <BeTag bordered={false} className={`wb-request-direction ${incoming ? 'in' : 'out'}`}>{incoming ? '收到' : '发出'}</BeTag>
+                    <BeTag bordered={false} color={statusMeta.color}>{statusMeta.label}</BeTag>
                   </div>
                   {message
                     ? <div className="wb-request-message"><WeChatEmojiText text={message} /></div>
@@ -333,16 +334,16 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
                   <div className="wb-request-meta">{formatSocialTime(item.updatedAt)}</div>
                 </div>
                 <div className="wb-social-row-actions">
-                  {incoming && item.actionable ? <Button type="primary" size="small" onClick={() => { setAccepting(item); setPrivacy({ chatsOnly: false, hideMyPosts: false, hideTheirPosts: false }); }}>同意</Button> : null}
+                  {incoming && item.actionable ? <BeButton type="primary" size="small" onClick={() => { setAccepting(item); setPrivacy({ chatsOnly: false, hideMyPosts: false, hideTheirPosts: false }); }}>同意</BeButton> : null}
                   {incoming && item.actionable ? (
-                    <Popconfirm title={remoteReject ? '拒绝这条申请？' : '拒绝这条申请？'} description={remoteReject ? '将在微信端拒绝这条申请，成功后从本地列表移除。' : '当前内核不支持远端拒绝，只会清除并隐藏本地申请。'} okText={remoteReject ? '拒绝' : '本地拒绝'} cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => rejectMutation.mutateAsync(item)}>
-                      <Button size="small" className="wb-request-reject" loading={rejectMutation.isPending}>拒绝</Button>
-                    </Popconfirm>
+                    <BePopconfirm title={remoteReject ? '拒绝这条申请？' : '拒绝这条申请？'} description={remoteReject ? '将在微信端拒绝这条申请，成功后从本地列表移除。' : '当前内核不支持远端拒绝，只会清除并隐藏本地申请。'} okText={remoteReject ? '拒绝' : '本地拒绝'} cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => rejectMutation.mutateAsync(item)}>
+                      <BeButton size="small" className="wb-request-reject" loading={rejectMutation.isPending}>拒绝</BeButton>
+                    </BePopconfirm>
                   ) : null}
                   {!incoming && item.actionable ? (
-                    <Popconfirm title="取消跟踪这条申请？" description="只清理本地记录，不会撤回微信端已发出的申请。" okText="取消跟踪" cancelText="保留" onConfirm={() => cancelMutation.mutateAsync(item)}>
-                      <Button size="small" loading={cancelMutation.isPending}>取消</Button>
-                    </Popconfirm>
+                    <BePopconfirm title="取消跟踪这条申请？" description="只清理本地记录，不会撤回微信端已发出的申请。" okText="取消跟踪" cancelText="保留" onConfirm={() => cancelMutation.mutateAsync(item)}>
+                      <BeButton size="small" loading={cancelMutation.isPending}>取消</BeButton>
+                    </BePopconfirm>
                   ) : null}
                 </div>
               </div>
@@ -350,16 +351,16 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
           })}
         </div>
       )}
-      <Modal open={addOpen} title="添加好友" footer={null} onCancel={() => setAddOpen(false)} destroyOnHidden width={520}>
+      <BeModal open={addOpen} title="添加好友" footer={null} onCancel={() => setAddOpen(false)} destroyOnHidden width={520}>
         <div className="wb-add-friend-intro">输入对方的微信号或绑定手机号，查找后即可发送申请。</div>
         <div className="wb-add-friend-search">
-          <Input autoFocus allowClear prefix={<UserAddOutlined />} placeholder="微信号或手机号" value={discover} onChange={(e) => setDiscover(e.target.value)} onPressEnter={() => void runSearch()} />
-          <Button type="primary" icon={<SearchOutlined />} loading={searching} onClick={() => void runSearch()}>查找</Button>
+          <BeInput autoFocus allowClear prefix={<UserAddOutlined />} placeholder="微信号或手机号" value={discover} onChange={(e) => setDiscover(e.target.value)} onPressEnter={() => void runSearch()} />
+          <BeButton type="primary" icon={<SearchOutlined />} loading={searching} onClick={() => void runSearch()}>查找</BeButton>
         </div>
         {searchResults === null ? (
           <div className="wb-add-friend-hint"><SearchOutlined /><span>支持精确搜索微信号或绑定手机号；结果以微信返回为准。</span></div>
         ) : searchResults.length === 0 ? (
-          <div className="wb-add-friend-empty"><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有找到可以添加的用户" /></div>
+          <div className="wb-add-friend-empty"><BeEmpty description="没有找到可以添加的用户" /></div>
         ) : (
           <div className="wb-add-friend-results">
             <div className="wb-add-friend-result-head">找到 {searchResults.length} 位用户</div>
@@ -370,34 +371,34 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
                   <div className="wb-social-row-title">{personName(item)}</div>
                   <div className="wb-social-row-sub">{contactRegionText(item.region) || item.username || '微信用户'}</div>
                 </div>
-                <Button type="primary" size="small" icon={<UserAddOutlined />} disabled={!item.recipientRef} onClick={() => openSend(item)}>发送申请</Button>
+                <BeButton type="primary" size="small" icon={<UserAddOutlined />} disabled={!item.recipientRef} onClick={() => openSend(item)}>发送申请</BeButton>
               </div>
             ))}
           </div>
         )}
-      </Modal>
-      <Modal open={Boolean(accepting)} title="同意申请" okText="确认同意" cancelText="取消" confirmLoading={acceptMutation.isPending}
+      </BeModal>
+      <BeModal open={Boolean(accepting)} title="同意申请" okText="确认同意" cancelText="取消" confirmLoading={acceptMutation.isPending}
         onCancel={() => setAccepting(null)} onOk={() => accepting && acceptMutation.mutate(accepting)} destroyOnHidden width={460}>
         <div className="wb-social-note">同意“{accepting ? requestName(accepting) : '微信用户'}”的申请。可设置关系隐私：</div>
         <div className="wb-social-switch-list">
-          <label><span>仅聊天（对方看不到朋友圈）</span><Switch checked={privacy.chatsOnly} onChange={(v) => setPrivacy((p) => ({ ...p, chatsOnly: v }))} /></label>
-          <label><span>不让对方看我的朋友圈</span><Switch checked={privacy.hideMyPosts} onChange={(v) => setPrivacy((p) => ({ ...p, hideMyPosts: v }))} /></label>
-          <label><span>不看对方的朋友圈</span><Switch checked={privacy.hideTheirPosts} onChange={(v) => setPrivacy((p) => ({ ...p, hideTheirPosts: v }))} /></label>
+          <label><span>仅聊天（对方看不到朋友圈）</span><BeSwitch checked={privacy.chatsOnly} onChange={(v) => setPrivacy((p) => ({ ...p, chatsOnly: v }))} /></label>
+          <label><span>不让对方看我的朋友圈</span><BeSwitch checked={privacy.hideMyPosts} onChange={(v) => setPrivacy((p) => ({ ...p, hideMyPosts: v }))} /></label>
+          <label><span>不看对方的朋友圈</span><BeSwitch checked={privacy.hideTheirPosts} onChange={(v) => setPrivacy((p) => ({ ...p, hideTheirPosts: v }))} /></label>
         </div>
-      </Modal>
-      <Modal open={Boolean(sendTarget)} title="发送申请" okText="发送申请" cancelText="取消" confirmLoading={sendMutation.isPending}
+      </BeModal>
+      <BeModal open={Boolean(sendTarget)} title="发送申请" okText="发送申请" cancelText="取消" confirmLoading={sendMutation.isPending}
         okButtonProps={{ disabled: !sendMessage.trim() }} onCancel={() => setSendTarget(null)} onOk={() => sendMutation.mutate()} destroyOnHidden width={480}>
         <div className="wb-social-note">向 {sendTarget ? remarkLookup.get(String(sendTarget.id || sendTarget.username || '')) || personName(sendTarget) : '好友'} 发送申请</div>
         <div className="wb-form-field" style={{ margin: '12px 0' }}>
           <label>验证消息</label>
-          <Input.TextArea value={sendMessage} onChange={(e) => setSendMessage(e.target.value)} rows={3} maxLength={200} placeholder="介绍一下自己" />
+          <BeTextArea value={sendMessage} onChange={(e) => setSendMessage(e.target.value)} rows={3} maxLength={200} placeholder="介绍一下自己" />
         </div>
         <div className="wb-social-switch-list">
-          <label><span>仅聊天</span><Switch checked={sendPrivacy.chatsOnly} onChange={(v) => setSendPrivacy((p) => ({ ...p, chatsOnly: v }))} /></label>
-          <label><span>不让对方看我的朋友圈</span><Switch checked={sendPrivacy.hideMyPosts} onChange={(v) => setSendPrivacy((p) => ({ ...p, hideMyPosts: v }))} /></label>
-          <label><span>不看对方的朋友圈</span><Switch checked={sendPrivacy.hideTheirPosts} onChange={(v) => setSendPrivacy((p) => ({ ...p, hideTheirPosts: v }))} /></label>
+          <label><span>仅聊天</span><BeSwitch checked={sendPrivacy.chatsOnly} onChange={(v) => setSendPrivacy((p) => ({ ...p, chatsOnly: v }))} /></label>
+          <label><span>不让对方看我的朋友圈</span><BeSwitch checked={sendPrivacy.hideMyPosts} onChange={(v) => setSendPrivacy((p) => ({ ...p, hideMyPosts: v }))} /></label>
+          <label><span>不看对方的朋友圈</span><BeSwitch checked={sendPrivacy.hideTheirPosts} onChange={(v) => setSendPrivacy((p) => ({ ...p, hideTheirPosts: v }))} /></label>
         </div>
-      </Modal>
+      </BeModal>
     </div>
   );
 }
@@ -511,9 +512,9 @@ function ContactsTab({ accountId, onViewMoments }: { accountId: string; onViewMo
     <div className="wb-social-body">
       <div className="wb-social-toolbar">
         <div className="wb-social-toolbar-left">
-          <Input allowClear className="wb-social-search" prefix={<SearchOutlined />} placeholder="搜索联系人或备注" value={search} onChange={(e) => setSearch(e.target.value)} style={{ width: 250 }} />
-          <Segmented value={starFilter} onChange={(value) => setStarFilter(String(value))} options={[{ value: 'all', label: '全部' }, { value: 'starred', label: '星标' }]} />
-          <Select
+          <BeInput allowClear className="wb-social-search" prefix={<SearchOutlined />} placeholder="搜索联系人或备注" value={search} onChange={(e) => setSearch(e.target.value)} style={{ width: 250 }} />
+          <BeSegmented value={starFilter} onChange={(value) => setStarFilter(String(value))} options={[{ value: 'all', label: '全部' }, { value: 'starred', label: '星标' }]} />
+          <BeSelect
             allowClear
             value={labelFilter}
             onChange={(value) => setLabelFilter(value === undefined || value === null ? undefined : Number(value))}
@@ -524,18 +525,18 @@ function ContactsTab({ accountId, onViewMoments }: { accountId: string; onViewMo
           <span className="wb-social-count">{filtered.length === items.length ? `${items.length} 位联系人` : `${filtered.length} / ${items.length} 位`}</span>
         </div>
         <div className="wb-social-toolbar-right">
-          <Button icon={<SettingOutlined />} onClick={() => { setTagEdit(null); setTagManagerOpen(true); }}>标签管理</Button>
-          <Button icon={<ReloadOutlined />} loading={syncMutation.isPending} onClick={() => syncMutation.mutate()}>同步通讯录</Button>
+          <BeButton icon={<SettingOutlined />} onClick={() => { setTagEdit(null); setTagManagerOpen(true); }}>标签管理</BeButton>
+          <BeButton icon={<ReloadOutlined />} loading={syncMutation.isPending} onClick={() => syncMutation.mutate()}>同步通讯录</BeButton>
         </div>
       </div>
-      {listQuery.isLoading ? <div className="wb-center-pad"><Spin /></div> : listQuery.isError ? <ErrorState error={listQuery.error} onRetry={() => void listQuery.refetch()} /> : (
+      {listQuery.isLoading ? <div className="wb-center-pad"><BeSpin /></div> : listQuery.isError ? <ErrorState error={listQuery.error} onRetry={() => void listQuery.refetch()} /> : (
         <div className={`wb-contact-workspace${selected ? ' has-detail' : ''}`}>
           <section className="wb-contact-list-panel" aria-label="联系人列表">
             <div className="wb-contact-list-head"><span>通讯录</span><span>{filtered.length}</span></div>
             {filtered.length === 0 ? (
               <div className="wb-contact-list-empty">
-                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={items.length === 0 ? '通讯录为空' : '没有符合条件的联系人'} />
-                {items.length === 0 ? <Button size="small" icon={<ReloadOutlined />} loading={syncMutation.isPending} onClick={() => syncMutation.mutate()}>同步通讯录</Button> : null}
+                <BeEmpty description={items.length === 0 ? '通讯录为空' : '没有符合条件的联系人'} />
+                {items.length === 0 ? <BeButton size="small" icon={<ReloadOutlined />} loading={syncMutation.isPending} onClick={() => syncMutation.mutate()}>同步通讯录</BeButton> : null}
               </div>
             ) : (
               <div className="wb-contact-list">
@@ -543,7 +544,7 @@ function ContactsTab({ accountId, onViewMoments }: { accountId: string; onViewMo
                   const active = selected && String(selected.id) === String(item.id);
                   const display = contactDisplayName(item);
                   return (
-                    <button type="button" key={item.id} className={`wb-contact-row${active ? ' active' : ''}`} onClick={() => setSelectedId(String(item.id))}>
+                    <BeButton type="text" key={item.id} className={`wb-contact-row${active ? ' active' : ''}`} onClick={() => setSelectedId(String(item.id))}>
                       <EntityAvatar name={contactDisplayName(item)} seed={item.id} size={38} accountId={accountId} kind="contact" target={item.id} />
                       <span className="wb-contact-row-main">
                         <span className="wb-contact-row-name">{display}</span>
@@ -553,7 +554,7 @@ function ContactsTab({ accountId, onViewMoments }: { accountId: string; onViewMo
                         {item.starred ? <StarFilled className="wb-contact-star" aria-label="星标" /> : null}
                         {item.blocked ? <span className="wb-contact-blocked">已拉黑</span> : null}
                       </span>
-                    </button>
+                    </BeButton>
                   );
                 })}
               </div>
@@ -585,11 +586,11 @@ function ContactsTab({ accountId, onViewMoments }: { accountId: string; onViewMo
                   <div><dt>描述</dt><dd>{selected.description || '—'}</dd></div>
                 </dl>
                 <div className="wb-contact-detail-actions">
-                  <Button type="primary" icon={<EditOutlined />} onClick={() => openEdit(selected)}>编辑资料</Button>
-                  {onViewMoments ? <Button icon={<CameraOutlined />} onClick={() => onViewMoments(selected)}>朋友圈</Button> : null}
-                  <Popconfirm title="删除这个联系人？" description="将解除好友关系，聊天记录仍保留。" okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => removeMutation.mutateAsync(String(selected.id))}>
-                    <Button danger loading={removeMutation.isPending}>删除好友</Button>
-                  </Popconfirm>
+                  <BeButton type="primary" icon={<EditOutlined />} onClick={() => openEdit(selected)}>编辑资料</BeButton>
+                  {onViewMoments ? <BeButton icon={<CameraOutlined />} onClick={() => onViewMoments(selected)}>朋友圈</BeButton> : null}
+                  <BePopconfirm title="删除这个联系人？" description="将解除好友关系，聊天记录仍保留。" okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => removeMutation.mutateAsync(String(selected.id))}>
+                    <BeButton danger loading={removeMutation.isPending}>删除好友</BeButton>
+                  </BePopconfirm>
                 </div>
               </div>
             ) : (
@@ -598,34 +599,34 @@ function ContactsTab({ accountId, onViewMoments }: { accountId: string; onViewMo
           </aside>
         </div>
       )}
-      <Modal open={tagManagerOpen} title="联系人标签" footer={null} onCancel={closeTagManager} destroyOnHidden width={500}>
+      <BeModal open={tagManagerOpen} title="联系人标签" footer={null} onCancel={closeTagManager} destroyOnHidden width={500}>
         <div className="wb-tag-create">
-          <Input allowClear value={newTagName} onChange={(e) => setNewTagName(e.target.value)} onPressEnter={() => { if (newTagName.trim()) createLabelMutation.mutate(); }} maxLength={36} placeholder="输入新标签名称" />
-          <Button type="primary" icon={<PlusOutlined />} loading={createLabelMutation.isPending} disabled={!newTagName.trim()} onClick={() => createLabelMutation.mutate()}>新建标签</Button>
+          <BeInput allowClear value={newTagName} onChange={(e) => setNewTagName(e.target.value)} onPressEnter={() => { if (newTagName.trim()) createLabelMutation.mutate(); }} maxLength={36} placeholder="输入新标签名称" />
+          <BeButton type="primary" icon={<PlusOutlined />} loading={createLabelMutation.isPending} disabled={!newTagName.trim()} onClick={() => createLabelMutation.mutate()}>新建标签</BeButton>
         </div>
         <div className="wb-tag-manager">
-          {labels.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有联系人标签" /> : labels.map((label) => {
+          {labels.length === 0 ? <BeEmpty description="还没有联系人标签" /> : labels.map((label) => {
             const id = Number(label.id);
             const editingTag = tagEdit?.id === id;
             return (
               <div className="wb-tag-manager-row" key={id}>
                 {editingTag ? (
-                  <Input autoFocus value={tagEdit?.name ?? ''} onChange={(e) => setTagEdit((draft) => draft ? { ...draft, name: e.target.value } : draft)} onPressEnter={() => renameLabelMutation.mutate()} maxLength={28} />
+                  <BeInput autoFocus value={tagEdit?.name ?? ''} onChange={(e) => setTagEdit((draft) => draft ? { ...draft, name: e.target.value } : draft)} onPressEnter={() => renameLabelMutation.mutate()} maxLength={28} />
                 ) : (
                   <span className="wb-tag-manager-name"><strong>{label.name}</strong><small>{labelUsage.get(id) || 0} 位联系人</small></span>
                 )}
                 <div className="wb-tag-manager-actions">
                   {editingTag ? (
                     <>
-                      <Button size="small" type="primary" loading={renameLabelMutation.isPending} disabled={!tagEdit?.name.trim()} onClick={() => renameLabelMutation.mutate()}>保存</Button>
-                      <Button size="small" onClick={() => setTagEdit(null)}>取消</Button>
+                      <BeButton size="small" type="primary" loading={renameLabelMutation.isPending} disabled={!tagEdit?.name.trim()} onClick={() => renameLabelMutation.mutate()}>保存</BeButton>
+                      <BeButton size="small" onClick={() => setTagEdit(null)}>取消</BeButton>
                     </>
                   ) : (
                     <>
-                      <Tooltip title="重命名"><Button type="text" className="wb-icon-button" icon={<EditOutlined />} aria-label={`重命名标签 ${label.name}`} onClick={() => setTagEdit({ id, name: String(label.name) })} /></Tooltip>
-                      <Popconfirm title={`删除标签“${label.name}”？`} description="标签会从所有联系人上移除。" okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => deleteLabelMutation.mutateAsync(id)}>
-                        <Button type="text" className="wb-icon-button" danger icon={<DeleteOutlined />} aria-label={`删除标签 ${label.name}`} />
-                      </Popconfirm>
+                      <BeTooltip title="重命名"><BeButton type="text" className="wb-icon-button" icon={<EditOutlined />} aria-label={`重命名标签 ${label.name}`} onClick={() => setTagEdit({ id, name: String(label.name) })} /></BeTooltip>
+                      <BePopconfirm title={`删除标签“${label.name}”？`} description="标签会从所有联系人上移除。" okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => deleteLabelMutation.mutateAsync(id)}>
+                        <BeButton type="text" className="wb-icon-button" danger icon={<DeleteOutlined />} aria-label={`删除标签 ${label.name}`} />
+                      </BePopconfirm>
                     </>
                   )}
                 </div>
@@ -635,21 +636,21 @@ function ContactsTab({ accountId, onViewMoments }: { accountId: string; onViewMo
         </div>
         <div className="wb-tag-manager-foot">
           <span>标签变更会同步到微信通讯录</span>
-          <Button size="small" icon={<ReloadOutlined />} loading={refreshLabelMutation.isPending} onClick={() => refreshLabelMutation.mutate()}>同步标签</Button>
+          <BeButton size="small" icon={<ReloadOutlined />} loading={refreshLabelMutation.isPending} onClick={() => refreshLabelMutation.mutate()}>同步标签</BeButton>
         </div>
-      </Modal>
-      <Modal open={Boolean(editing)} title={`编辑联系人 · ${editing ? contactDisplayName(editing) : ''}`} okText="保存" cancelText="取消" confirmLoading={saveMutation.isPending}
+      </BeModal>
+      <BeModal open={Boolean(editing)} title={`编辑联系人 · ${editing ? contactDisplayName(editing) : ''}`} okText="保存" cancelText="取消" confirmLoading={saveMutation.isPending}
         onCancel={() => setEditing(null)} onOk={() => saveMutation.mutate()} destroyOnHidden width={500}>
         <div className="wb-social-form-grid">
-          <div className="wb-form-field"><label>备注名</label><Input value={remark} onChange={(e) => setRemark(e.target.value)} maxLength={200} placeholder="留空显示原昵称" /></div>
-          <div className="wb-form-field"><label>描述</label><Input.TextArea value={description} onChange={(e) => setDescription(e.target.value)} rows={3} maxLength={500} placeholder="仅自己可见的描述" /></div>
-          <div className="wb-form-field"><label>标签</label><Select mode="multiple" value={selectedLabels} onChange={setSelectedLabels} options={labels.map((l) => ({ value: l.id, label: l.name }))} placeholder="选择标签" allowClear /></div>
+          <div className="wb-form-field"><label>备注名</label><BeInput value={remark} onChange={(e) => setRemark(e.target.value)} maxLength={200} placeholder="留空显示原昵称" /></div>
+          <div className="wb-form-field"><label>描述</label><BeTextArea value={description} onChange={(e) => setDescription(e.target.value)} rows={3} maxLength={500} placeholder="仅自己可见的描述" /></div>
+          <div className="wb-form-field"><label>标签</label><BeSelect mode="multiple" value={selectedLabels} onChange={setSelectedLabels} options={labels.map((l) => ({ value: l.id, label: l.name }))} placeholder="选择标签" allowClear /></div>
           <div className="wb-social-switch-list two-col">
-            <label><span>星标朋友</span><Switch checked={starred} onChange={setStarred} /></label>
-            <label><span>加入黑名单</span><Switch checked={blocked} onChange={setBlocked} /></label>
+            <label><span>星标朋友</span><BeSwitch checked={starred} onChange={setStarred} /></label>
+            <label><span>加入黑名单</span><BeSwitch checked={blocked} onChange={setBlocked} /></label>
           </div>
         </div>
-      </Modal>
+      </BeModal>
     </div>
   );
 }
@@ -704,8 +705,8 @@ function MomentMedia({
   }
   if (stage === 'failed' || stage === 'waiting') return fallback;
   return (
-    <button
-      type="button"
+    <BeButton
+      type="text"
       className="wb-moment-media-button"
       title="查看大图"
       onClick={() => onOpen(url, media)}
@@ -717,7 +718,7 @@ function MomentMedia({
         draggable={false}
         onError={handleImageError}
       />
-    </button>
+    </BeButton>
   );
 }
 
@@ -896,23 +897,23 @@ function MomentsTab({ accountId, accountWxid, authorId, authorNameHint, onClearA
           {authorId ? (
             <div className="wb-moment-author-scope">
               <span><strong>{authorName}</strong> 的朋友圈</span>
-              <Button size="small" type="text" onClick={onClearAuthor}>查看全部</Button>
+              <BeButton size="small" type="text" onClick={onClearAuthor}>查看全部</BeButton>
             </div>
           ) : null}
         </div>
         <div className="wb-social-toolbar-right">
-          <Badge count={unreadNotices} size="small" overflowCount={99}>
-            <Button icon={<BellOutlined />} onClick={() => setNoticesOpen(true)}>互动消息</Button>
-          </Badge>
-          <Button type="primary" icon={<CameraOutlined />} onClick={() => { resetComposer(); setPostOpen(true); }}>发朋友圈</Button>
+          <BeBadge count={unreadNotices} size="small" overflowCount={99}>
+            <BeButton icon={<BellOutlined />} onClick={() => setNoticesOpen(true)}>互动消息</BeButton>
+          </BeBadge>
+          <BeButton type="primary" icon={<CameraOutlined />} onClick={() => { resetComposer(); setPostOpen(true); }}>发朋友圈</BeButton>
         </div>
       </div>
-      {feedQuery.isLoading ? <div className="wb-center-pad"><Spin /></div> : feedQuery.isError ? <ErrorState error={feedQuery.error} onRetry={() => void feedQuery.refetch()} /> : feed.length === 0 ? (
+      {feedQuery.isLoading ? <div className="wb-center-pad"><BeSpin /></div> : feedQuery.isError ? <ErrorState error={feedQuery.error} onRetry={() => void feedQuery.refetch()} /> : feed.length === 0 ? (
         <div className="wb-social-empty-state">
           <span className="wb-empty-icon"><CameraOutlined /></span>
           <strong>{authorId ? '这位好友还没有发布动态' : '朋友圈还是一张白纸'}</strong>
           <span>{authorId ? '可以返回查看其他人的动态。' : '记录这一刻，分享文字、照片和视频。'}</span>
-          <Button type="primary" icon={<CameraOutlined />} onClick={() => { resetComposer(); setPostOpen(true); }}>发布第一条动态</Button>
+          <BeButton type="primary" icon={<CameraOutlined />} onClick={() => { resetComposer(); setPostOpen(true); }}>发布第一条动态</BeButton>
         </div>
       ) : (
         <>
@@ -933,9 +934,9 @@ function MomentsTab({ accountId, accountWxid, authorId, authorNameHint, onClearA
                   </div>
                   {isOwn ? (
                     <div className="wb-moment-own-actions">
-                      <Popconfirm title="删除这条朋友圈？" description="删除后不可恢复。" okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => { void api(`/api/moments/${encodeURIComponent(moment.id)}?accountId=${encodeURIComponent(accountId)}`, { method: 'DELETE' }).then(() => { toast.success('已删除'); refresh(); }).catch((e) => toast.error(err(e))); }}>
-                        <Tooltip title="删除"><Button size="small" type="text" className="wb-icon-button" danger icon={<DeleteOutlined />} aria-label="删除朋友圈" /></Tooltip>
-                      </Popconfirm>
+                      <BePopconfirm title="删除这条朋友圈？" description="删除后不可恢复。" okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => { void api(`/api/moments/${encodeURIComponent(moment.id)}?accountId=${encodeURIComponent(accountId)}`, { method: 'DELETE' }).then(() => { toast.success('已删除'); refresh(); }).catch((e) => toast.error(err(e))); }}>
+                        <BeTooltip title="删除"><BeButton size="small" type="text" className="wb-icon-button" danger icon={<DeleteOutlined />} aria-label="删除朋友圈" /></BeTooltip>
+                      </BePopconfirm>
                     </div>
                   ) : null}
                 </header>
@@ -960,7 +961,7 @@ function MomentsTab({ accountId, accountWxid, authorId, authorNameHint, onClearA
                   <div className="wb-moment-share">
                     <span><LinkOutlined /> {moment.share.title || moment.share.sourceName || '分享内容'}</span>
                     {shareHref ? (
-                      <Button
+                      <BeButton
                         size="small"
                         type="link"
                         href={shareHref}
@@ -969,14 +970,14 @@ function MomentsTab({ accountId, accountWxid, authorId, authorNameHint, onClearA
                         title={`打开 ${linkHost(shareHref) || '原链接'}`}
                       >
                         查看
-                      </Button>
+                      </BeButton>
                     ) : null}
                   </div>
                 ) : null}
                 <div className="wb-moment-interactions">
-                  <Button size="small" type="text" icon={moment.likedByMe ? <LikeFilled /> : <LikeOutlined />} onClick={() => mutate(() => api(`/api/moments/${encodeURIComponent(moment.id)}/${moment.likedByMe ? 'unlike' : 'like'}`, { method: 'POST', body: { accountId } }), moment.likedByMe ? '已取消点赞' : '已点赞')}>{moment.likedByMe ? '已赞' : '赞'}</Button>
-                  <Button size="small" type="text" onClick={() => { setCommenting(moment); setCommentText(''); }}>评论</Button>
-                  <Button size="small" type="text" icon={<DownloadOutlined />} onClick={() => void downloadMoment(String(moment.id))}>下载</Button>
+                  <BeButton size="small" type="text" icon={moment.likedByMe ? <LikeFilled /> : <LikeOutlined />} onClick={() => mutate(() => api(`/api/moments/${encodeURIComponent(moment.id)}/${moment.likedByMe ? 'unlike' : 'like'}`, { method: 'POST', body: { accountId } }), moment.likedByMe ? '已取消点赞' : '已点赞')}>{moment.likedByMe ? '已赞' : '赞'}</BeButton>
+                  <BeButton size="small" type="text" onClick={() => { setCommenting(moment); setCommentText(''); }}>评论</BeButton>
+                  <BeButton size="small" type="text" icon={<DownloadOutlined />} onClick={() => void downloadMoment(String(moment.id))}>下载</BeButton>
                   <span className="wb-moment-counts">{likes.length ? `赞 ${likes.length}` : ''}{likes.length && comments.length ? ' · ' : ''}{comments.length ? `评论 ${comments.length}` : ''}</span>
                 </div>
                 {likes.length > 0 ? <div className="wb-moment-likes"><LikeOutlined /> {likes.map((like, likeIndex) => {
@@ -995,7 +996,7 @@ function MomentsTab({ accountId, accountWxid, authorId, authorNameHint, onClearA
                         <div className="wb-moment-comment" key={cid || index}>
                           <span className="wb-moment-comment-author">{commenterName}{replyName ? ` 回复 ${replyName}` : ''}：</span>
                           <span><WeChatEmojiText text={String(comment.text || comment.content || '')} /></span>
-                          {own && cid ? <Popconfirm title="删除这条评论？" okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => mutate(() => api(`/api/moments/${encodeURIComponent(moment.id)}/comments/${encodeURIComponent(cid)}?accountId=${encodeURIComponent(accountId)}`, { method: 'DELETE' }), '评论已删除')}><Button type="text" size="small" danger icon={<DeleteOutlined />} aria-label="删除评论" /></Popconfirm> : null}
+                          {own && cid ? <BePopconfirm title="删除这条评论？" okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => mutate(() => api(`/api/moments/${encodeURIComponent(moment.id)}/comments/${encodeURIComponent(cid)}?accountId=${encodeURIComponent(accountId)}`, { method: 'DELETE' }), '评论已删除')}><BeButton type="text" size="small" danger icon={<DeleteOutlined />} aria-label="删除评论" /></BePopconfirm> : null}
                         </div>
                       );
                     })}
@@ -1007,53 +1008,53 @@ function MomentsTab({ accountId, accountWxid, authorId, authorNameHint, onClearA
         </div>
         <div ref={loadMoreRef} className="wb-moments-more">
           {feedQuery.isFetchNextPageError ? (
-            <Button size="small" onClick={loadMoreMoments}>加载失败，点击重试</Button>
+            <BeButton size="small" onClick={loadMoreMoments}>加载失败，点击重试</BeButton>
           ) : feedQuery.isFetchingNextPage ? (
-            <span><Spin size="small" /> 正在加载更多动态…</span>
+            <span><BeSpin size="small" /> 正在加载更多动态…</span>
           ) : feedQuery.hasNextPage ? (
-            <Button size="small" onClick={loadMoreMoments}>加载更多动态</Button>
+            <BeButton size="small" onClick={loadMoreMoments}>加载更多动态</BeButton>
           ) : (
             <span>已经到底了 · 共 {feed.length} 条</span>
           )}
         </div>
         </>
       )}
-      <Modal open={Boolean(commenting)} title="评论朋友圈" okText="发表评论" cancelText="取消" confirmLoading={false} okButtonProps={{ disabled: !commentText.trim() }}
+      <BeModal open={Boolean(commenting)} title="评论朋友圈" okText="发表评论" cancelText="取消" confirmLoading={false} okButtonProps={{ disabled: !commentText.trim() }}
         onCancel={() => setCommenting(null)} onOk={() => { if (!commenting || !commentText.trim()) return; const target = commenting; setCommenting(null); mutate(() => api(`/api/moments/${encodeURIComponent(target.id)}/comments`, { method: 'POST', body: { accountId, text: commentText.trim(), idempotencyKey: uniqId() } }), '评论已发表'); }} destroyOnHidden width={460}>
-        <Input.TextArea autoFocus value={commentText} onChange={(e) => setCommentText(e.target.value)} rows={4} maxLength={1000} placeholder="写评论…" />
-      </Modal>
-      <Modal open={postOpen} title="发朋友圈" okText="发布" cancelText="取消" confirmLoading={publishing} onCancel={() => { setPostOpen(false); resetComposer(); }} onOk={() => void publish()} destroyOnHidden width={600}>
+        <BeTextArea autoFocus value={commentText} onChange={(e) => setCommentText(e.target.value)} rows={4} maxLength={1000} placeholder="写评论…" />
+      </BeModal>
+      <BeModal open={postOpen} title="发朋友圈" okText="发布" cancelText="取消" confirmLoading={publishing} onCancel={() => { setPostOpen(false); resetComposer(); }} onOk={() => void publish()} destroyOnHidden width={600}>
         <div className="wb-compose">
-          <Input.TextArea className="wb-compose-text" autoFocus value={postText} onChange={(e) => setPostText(e.target.value)} rows={4} maxLength={4000} placeholder="这一刻的想法…" />
+          <BeTextArea className="wb-compose-text" autoFocus value={postText} onChange={(e) => setPostText(e.target.value)} rows={4} maxLength={4000} placeholder="这一刻的想法…" />
           <div className="wb-compose-media">
-            <input ref={imageInputRef} type="file" accept="image/jpeg,image/png,image/bmp" multiple hidden onChange={(e: ChangeEvent<HTMLInputElement>) => { setPostImages(Array.from(e.target.files ?? []).slice(0, 9)); e.target.value = ''; }} />
-            <input ref={videoInputRef} type="file" accept="video/mp4,video/quicktime,video/3gpp" hidden onChange={(e: ChangeEvent<HTMLInputElement>) => { setPostVideo(e.target.files?.[0] ?? null); e.target.value = ''; }} />
+            <BeFileInput ref={imageInputRef} accept="image/jpeg,image/png,image/bmp" multiple hidden onChange={(e: ChangeEvent<HTMLInputElement>) => { setPostImages(Array.from(e.target.files ?? []).slice(0, 9)); e.target.value = ''; }} />
+            <BeFileInput ref={videoInputRef} accept="video/mp4,video/quicktime,video/3gpp" hidden onChange={(e: ChangeEvent<HTMLInputElement>) => { setPostVideo(e.target.files?.[0] ?? null); e.target.value = ''; }} />
             <div className="wb-compose-media-buttons">
-              <button type="button" className="wb-compose-media-tile" disabled={Boolean(postVideo)} onClick={() => imageInputRef.current?.click()}>
+              <BeButton type="text" className="wb-compose-media-tile" disabled={Boolean(postVideo)} onClick={() => imageInputRef.current?.click()}>
                 <PictureOutlined /><span>图片{postImages.length ? ` · ${postImages.length}/9` : ''}</span>
-              </button>
-              <button type="button" className="wb-compose-media-tile" disabled={postImages.length > 0} onClick={() => videoInputRef.current?.click()}>
+              </BeButton>
+              <BeButton type="text" className="wb-compose-media-tile" disabled={postImages.length > 0} onClick={() => videoInputRef.current?.click()}>
                 <VideoCameraOutlined /><span>{postVideo ? '更换视频' : '视频'}</span>
-              </button>
+              </BeButton>
             </div>
             {postImages.length > 0 || postVideo ? (
               <div className="wb-social-files">
-                {postImages.map((file, index) => <Tag key={`${file.name}-${index}`} closable onClose={() => setPostImages((arr) => arr.filter((_, i) => i !== index))}>{file.name}</Tag>)}
-                {postVideo ? <Tag closable onClose={() => setPostVideo(null)}>{postVideo.name}</Tag> : null}
+                {postImages.map((file, index) => <BeTag key={`${file.name}-${index}`} closable onClose={() => setPostImages((arr) => arr.filter((_, i) => i !== index))}>{file.name}</BeTag>)}
+                {postVideo ? <BeTag closable onClose={() => setPostVideo(null)}>{postVideo.name}</BeTag> : null}
               </div>
             ) : null}
             <div className="wb-compose-hint">图片最多 9 张；视频支持 1–30 秒，与图片二选一。</div>
           </div>
           <div className="wb-compose-section">
             <div className="wb-compose-label">谁可以看</div>
-            <Segmented
+            <BeSegmented
               block
               value={postVisibility}
               onChange={(value) => { const next = String(value); setPostVisibility(next); if (next !== 'include' && next !== 'exclude') setPostAudience([]); }}
               options={[{ value: 'public', label: '公开' }, { value: 'private', label: '仅自己' }, { value: 'include', label: '部分可见' }, { value: 'exclude', label: '不给谁看' }]}
             />
             {postVisibility === 'include' || postVisibility === 'exclude' ? (
-              <Select
+              <BeSelect
                 mode="multiple"
                 allowClear
                 showSearch
@@ -1069,7 +1070,7 @@ function MomentsTab({ accountId, accountWxid, authorId, authorNameHint, onClearA
           </div>
           <div className="wb-compose-section wb-compose-inline">
             <div className="wb-compose-label">提醒谁看</div>
-            <Select
+            <BeSelect
               mode="multiple"
               allowClear
               showSearch
@@ -1085,16 +1086,16 @@ function MomentsTab({ accountId, accountWxid, authorId, authorNameHint, onClearA
           <details className="wb-compose-extra">
             <summary><span><LinkOutlined /> 添加分享链接或公众号文章</span><small>可选</small></summary>
             <div className="wb-social-form-grid">
-              <div className="wb-form-field"><label>分享链接（与公众号文章二选一）</label><Input value={postLink} onChange={(e) => { setPostLink(e.target.value); if (e.target.value) setPostArticle(''); }} placeholder="https://example.com/page" /></div>
-              <div className="wb-form-field"><label>公众号文章链接（与分享链接二选一）</label><Input value={postArticle} onChange={(e) => { setPostArticle(e.target.value); if (e.target.value) setPostLink(''); }} placeholder="https://mp.weixin.qq.com/s/..." /></div>
-              <div className="wb-form-field"><label>链接/文章标题（可选）</label><Input value={postTitle} onChange={(e) => setPostTitle(e.target.value)} maxLength={500} /></div>
+              <div className="wb-form-field"><label>分享链接（与公众号文章二选一）</label><BeInput value={postLink} onChange={(e) => { setPostLink(e.target.value); if (e.target.value) setPostArticle(''); }} placeholder="https://example.com/page" /></div>
+              <div className="wb-form-field"><label>公众号文章链接（与分享链接二选一）</label><BeInput value={postArticle} onChange={(e) => { setPostArticle(e.target.value); if (e.target.value) setPostLink(''); }} placeholder="https://mp.weixin.qq.com/s/..." /></div>
+              <div className="wb-form-field"><label>链接/文章标题（可选）</label><BeInput value={postTitle} onChange={(e) => setPostTitle(e.target.value)} maxLength={500} /></div>
             </div>
           </details>
         </div>
-      </Modal>
-      <Modal open={noticesOpen} title="朋友圈互动消息" footer={null} onCancel={() => setNoticesOpen(false)} destroyOnHidden width={520}>
+      </BeModal>
+      <BeModal open={noticesOpen} title="朋友圈互动消息" footer={null} onCancel={() => setNoticesOpen(false)} destroyOnHidden width={520}>
         <div className="wb-social-modal-tools">
-          <Button size="small" onClick={() => {
+          <BeButton size="small" onClick={() => {
             void (async () => {
               try {
                 await api('/api/moments/notices/read', { method: 'POST', body: { accountId } });
@@ -1104,9 +1105,9 @@ function MomentsTab({ accountId, accountWxid, authorId, authorNameHint, onClearA
                 void noticesQuery.refetch();
               } catch (e) { toast.error(err(e)); }
             })();
-          }}>全部标为已读</Button>
+          }}>全部标为已读</BeButton>
         </div>
-        {noticesQuery.isLoading ? <Spin /> : noticesQuery.isError ? <ErrorState error={noticesQuery.error} onRetry={() => void noticesQuery.refetch()} /> : (noticesQuery.data?.items ?? []).length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无互动消息" /> : (
+        {noticesQuery.isLoading ? <BeSpin /> : noticesQuery.isError ? <ErrorState error={noticesQuery.error} onRetry={() => void noticesQuery.refetch()} /> : (noticesQuery.data?.items ?? []).length === 0 ? <BeEmpty description="暂无互动消息" /> : (
           <div className="wb-social-notice-list">
             {(noticesQuery.data?.items ?? []).map((notice: JsonRecord, index: number) => (
               <div className="wb-social-notice-row" key={notice.id || index}>
@@ -1117,7 +1118,7 @@ function MomentsTab({ accountId, accountWxid, authorId, authorNameHint, onClearA
             ))}
           </div>
         )}
-      </Modal>
+      </BeModal>
     </div>
   );
 }
@@ -1240,36 +1241,36 @@ function GroupsTab({ accountId }: { accountId: string }) {
     <div className="wb-social-body">
       <div className="wb-social-toolbar">
         <div className="wb-social-toolbar-left">
-          <Input allowClear className="wb-social-search" prefix={<SearchOutlined />} placeholder="搜索群名称" value={search} onChange={(e) => setSearch(e.target.value)} style={{ width: 260 }} />
+          <BeInput allowClear className="wb-social-search" prefix={<SearchOutlined />} placeholder="搜索群名称" value={search} onChange={(e) => setSearch(e.target.value)} style={{ width: 260 }} />
           <span className="wb-social-count">{groups.length} 个群聊</span>
         </div>
         <div className="wb-social-toolbar-right">
-          <Button icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>创建群聊</Button>
-          <Button loading={syncing} onClick={() => { setSyncing(true); void api('/api/groups/sync', { method: 'POST', body: { accountId } }).then(() => { toast.success('群列表已同步'); refresh(); }).catch((e) => toast.error(err(e))).finally(() => setSyncing(false)); }}>同步群组</Button>
+          <BeButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>创建群聊</BeButton>
+          <BeButton loading={syncing} onClick={() => { setSyncing(true); void api('/api/groups/sync', { method: 'POST', body: { accountId } }).then(() => { toast.success('群列表已同步'); refresh(); }).catch((e) => toast.error(err(e))).finally(() => setSyncing(false)); }}>同步群组</BeButton>
         </div>
       </div>
-      {listQuery.isLoading ? <div className="wb-center-pad"><Spin /></div> : listQuery.isError ? <ErrorState error={listQuery.error} onRetry={() => void listQuery.refetch()} /> : groups.length === 0 ? (
+      {listQuery.isLoading ? <div className="wb-center-pad"><BeSpin /></div> : listQuery.isError ? <ErrorState error={listQuery.error} onRetry={() => void listQuery.refetch()} /> : groups.length === 0 ? (
         <div className="wb-social-empty-state">
           <span className="wb-empty-icon"><TeamOutlined /></span>
           <strong>还没有群聊</strong>
           <span>可以创建一个新群，或从微信同步已有群组。</span>
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>创建群聊</Button>
+          <BeButton type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>创建群聊</BeButton>
         </div>
       ) : (
         <div className="wb-social-split">
           <div className="wb-social-side-list" aria-label="群聊列表">
             {groups.map((group) => (
-              <button type="button" key={group.id} className={`wb-social-side-item${currentId === String(group.id) ? ' active' : ''}`} onClick={() => { setSelectedGroup(String(group.id)); setSettingsOpen(false); }}>
+              <BeButton type="text" key={group.id} className={`wb-social-side-item${currentId === String(group.id) ? ' active' : ''}`} onClick={() => { setSelectedGroup(String(group.id)); setSettingsOpen(false); }}>
                 <EntityAvatar name={groupDisplayName(group)} seed={group.id} size={36} accountId={accountId} kind="group" target={group.id} />
                 <span className="wb-social-side-main">
                   <strong>{groupDisplayName(group)}</strong>
                   <small>{group.announcement ? truncate(String(group.announcement), 26) : '微信群聊'}</small>
                 </span>
-              </button>
+              </BeButton>
             ))}
           </div>
           <div className="wb-social-detail">
-            {!currentId ? <Empty description="选择一个群聊" /> : detailQuery.isLoading ? <Spin /> : detailQuery.isError ? <ErrorState error={detailQuery.error} onRetry={() => void detailQuery.refetch()} /> : (
+            {!currentId ? <BeEmpty description="选择一个群聊" /> : detailQuery.isLoading ? <BeSpin /> : detailQuery.isError ? <ErrorState error={detailQuery.error} onRetry={() => void detailQuery.refetch()} /> : (
               <>
                 <div className="wb-group-head">
                   <div className="wb-group-identity">
@@ -1285,8 +1286,8 @@ function GroupsTab({ accountId }: { accountId: string }) {
                     </div>
                   </div>
                   <div className="wb-social-row-actions">
-                    <Button size="small" icon={<QrcodeOutlined />} onClick={() => void openQr()}>群二维码</Button>
-                    <Button size="small" type="primary" icon={<SettingOutlined />} onClick={openSettings}>群设置</Button>
+                    <BeButton size="small" icon={<QrcodeOutlined />} onClick={() => void openQr()}>群二维码</BeButton>
+                    <BeButton size="small" type="primary" icon={<SettingOutlined />} onClick={openSettings}>群设置</BeButton>
                   </div>
                 </div>
                 {detail.announcement ? <div className="wb-group-announcement"><strong>群公告</strong><div>{detail.announcement}</div></div> : null}
@@ -1294,16 +1295,16 @@ function GroupsTab({ accountId }: { accountId: string }) {
                   <section className="wb-group-section">
                     <div className="wb-group-section-head">
                       <div><strong>群成员</strong><span>{members.length}</span></div>
-                      <Button size="small" icon={<PlusOutlined />} onClick={() => setPrompt({
+                      <BeButton size="small" icon={<PlusOutlined />} onClick={() => setPrompt({
                         title: '添加群成员', label: '成员 wxid（多个用逗号或换行分隔）', placeholder: 'wxid_a, wxid_b', multiline: true, okText: '添加成员',
                         onOk: async (value) => {
                           const ids = value.split(/[\s,，]+/).map((x) => x.trim()).filter(Boolean);
                           if (!ids.length) { toast.warning('请输入成员 wxid'); return; }
                           await callGroup('/members', 'POST', { members: ids, idempotencyKey: uniqId() }, '成员已添加');
                         },
-                      })}>添加成员</Button>
+                      })}>添加成员</BeButton>
                     </div>
-                    {membersQuery.isLoading ? <div className="wb-inline-loading"><Spin size="small" /></div> : members.length === 0 ? <div className="wb-group-empty">暂无成员信息</div> : (
+                    {membersQuery.isLoading ? <div className="wb-inline-loading"><BeSpin size="small" /></div> : members.length === 0 ? <div className="wb-group-empty">暂无成员信息</div> : (
                       <div className="wb-group-member-list">
                         {members.map((member) => {
                           const uid = String(member.username || member.id || member.wxid || '');
@@ -1313,12 +1314,12 @@ function GroupsTab({ accountId }: { accountId: string }) {
                           return (
                             <div className="wb-group-member" key={uid || member.id}>
                               <EntityAvatar name={memberName} seed={uid} size={30} accountId={accountId} kind="contact" target={uid} />
-                              <span className="wb-group-member-name">{memberName}{isAdmin ? <Tag bordered={false} color="gold">{isOwner ? '群主' : '管理员'}</Tag> : null}</span>
+                              <span className="wb-group-member-name">{memberName}{isAdmin ? <BeTag bordered={false} color="gold">{isOwner ? '群主' : '管理员'}</BeTag> : null}</span>
                               <div className="wb-group-member-actions">
                                 {!isOwner ? (isAdmin
-                                  ? <Button size="small" type="text" onClick={() => callGroup(`/admins/${encodeURIComponent(uid)}`, 'DELETE', {}, '已取消管理员')}>取消管理员</Button>
-                                  : <Button size="small" type="text" onClick={() => callGroup('/admins', 'POST', { member: uid }, '已设为管理员')}>设为管理员</Button>) : null}
-                                {!isOwner ? <Popconfirm title="移出这个群成员？" okText="移出" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => callGroup(`/members/${encodeURIComponent(uid)}`, 'DELETE', {}, '成员已移出')}><Button size="small" type="text" danger>移出</Button></Popconfirm> : null}
+                                  ? <BeButton size="small" type="text" onClick={() => callGroup(`/admins/${encodeURIComponent(uid)}`, 'DELETE', {}, '已取消管理员')}>取消管理员</BeButton>
+                                  : <BeButton size="small" type="text" onClick={() => callGroup('/admins', 'POST', { member: uid }, '已设为管理员')}>设为管理员</BeButton>) : null}
+                                {!isOwner ? <BePopconfirm title="移出这个群成员？" okText="移出" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => callGroup(`/members/${encodeURIComponent(uid)}`, 'DELETE', {}, '成员已移出')}><BeButton size="small" type="text" danger>移出</BeButton></BePopconfirm> : null}
                               </div>
                             </div>
                           );
@@ -1329,21 +1330,21 @@ function GroupsTab({ accountId }: { accountId: string }) {
                   <section className="wb-group-section">
                     <div className="wb-group-section-head">
                       <div><strong>置顶消息</strong><span>{pins.length}</span></div>
-                      <Button size="small" icon={<PlusOutlined />} onClick={() => setPrompt({
+                      <BeButton size="small" icon={<PlusOutlined />} onClick={() => setPrompt({
                         title: '置顶一条消息', label: '消息 ID（可在消息页复制）', placeholder: '输入要置顶的消息 ID', okText: '置顶',
                         onOk: async (value) => {
                           if (!value.trim()) { toast.warning('请输入消息 ID'); return; }
                           await callGroup('/pins', 'POST', { messageId: value.trim() }, '消息已置顶');
                         },
-                      })}>添加置顶</Button>
+                      })}>添加置顶</BeButton>
                     </div>
-                    {pinsQuery.isLoading ? <div className="wb-inline-loading"><Spin size="small" /></div> : pins.length === 0 ? (
+                    {pinsQuery.isLoading ? <div className="wb-inline-loading"><BeSpin size="small" /></div> : pins.length === 0 ? (
                       <div className="wb-group-empty"><PushpinOutlined /><span>还没有置顶消息</span></div>
                     ) : pins.map((pin) => (
                       <div className="wb-group-pin" key={pin.id || pin.pinId}>
                         <PushpinOutlined />
                         <span>{pin.text || pin.content || pin.messageId || pin.id || '置顶消息'}</span>
-                        <Button size="small" type="text" danger onClick={() => callGroup(`/pins/${encodeURIComponent(String(pin.id || pin.pinId))}`, 'DELETE', {}, '已取消置顶')}>取消置顶</Button>
+                        <BeButton size="small" type="text" danger onClick={() => callGroup(`/pins/${encodeURIComponent(String(pin.id || pin.pinId))}`, 'DELETE', {}, '已取消置顶')}>取消置顶</BeButton>
                       </div>
                     ))}
                   </section>
@@ -1353,37 +1354,37 @@ function GroupsTab({ accountId }: { accountId: string }) {
           </div>
         </div>
       )}
-      <Modal open={createOpen} title="创建群聊" okText="创建" cancelText="取消" onCancel={() => setCreateOpen(false)} onOk={() => void createGroup()} destroyOnHidden width={480}>
+      <BeModal open={createOpen} title="创建群聊" okText="创建" cancelText="取消" onCancel={() => setCreateOpen(false)} onOk={() => void createGroup()} destroyOnHidden width={480}>
         <div className="wb-social-form-grid">
-          <div className="wb-form-field"><label>群名称（可选）</label><Input value={createName} onChange={(e) => setCreateName(e.target.value)} maxLength={200} placeholder="给新群起个名字" /></div>
-          <div className="wb-form-field"><label>初始成员 wxid（2–40 个，逗号或换行分隔）</label><Input.TextArea value={createMembers} onChange={(e) => setCreateMembers(e.target.value)} rows={4} placeholder="wxid_a, wxid_b" /></div>
+          <div className="wb-form-field"><label>群名称（可选）</label><BeInput value={createName} onChange={(e) => setCreateName(e.target.value)} maxLength={200} placeholder="给新群起个名字" /></div>
+          <div className="wb-form-field"><label>初始成员 wxid（2–40 个，逗号或换行分隔）</label><BeTextArea value={createMembers} onChange={(e) => setCreateMembers(e.target.value)} rows={4} placeholder="wxid_a, wxid_b" /></div>
         </div>
-      </Modal>
-      <Modal open={settingsOpen} title="群设置" onCancel={() => setSettingsOpen(false)} destroyOnHidden width={540}
+      </BeModal>
+      <BeModal open={settingsOpen} title="群设置" onCancel={() => setSettingsOpen(false)} destroyOnHidden width={540}
         footer={(
           <div className="wb-group-settings-footer">
-            <Popconfirm title="退出这个群聊？" description="微信端会退出群聊，本地保留历史。" okText="退群" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => { setSettingsOpen(false); void callGroup('/leave', 'POST', { idempotencyKey: uniqId() }, '已退出群聊'); }}>
-              <Button danger>退出群聊</Button>
-            </Popconfirm>
+            <BePopconfirm title="退出这个群聊？" description="微信端会退出群聊，本地保留历史。" okText="退群" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => { setSettingsOpen(false); void callGroup('/leave', 'POST', { idempotencyKey: uniqId() }, '已退出群聊'); }}>
+              <BeButton danger>退出群聊</BeButton>
+            </BePopconfirm>
             <span className="wb-group-settings-actions">
-              <Button onClick={() => setSettingsOpen(false)}>取消</Button>
-              <Button type="primary" loading={savingSettings} onClick={() => void saveSettings()}>保存设置</Button>
+              <BeButton onClick={() => setSettingsOpen(false)}>取消</BeButton>
+              <BeButton type="primary" loading={savingSettings} onClick={() => void saveSettings()}>保存设置</BeButton>
             </span>
           </div>
         )}>
         <div className="wb-group-settings-body">
-          <div className="wb-form-field"><label>群名称</label><Input value={settingsDraft.name} onChange={(e) => setSettingsDraft((draft) => ({ ...draft, name: e.target.value }))} maxLength={200} placeholder="群聊名称" /></div>
+          <div className="wb-form-field"><label>群名称</label><BeInput value={settingsDraft.name} onChange={(e) => setSettingsDraft((draft) => ({ ...draft, name: e.target.value }))} maxLength={200} placeholder="群聊名称" /></div>
           <div className="wb-group-settings-grid">
-            <div className="wb-form-field"><label>我的群昵称</label><Input value={settingsDraft.myName} onChange={(e) => setSettingsDraft((draft) => ({ ...draft, myName: e.target.value }))} maxLength={200} placeholder="在本群显示的名字" /></div>
-            <div className="wb-form-field"><label>群备注</label><Input value={settingsDraft.remark} onChange={(e) => setSettingsDraft((draft) => ({ ...draft, remark: e.target.value }))} maxLength={200} placeholder="仅自己可见" /></div>
+            <div className="wb-form-field"><label>我的群昵称</label><BeInput value={settingsDraft.myName} onChange={(e) => setSettingsDraft((draft) => ({ ...draft, myName: e.target.value }))} maxLength={200} placeholder="在本群显示的名字" /></div>
+            <div className="wb-form-field"><label>群备注</label><BeInput value={settingsDraft.remark} onChange={(e) => setSettingsDraft((draft) => ({ ...draft, remark: e.target.value }))} maxLength={200} placeholder="仅自己可见" /></div>
           </div>
-          <div className="wb-form-field"><label>群公告</label><Input.TextArea value={settingsDraft.announcement} onChange={(e) => setSettingsDraft((draft) => ({ ...draft, announcement: e.target.value }))} rows={3} maxLength={2000} placeholder="填写后会发布为新的群公告；清空保存则清除公告" /></div>
+          <div className="wb-form-field"><label>群公告</label><BeTextArea value={settingsDraft.announcement} onChange={(e) => setSettingsDraft((draft) => ({ ...draft, announcement: e.target.value }))} rows={3} maxLength={2000} placeholder="填写后会发布为新的群公告；清空保存则清除公告" /></div>
           <div className="wb-social-switch-list">
-            <label><span><strong>入群审批</strong><small>新成员加入时需要管理员确认</small></span><Switch checked={settingsDraft.joinApproval} onChange={(value) => setSettingsDraft((draft) => ({ ...draft, joinApproval: value }))} /></label>
-            <label><span><strong>保存到通讯录</strong><small>在通讯录的群聊中显示这个群</small></span><Switch checked={settingsDraft.savedToContacts} onChange={(value) => setSettingsDraft((draft) => ({ ...draft, savedToContacts: value }))} /></label>
+            <label><span><strong>入群审批</strong><small>新成员加入时需要管理员确认</small></span><BeSwitch checked={settingsDraft.joinApproval} onChange={(value) => setSettingsDraft((draft) => ({ ...draft, joinApproval: value }))} /></label>
+            <label><span><strong>保存到通讯录</strong><small>在通讯录的群聊中显示这个群</small></span><BeSwitch checked={settingsDraft.savedToContacts} onChange={(value) => setSettingsDraft((draft) => ({ ...draft, savedToContacts: value }))} /></label>
           </div>
         </div>
-      </Modal>
+      </BeModal>
       <PromptModal state={prompt} onClose={() => setPrompt(null)} />
     </div>
   );
