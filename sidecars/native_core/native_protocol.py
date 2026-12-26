@@ -299,7 +299,7 @@ READ_ACTIONS = {
     "favorites": ("list", "get", "tags", "article", "media"),
     "transfers": ("list",),
     "miniprogram": ("info",),
-    "messages": ("transcribe", "translate", "article", "reminders"),
+    "messages": ("transcribe", "article", "reminders"),
     "account-operations": ("get",),
 }
 

@@ -1031,7 +1031,8 @@ class NativeProtocolExtensionTest(unittest.TestCase):
         self.assertIn("set-tags", caps["writes"]["favorites"])
         self.assertIn("add-text", caps["writes"]["favorites"])
         self.assertIn("media", caps["domains"]["favorites"])
-        self.assertEqual(caps["domains"]["messages"], ["transcribe", "translate", "article", "reminders"])
+        self.assertEqual(caps["domains"]["messages"], ["transcribe", "article", "reminders"])
+        self.assertIn("translate", caps["writes"]["messages"])
         self.assertIn("reminder-add", caps["writes"]["messages"])
         self.assertNotIn("accept", caps["domains"].get("transfers", []))
 
