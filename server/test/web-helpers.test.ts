@@ -25,6 +25,8 @@ test('Web 错误归一化：嵌套 JSON/daemon 前缀/裸错误码均转可读�
   assert.equal(errorMessage(new Error(raw)), '这条分享不含可读取的公众号文章，请直接打开原链接');
   assert.equal(errorMessage(new ApiError('请求失败（HTTP 500）', 500, 'http_error')), '请求失败（HTTP 500）');
   assert.equal(errorMessage({ error: { code: 'article_link_required', message: raw } }), '这条分享不含可读取的公众号文章，请直接打开原链接');
+  assert.equal(errorMessage(new Error('daemon request failed (409 Conflict): ' + raw)), '这条分享不含可读取的公众号文章，请直接打开原链接');
+  assert.equal(errorMessage({ error: { code: 'unknown', message: 'daemon request failed (422): ' + raw } }), '这条分享不含可读取的公众号文章，请直接打开原链接');
   assert.doesNotMatch(errorMessage({ error: { code: 'not_authenticated' } }), /\{/);
   const rawBody = JSON.stringify({ error: { code: 'article_link_required', message: 'daemon request failed (409 Conflict): article_link_required' } });
   const response = await responseErrorMessage(new Response(rawBody, { status: 409, headers: { 'content-type': 'application/json' } }));

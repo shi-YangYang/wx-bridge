@@ -40,8 +40,13 @@ function normalizeErrorFields(rawMessage: unknown, rawCode: unknown): RawErrorFi
     : rawMessage && typeof rawMessage === 'object'
       ? JSON.stringify(rawMessage)
       : '';
-  for (let depth = 0; depth < 3; depth += 1) {
+  for (let depth = 0; depth < 4; depth += 1) {
     const trimmed = message.trim();
+    const prefixed = /^daemon request failed \([^)]*\):\s*/i.exec(trimmed);
+    if (prefixed) {
+      message = trimmed.slice(prefixed[0].length);
+      continue;
+    }
     if (!trimmed.startsWith('{')) break;
     const parsed = parseObject(trimmed);
     const inner = parsed?.error && typeof parsed.error === 'object' && !Array.isArray(parsed.error)
