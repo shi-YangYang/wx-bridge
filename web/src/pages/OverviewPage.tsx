@@ -211,7 +211,6 @@ function OverviewContent({ accountId }: { accountId: string }) {
                       <div className="wb-mini-body">
                         <div className="wb-mini-title">{messageName(item)}</div>
                         <div className="wb-mini-sub">
-                          {isOutgoingMessage(item) ? '发出：' : ''}
                           {truncate(item.content, 46)}
                         </div>
                       </div>

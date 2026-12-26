@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 function formatVideoTime(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return '0:00';
@@ -69,8 +69,17 @@ function FullscreenGlyph({ active }: { active: boolean }) {
   );
 }
 
+interface VideoPlayerProps {
+  src: string;
+  poster?: string;
+  className?: string;
+  ariaLabel?: string;
+  /** 自定义失败态；未提供时显示默认“[视频] 点击打开”。 */
+  fallback?: ReactNode;
+}
+
 /** 仿微信视频消息：无原生 controls，圆角缩略图 + 居中播放 + 悬停显示自定义控制条。 */
-export function VideoPlayer({ src }: { src: string }) {
+export function VideoPlayer({ src, poster, className, ariaLabel = '视频消息', fallback }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [playing, setPlaying] = useState(false);
@@ -88,6 +97,7 @@ export function VideoPlayer({ src }: { src: string }) {
   }, []);
 
   if (failed) {
+    if (fallback !== undefined) return <>{fallback}</>;
     return (
       <div className="wb-media-fallback">
         <a href={src} target="_blank" rel="noreferrer">[视频] 点击打开</a>
@@ -142,15 +152,16 @@ export function VideoPlayer({ src }: { src: string }) {
   return (
     <div
       ref={containerRef}
-      className={`wb-video-player ${playing ? 'is-playing' : ''}`}
+      className={`wb-video-player ${playing ? 'is-playing' : ''}${className ? ` ${className}` : ''}`}
       role="group"
-      aria-label="视频消息"
+      aria-label={ariaLabel}
       onClick={(event) => event.stopPropagation()}
     >
       <video
         ref={videoRef}
         className="wb-video-el"
         src={src}
+        poster={poster}
         playsInline
         preload="metadata"
         onClick={toggle}

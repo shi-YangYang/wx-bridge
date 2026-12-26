@@ -600,7 +600,6 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                         <span className="wb-conv-time">{formatRelative(item.lastAt)}</span>
                       </span>
                       <span className="wb-conv-last" style={{ display: 'block' }}>
-                        {isOutgoingMessage(item.lastMessage) ? '我：' : ''}
                         <WeChatEmojiText text={conversationPreview(item.lastMessage)} />
                       </span>
                     </span>
