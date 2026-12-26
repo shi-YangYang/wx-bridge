@@ -114,6 +114,86 @@ export const governorLimitsSchema: z.ZodType<GovernorLimits> = z.object({
   }),
 });
 
+/**
+ * 面向普通用户的自动保护设置：只暴露与安全习惯相关的开关/时长，
+ * 不暴露配额与发送频率。未配置时使用内建默认值；保存时合并进完整限额。
+ */
+export const protectionSettingsSchema = z.object({
+  quietHours: z.object({
+    enabled: z.boolean(),
+    start: timeString,
+    end: timeString,
+  }).strict(),
+  duplicateGuard: z.object({
+    enabled: z.boolean(),
+    windowMinutes: z.number().int().min(1).max(1440),
+  }).strict(),
+  broadcastGuard: z.object({
+    enabled: z.boolean(),
+    conversations: z.number().int().min(2).max(50),
+    windowMinutes: z.number().int().min(1).max(1440),
+  }).strict(),
+  requireMention: z.boolean(),
+}).strict().superRefine((value, ctx) => {
+  if (value.quietHours.enabled && value.quietHours.start === value.quietHours.end) {
+    ctx.addIssue({ code: 'custom', path: ['quietHours'], message: '免打扰开始时间与结束时间不能相同' });
+  }
+});
+
+export type ProtectionSettings = z.infer<typeof protectionSettingsSchema>;
+
+const QUIET_DEFAULT_START = '23:00';
+const QUIET_DEFAULT_END = '07:30';
+
+/** 从完整限额投影出可编辑的保护设置；禁用时展示默认时段/时长，便于重新开启。 */
+export function protectionSettingsFromLimits(limits: GovernorLimits): ProtectionSettings {
+  const quietEnabled = limits.window.quietStart !== limits.window.quietEnd;
+  return {
+    quietHours: {
+      enabled: quietEnabled,
+      start: quietEnabled ? limits.window.quietStart : QUIET_DEFAULT_START,
+      end: quietEnabled ? limits.window.quietEnd : QUIET_DEFAULT_END,
+    },
+    duplicateGuard: {
+      enabled: limits.content.duplicateWindowMs > 0,
+      windowMinutes: limits.content.duplicateWindowMs > 0 ? Math.max(1, Math.round(limits.content.duplicateWindowMs / 60_000)) : 10,
+    },
+    broadcastGuard: {
+      enabled: limits.content.broadcastWindowMs > 0,
+      conversations: Math.max(2, limits.content.broadcastDistinctConversations),
+      windowMinutes: limits.content.broadcastWindowMs > 0 ? Math.max(1, Math.round(limits.content.broadcastWindowMs / 60_000)) : 10,
+    },
+    requireMention: limits.group.requireMention,
+  };
+}
+
+/** 内建保护默认值（其余配额/节奏字段不对外展示，也不会被本函数改动）。 */
+export function defaultProtectionSettings(timezone: string): ProtectionSettings {
+  return protectionSettingsFromLimits(getProfileLimits('balanced', timezone));
+}
+
+/** 把保护设置合并进完整限额；关闭保护时用 0 窗口/同一免打扰起止表示不启用。 */
+export function applyProtectionSettings(limits: GovernorLimits, settings: ProtectionSettings): GovernorLimits {
+  const next: GovernorLimits = {
+    ...limits,
+    window: { ...limits.window },
+    content: { ...limits.content },
+    group: { ...limits.group },
+  };
+  if (settings.quietHours.enabled) {
+    next.window.quietStart = settings.quietHours.start;
+    next.window.quietEnd = settings.quietHours.end;
+  } else {
+    next.window.quietStart = '00:00';
+    next.window.quietEnd = '00:00';
+  }
+  next.content.duplicateWindowMs = settings.duplicateGuard.enabled ? settings.duplicateGuard.windowMinutes * 60_000 : 0;
+  next.content.broadcastWindowMs = settings.broadcastGuard.enabled ? settings.broadcastGuard.windowMinutes * 60_000 : 0;
+  next.content.broadcastDistinctConversations = settings.broadcastGuard.conversations;
+  next.group.requireMention = settings.requireMention;
+  return next;
+}
+
 export const governorSettingsSchema = z.union([
   z.object({ profile: z.enum(BUILTIN_PROFILES) }).strict(),
   z.object({ profile: z.literal('custom'), limits: governorLimitsSchema }).strict(),

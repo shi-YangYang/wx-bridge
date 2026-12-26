@@ -13,7 +13,7 @@ import type {
   RiskSignalType,
 } from '../domain/types.js';
 import type { Db } from '../db/index.js';
-import { effectiveLimits, getProfileLimits, warmupInfo, type WarmupInfo } from '../governor/profiles.js';
+import { applyProtectionSettings, defaultProtectionSettings, effectiveLimits, getProfileLimits, protectionSettingsFromLimits, warmupInfo, type ProtectionSettings, type WarmupInfo } from '../governor/profiles.js';
 import type { EventBus } from './events.js';
 import { mapAccount, mapContact, mapRiskEvent, type Row } from './mappers.js';
 
@@ -127,6 +127,25 @@ export class AccountService {
     const account = this.get(id);
     this.events.emit('account', { account: this.publicView(account) });
     return account;
+  }
+
+  /** 读取可配置的自动保护设置及内建默认值。 */
+  protectionSettings(id: string): { protections: ProtectionSettings; defaults: ProtectionSettings } {
+    const account = this.get(id);
+    const limits = effectiveLimits(account, this.config.timezone);
+    return {
+      protections: protectionSettingsFromLimits(limits),
+      defaults: defaultProtectionSettings(this.config.timezone),
+    };
+  }
+
+  /** 保存自动保护设置：保留现有节奏/配额等内部字段，仅覆盖保护相关配置。 */
+  setProtections(id: string, settings: ProtectionSettings): { account: Account; protections: ProtectionSettings; defaults: ProtectionSettings } {
+    const account = this.get(id);
+    const limits = effectiveLimits(account, this.config.timezone);
+    const nextLimits = applyProtectionSettings(limits, settings);
+    const updated = this.setGovernor(id, { profile: 'custom', limits: nextLimits });
+    return { account: updated, ...this.protectionSettings(id) };
   }
 
   setEnabled(id: string, enabled: boolean): Account {

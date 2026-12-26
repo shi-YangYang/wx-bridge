@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { Bridge } from '../bridge.js';
 import type { Account } from '../domain/types.js';
-import { governorSettingsSchema } from '../governor/profiles.js';
+import { governorSettingsSchema, protectionSettingsSchema } from '../governor/profiles.js';
 import { unprocessable } from '../domain/errors.js';
 import type { LocalLoginService } from '../services/local-login.js';
 import { parseBody, queryInt } from './helpers.js';
@@ -111,6 +111,18 @@ export function registerAccountRoutes(app: FastifyInstance, bridge: Bridge, loca
       account: view(account),
       governor: { ...bridge.accounts.governorSnapshot(account), usage: bridge.insights.usageOf(account) },
     };
+  });
+
+  app.get('/api/accounts/:id/protections', async (request) => {
+    const { id } = request.params as { id: string };
+    return bridge.accounts.protectionSettings(id);
+  });
+
+  app.put('/api/accounts/:id/protections', async (request) => {
+    const { id } = request.params as { id: string };
+    const body = parseBody(protectionSettingsSchema, request.body);
+    const updated = bridge.accounts.setProtections(id, body);
+    return { ...updated, account: view(updated.account) };
   });
 
   app.get('/api/accounts/:id/risk-events', async (request) => {
