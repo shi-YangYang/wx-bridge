@@ -11,6 +11,7 @@ import { EmptyState, ErrorState, EntityAvatar, NoAccountState } from '@/componen
 import { PageActions } from '@/components/PageChrome';
 import { ChatComposer } from '@/components/ChatComposer';
 import { VideoPlayer } from '@/components/VideoPlayer';
+import { useImagePreview } from '@/components/ImagePreview';
 import { WeChatEmojiText } from '@/components/WeChatEmoji';
 
 const KIND_LABEL: Record<string, string> = {
@@ -48,6 +49,7 @@ interface ChatHistoryInfo {
 /** 表情包/历史未知附件的内联展示：先按图片解码，失败后尝试 MP4 动图，再回退为文字链接。 */
 function InlineMedia({ message, label }: { message: Message; label: string }) {
   const [mode, setMode] = useState<'image' | 'video' | 'failed'>('image');
+  const { openImage } = useImagePreview();
   const url = `/api/messages/${encodeURIComponent(message.id)}/media`;
   if (mode === 'failed') {
     return (
@@ -71,23 +73,44 @@ function InlineMedia({ message, label }: { message: Message; label: string }) {
     );
   }
   return (
-    <img
-      className="wb-sticker-image"
-      src={url}
-      alt={label}
-      loading="lazy"
-      draggable={false}
-      onError={() => setMode('video')}
-    />
+    <button
+      type="button"
+      className="wb-inline-media-trigger"
+      title="查看图片"
+      aria-label={`查看${label}大图`}
+      onClick={(event) => {
+        const image = event.currentTarget.querySelector('img');
+        openImage(url, label, { width: image?.naturalWidth, height: image?.naturalHeight, caption: label });
+      }}
+    >
+      <img
+        className="wb-sticker-image"
+        src={url}
+        alt={label}
+        loading="lazy"
+        draggable={false}
+        onError={() => setMode('video')}
+      />
+    </button>
   );
 }
 
 function MessageImage({ message }: { message: Message }) {
   const [failed, setFailed] = useState(false);
+  const { openImage } = useImagePreview();
   if (failed) return <div>[图片]</div>;
   const url = `/api/messages/${encodeURIComponent(message.id)}/media`;
   return (
-    <a href={url} target="_blank" rel="noreferrer" title="查看原图" className="wb-media-link">
+    <button
+      type="button"
+      title="查看图片"
+      aria-label="查看图片大图"
+      className="wb-media-link"
+      onClick={(event) => {
+        const image = event.currentTarget.querySelector('img');
+        openImage(url, '图片消息', { width: image?.naturalWidth, height: image?.naturalHeight });
+      }}
+    >
       <img
         src={url}
         alt="图片消息"
@@ -96,7 +119,7 @@ function MessageImage({ message }: { message: Message }) {
         className="wb-media-image"
         onError={() => setFailed(true)}
       />
-    </a>
+    </button>
   );
 }
 

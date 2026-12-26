@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { test } from 'node:test';
-import { FakeSidecar, createTestApp, tick, waitFor } from './helpers.js';
+import { FakeSidecar, createTestApp, enableAutoReplyConversations, tick, waitFor } from './helpers.js';
 
 test('表情包与扩展协议：sticker 入站/预览、列表/预览/发送、引用提及、会话状态、群成员、撤回与 Agent 工具', async () => {
   const sidecar = await FakeSidecar.start();
@@ -330,8 +330,9 @@ test('表情包与扩展协议：sticker 入站/预览、列表/预览/发送、
     assert.equal(recallTool.json().result.toolCalls[0].ok, true);
     assert.equal(protocolCalls.filter((call) => call.path === '/messages/recall').length, 2);
 
-    // 默认自动回复开启时，新入站表情包也会触发 Agent（附件保存到 inbox 后生成受治理回复）
+    // 显式开启该会话的自动回复后，新入站表情包会触发 Agent（附件保存到 inbox 后生成受治理回复）
     assert.equal((await ctx.api('PUT', '/api/agent/settings', { autoReply: true })).statusCode, 200);
+    enableAutoReplyConversations(ctx, accountId, 'wxid_sticker_auto');
     sidecar.emit('message', {
       conversationId: 'wxid_sticker_auto', conversationName: '表情好友', conversationType: 'private',
       senderId: 'wxid_sticker_auto', senderName: '表情好友', kind: 'sticker', content: '[表情]', externalId: 'sc_sticker_2',

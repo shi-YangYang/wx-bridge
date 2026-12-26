@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { migrate } from '../src/db/index.js';
 import { MIGRATIONS } from '../src/db/migrations.js';
 
-test('迁移 v7-v14：从 v6 重建 outbox 保留历史记录并允许 sticker/voice/video；messages 增加媒体/role/meta 字段；新增会话回复策略表', () => {
+test('迁移 v7-v15：从 v6 重建 outbox 保留历史记录并允许 sticker/voice/video；messages 增加媒体/role/meta 字段；新增会话回复策略表', () => {
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
   for (let index = 0; index < 6; index += 1) db.exec(MIGRATIONS[index]);
@@ -18,7 +18,7 @@ test('迁移 v7-v14：从 v6 重建 outbox 保留历史记录并允许 sticker/v
   `).run('out_old', 'acc_migrate', 'wxid_old', '历史文本', 1000, 1000, 'old-key', '{"old":true}', 1000, 1005, 1005);
 
   migrate(db);
-  assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 14);
+  assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 15);
   const messageColumns = (db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>).map((column) => column.name);
   assert.equal(messageColumns.includes('media_path'), true);
   assert.equal(messageColumns.includes('role'), true);
@@ -68,5 +68,35 @@ test('迁移 v7-v14：从 v6 重建 outbox 保留历史记录并允许 sticker/v
       VALUES ('out_dup', 'acc_migrate', 'wxid_old', 'text', '重复键', 'api', 5, 'pending', 2000, 2000, 'old-key', 2000, 2000)
     `).run();
   }, /UNIQUE constraint failed/);
+  // v15：新会话首条消息默认写入关闭策略；该会话后续消息与迁移前已有会话不被强制覆盖。
+  assert.ok(MIGRATIONS.at(-1)?.includes('trg_messages_new_conversation_reply_off'));
+  db.prepare('INSERT INTO accounts (id, name, adapter, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+    .run('acc_new', '新会话账号', 'mock', 3000, 3000);
+  db.prepare(`
+    INSERT INTO messages (id, account_id, conversation_id, sender_id, direction, kind, content, created_at)
+    VALUES ('m_new_1', 'acc_new', 'room_new', 'u1', 'in', 'text', '第一条', 3001)
+  `).run();
+  const mode = (accountId: string, conversationId: string) => (db.prepare(
+    'SELECT mode FROM agent_reply_overrides WHERE account_id = ? AND conversation_id = ?',
+  ).get(accountId, conversationId) as { mode?: string } | undefined)?.mode;
+  assert.equal(mode('acc_new', 'room_new'), 'off');
+  db.prepare("UPDATE agent_reply_overrides SET mode = 'on' WHERE account_id = 'acc_new' AND conversation_id = 'room_new'").run();
+  db.prepare(`
+    INSERT INTO messages (id, account_id, conversation_id, sender_id, direction, kind, content, created_at)
+    VALUES ('m_new_2', 'acc_new', 'room_new', 'u1', 'in', 'text', '第二条', 3002)
+  `).run();
+  assert.equal(mode('acc_new', 'room_new'), 'on');
+  // 显式跟随后再收到新消息不会重新写入 off；只有首次出现的新会话才默认关闭。
+  db.prepare("DELETE FROM agent_reply_overrides WHERE account_id = 'acc_new' AND conversation_id = 'room_new'").run();
+  db.prepare(`
+    INSERT INTO messages (id, account_id, conversation_id, sender_id, direction, kind, content, created_at)
+    VALUES ('m_new_3', 'acc_new', 'room_new', 'u1', 'in', 'text', '第三条', 3003)
+  `).run();
+  assert.equal(mode('acc_new', 'room_new'), undefined);
+  db.prepare(`
+    INSERT INTO messages (id, account_id, conversation_id, sender_id, direction, kind, content, created_at)
+    VALUES ('m_new_group', 'acc_new', 'room_group_new@chatroom', 'u2', 'in', 'text', '新群', 3004)
+  `).run();
+  assert.equal(mode('acc_new', 'room_group_new@chatroom'), 'off');
   db.close();
 });

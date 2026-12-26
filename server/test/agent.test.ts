@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
-import { createMockAccount, createTestApp } from './helpers.js';
+import { createMockAccount, createTestApp, enableAutoReplyConversations } from './helpers.js';
 
 test('Agent 服务端运行时：入站触发 mock LLM，工具调用、会话持久化、规则/命令优先级与群聊默认接入', async () => {
   const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
   try {
     const account = await createMockAccount(ctx, { profile: 'balanced' });
+    enableAutoReplyConversations(ctx, account.id, 'wxid_friend', 'room@chatroom');
     const fallback = await ctx.api('POST', '/api/rules', {
       name: '规则兜底',
       priority: 100,
@@ -242,6 +243,7 @@ test('wx-bridge 能力工具：发送、会话/消息查询、画像读取与更
   const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
   try {
     const account = await createMockAccount(ctx, { profile: 'balanced' });
+    enableAutoReplyConversations(ctx, account.id, 'wxid_friend');
     let seq = 0;
     const send = async (content: string) => {
       await ctx.api('POST', `/api/dev/accounts/${account.id}/inbound`, {
@@ -356,6 +358,7 @@ test('Agent 发送者白名单：未列入的 wxid 不入队，命中白名单�
   });
   try {
     const account = await createMockAccount(ctx, { profile: 'balanced' });
+    enableAutoReplyConversations(ctx, account.id, 'wxid_other', 'wxid_allowed');
     let seq = 0;
     const send = async (senderId: string) => {
       await ctx.api('POST', `/api/dev/accounts/${account.id}/inbound`, {
@@ -386,6 +389,7 @@ test('Agent runs API：按账号/会话过滤，返回状态、回复、steps �
   const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
   try {
     const account = await createMockAccount(ctx, { profile: 'balanced' });
+    enableAutoReplyConversations(ctx, account.id, 'wxid_runs_a');
     const first = await ctx.api('POST', '/api/dev/accounts/' + account.id + '/inbound', {
       conversationId: 'wxid_runs_a',
       conversationType: 'private',

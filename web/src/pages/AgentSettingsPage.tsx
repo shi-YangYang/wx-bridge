@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Button, Input, InputNumber, Spin } from 'antd';
-import { ArrowRightOutlined, PoweroffOutlined, RobotOutlined } from '@ant-design/icons';
+import { App, Button, Input, InputNumber, Popconfirm, Spin, Switch, Tooltip } from 'antd';
+import { ArrowRightOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import type { AgentSettingsResponse, AgentToolsResponse } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
@@ -37,12 +37,11 @@ export function AgentSettingsPage() {
   if (!selectedId) {
     return <NoAccountState />;
   }
-  return <AgentSettingsContent key={selectedId} accountId={selectedId} />;
+  return <AgentSettingsContent />;
 }
 
-function AgentSettingsContent({ accountId }: { accountId: string }) {
+function AgentSettingsContent() {
   const { message: toast } = App.useApp();
-  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [form, setForm] = useState<SettingsForm>(DEFAULT_FORM);
   const hydratedRef = useRef(false);
@@ -59,21 +58,24 @@ function AgentSettingsContent({ accountId }: { accountId: string }) {
     }
   }, [settingsQuery.data]);
 
-  const provider = settingsQuery.data?.provider;
-  const autoReply = settingsQuery.data?.autoReply ?? true;
-  const available = Boolean(settingsQuery.data?.available);
+  const loaded = Boolean(settingsQuery.data) && !settingsQuery.isError;
+  const data = settingsQuery.data;
+  const provider = data?.provider;
+  const autoReply = Boolean(data?.autoReply);
+  const available = Boolean(data?.available);
 
   const savedForm = useMemo<SettingsForm>(
     () => (settingsQuery.data ? toForm(settingsQuery.data) : DEFAULT_FORM),
     [settingsQuery.data],
   );
   const dirty = useMemo(
-    () =>
+    () => loaded && (
       form.systemPrompt !== savedForm.systemPrompt ||
       form.temperature !== savedForm.temperature ||
       form.maxSteps !== savedForm.maxSteps ||
-      form.historyLimit !== savedForm.historyLimit,
-    [form, savedForm],
+      form.historyLimit !== savedForm.historyLimit
+    ),
+    [form, loaded, savedForm],
   );
 
   const autoReplyMutation = useMutation({
@@ -81,11 +83,11 @@ function AgentSettingsContent({ accountId }: { accountId: string }) {
       method: 'PUT',
       body: { autoReply: enabled },
     }),
-    onSuccess: (data) => {
-      queryClient.setQueryData<AgentSettingsResponse>(['agent', 'settings'], data);
-      queryClient.setQueryData<AgentToolsResponse>(['agent', 'tools'], (old) => (old ? { ...old, autoReply: data.autoReply } : old));
+    onSuccess: (next) => {
+      queryClient.setQueryData<AgentSettingsResponse>(['agent', 'settings'], next);
+      queryClient.setQueryData<AgentToolsResponse>(['agent', 'tools'], (old) => (old ? { ...old, autoReply: next.autoReply } : old));
       void queryClient.invalidateQueries({ queryKey: ['agent', 'conversation-replies'] });
-      toast.success(data.autoReply ? '全局默认自动回复已开启' : '全局默认自动回复已关闭');
+      toast.success(next.autoReply ? '自动回复已开启' : '自动回复已关闭');
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
@@ -95,203 +97,252 @@ function AgentSettingsContent({ accountId }: { accountId: string }) {
       method: 'PUT',
       body: payload,
     }),
-    onSuccess: (data) => {
-      queryClient.setQueryData<AgentSettingsResponse>(['agent', 'settings'], data);
-      queryClient.setQueryData<AgentToolsResponse>(['agent', 'tools'], (old) => (old ? { ...old, autoReply: data.autoReply } : old));
-      setForm(toForm(data));
-      toast.success('自定义设置已保存，将在下一次 Agent 运行时生效');
+    onSuccess: (next) => {
+      queryClient.setQueryData<AgentSettingsResponse>(['agent', 'settings'], next);
+      queryClient.setQueryData<AgentToolsResponse>(['agent', 'tools'], (old) => (old ? { ...old, autoReply: next.autoReply } : old));
+      setForm(toForm(next));
+      toast.success('已保存，将在下一次 Agent 运行时生效');
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
 
   const resetForm = () => setForm(savedForm);
 
+  // 未保存的模型设置：刷新/关闭页面走原生提示，站内链接在捕获阶段确认，避免静默丢失长提示词。
+  useEffect(() => {
+    if (!dirty) return undefined;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    const handleDocumentClick = (event: MouseEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      ) return;
+      const target = event.target instanceof Element ? event.target.closest('a[href]') : null;
+      if (!target || target.hasAttribute('download')) return;
+      const linkTarget = target.getAttribute('target');
+      if (linkTarget && linkTarget !== '_self') return;
+      const url = new URL((target as HTMLAnchorElement).href, window.location.href);
+      if (url.origin !== window.location.origin) return;
+      if (
+        url.pathname === window.location.pathname &&
+        url.search === window.location.search &&
+        url.hash === window.location.hash
+      ) return;
+      if (!window.confirm('有未保存的修改，离开后将丢失。确定离开？')) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    document.addEventListener('click', handleDocumentClick, true);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      document.removeEventListener('click', handleDocumentClick, true);
+    };
+  }, [dirty]);
+
+  const saveForm = () => {
+    if (!dirty || settingsMutation.isPending) return;
+    settingsMutation.mutate({
+      systemPrompt: form.systemPrompt.trim(),
+      temperature: form.temperature,
+      maxSteps: Math.round(form.maxSteps),
+      historyLimit: Math.round(form.historyLimit),
+    });
+  };
+
+  const statusText = available
+    ? 'Agent 可用'
+    : data?.configured
+      ? 'Agent 不可用'
+      : 'Agent 未启用';
+  const unavailableHint = data?.configured
+    ? 'Agent 暂不可用，请检查服务端模型配置。仍可提前保存这里的设置。'
+    : 'Agent 尚未启用，请先在服务端启用并配置模型。仍可提前保存这里的设置。';
+
   return (
     <>
-      <PageActions>
-        <Button onClick={() => navigate('/messages')}>返回消息</Button>
-      </PageActions>
+      {dirty && loaded ? (
+        <PageActions>
+          <span className="wb-agent-unsaved">未保存</span>
+          <Popconfirm
+            title="放弃未保存的修改？"
+            description="放弃后恢复为上次保存的内容。"
+            okText="放弃修改"
+            cancelText="继续编辑"
+            disabled={settingsMutation.isPending}
+            onConfirm={resetForm}
+          >
+            <Button autoInsertSpace={false} disabled={settingsMutation.isPending}>放弃</Button>
+          </Popconfirm>
+          <Button type="primary" loading={settingsMutation.isPending} onClick={saveForm}>
+            保存修改
+          </Button>
+        </PageActions>
+      ) : null}
 
-      <div className="wb-settings-workspace">
-        <aside className="wb-settings-aside">
-          <div className="wb-settings-aside-mark"><RobotOutlined /></div>
-          <div className="wb-settings-aside-eyebrow">Agent configuration</div>
-          <h2 className="wb-settings-aside-title">行为与模型</h2>
-          <p className="wb-settings-aside-desc">集中管理默认回复策略与模型行为，修改将在下一次 Agent 运行时生效。</p>
-          <dl className="wb-settings-facts">
-            <div>
-              <dt>运行状态</dt>
-              <dd><i className={`wb-settings-fact-dot ${available ? 'on' : ''}`} />{settingsQuery.isLoading ? '连接中' : available ? 'Agent 在线' : 'Agent 未启用'}</dd>
-            </div>
-            <div><dt>Provider</dt><dd title={provider?.name || ''}>{provider?.name || '—'}</dd></div>
-            <div><dt>Model</dt><dd title={provider?.model || ''}>{provider?.model || '—'}</dd></div>
-          </dl>
-          <nav className="wb-settings-anchors" aria-label="设置分区">
-            <a href="#agent-reply">自动回复</a>
-            <a href="#agent-custom">对话自定义</a>
-            <Link to="/reply-settings" className="wb-settings-aside-link">按会话回复管理 <ArrowRightOutlined /></Link>
-          </nav>
-        </aside>
-
-        <div className="wb-stack wb-settings-content">
-          {settingsQuery.isSuccess && !available ? (
-            <div className="wb-agent-settings-warning">Agent 当前未启用，请先在服务端配置模型后重试。</div>
-          ) : null}
-
+      <div className="wb-settings-page">
+        {settingsQuery.isLoading ? (
+          <div className="wb-settings-state"><Spin /></div>
+        ) : settingsQuery.isError || !data ? (
+          <div className="wb-settings-state">
+            <ErrorState error={settingsQuery.error} onRetry={() => void settingsQuery.refetch()} />
+          </div>
+        ) : (
           <div className="wb-settings-canvas">
-            <section id="agent-reply" className="wb-settings-section">
-              <div className="wb-agent-settings-summary">
-                <div className="wb-agent-settings-copy">
-                  <div className="wb-settings-kicker">01 · 默认行为</div>
-                  <div className="wb-agent-settings-title-row">
-                    <h2>自动回复</h2>
-                    <span className="wb-agent-state-pill">
-                      <i className={`wb-live-dot ${available ? 'on' : ''}`} />
-                      {settingsQuery.isLoading ? '连接中' : available ? 'Agent 在线' : 'Agent 未启用'}
-                    </span>
-                  </div>
-                  <p>全局默认对所有未单独设置的会话生效：开启后聊天由 Agent 自动接管（群聊无需 @）；关闭后这些会话不再自动回复。单个群聊或好友的例外可在「回复管理」中设置。</p>
+            <div className="wb-settings-summary">
+              <div className="wb-settings-scope">全局设置 <span>·</span> 对所有账号生效</div>
+              <div className="wb-settings-summary-meta">
+                <span className={`wb-settings-status ${available ? 'is-ready' : 'is-warn'}`}>
+                  <i aria-hidden="true" />
+                  {statusText}
+                </span>
+                <span
+                  className="wb-settings-model"
+                  title={`${provider?.name || '未配置'} / ${provider?.model || '未配置'}`}
+                >
+                  <span className="wb-settings-model-label">模型</span>
+                  <strong>{provider?.name || '—'} / {provider?.model || '—'}</strong>
+                </span>
+              </div>
+              <Link to="/reply-settings" className="wb-settings-exceptions">
+                管理会话例外 <ArrowRightOutlined />
+              </Link>
+            </div>
+
+            {!available ? (
+              <div className="wb-agent-settings-warning wb-settings-warning">{unavailableHint}</div>
+            ) : null}
+
+            <section className="wb-settings-section" aria-labelledby="wb-agent-auto-reply-title">
+              <div className="wb-settings-toggle-row">
+                <div className="wb-settings-section-copy">
+                  <h2 id="wb-agent-auto-reply-title">自动回复</h2>
+                  <p>全局默认适用于未单独设置的已有会话；新会话与新群聊默认关闭，可在回复管理中开启。</p>
+                </div>
+                <div className="wb-settings-toggle-control">
+                  <span className={`wb-settings-toggle-state ${autoReply ? 'on' : ''}`}>
+                    {autoReply ? '已开启' : '已关闭'}
+                  </span>
+                  <Switch
+                    checked={autoReply}
+                    loading={autoReplyMutation.isPending}
+                    disabled={autoReplyMutation.isPending}
+                    aria-label="全局自动回复"
+                    onChange={(checked) => autoReplyMutation.mutate(checked)}
+                  />
                 </div>
               </div>
-          <Button
-            type={autoReply ? 'primary' : 'default'}
-            className={`wb-auto-reply-btn wb-agent-reply-toggle ${autoReply ? 'on' : ''}`}
-            icon={<PoweroffOutlined />}
-            loading={autoReplyMutation.isPending || settingsQuery.isLoading}
-            aria-pressed={autoReply}
-            onClick={() => autoReplyMutation.mutate(!autoReply)}
-          >
-            自动回复{autoReply ? '已开启' : '已关闭'}
-          </Button>
             </section>
 
-            <section id="agent-custom" className="wb-settings-section wb-settings-section-last">
-              <div className="wb-settings-section-head">
-                <div>
-                  <div className="wb-settings-kicker">02 · 角色与模型参数</div>
-                  <h3>对话自定义</h3>
-                  <p>调整 Agent 的系统提示词与模型运行参数；保存后在下一次 Agent 运行时生效。</p>
-                </div>
-                {dirty ? <span className="wb-agent-unsaved-pill">有未保存的修改</span> : null}
+            <section className="wb-settings-section" aria-labelledby="wb-agent-custom-title">
+              <div className="wb-settings-section-heading">
+                <h2 id="wb-agent-custom-title">提示词与模型</h2>
+                <p>保存后，在下一次 Agent 运行时生效。</p>
               </div>
 
-          {settingsQuery.isError ? (
-            <ErrorState error={settingsQuery.error} onRetry={() => void settingsQuery.refetch()} />
-          ) : settingsQuery.isLoading ? (
-            <div className="wb-center-pad"><Spin /></div>
-          ) : (
-            <div className="wb-agent-custom-form">
-              <div className="wb-form-field">
-                <div className="wb-form-label-row">
-                  <label htmlFor="wb-agent-system-prompt">系统提示词（System Prompt）</label>
-                  <span className="wb-form-hint">留空使用内置默认提示词；当前上下文、工具说明与安全边界仍由程序自动附加</span>
-                </div>
-                <Input.TextArea
-                  id="wb-agent-system-prompt"
-                  className="wb-agent-prompt-input"
-                  value={form.systemPrompt}
-                  onChange={(event) => setForm((current) => ({ ...current, systemPrompt: event.target.value }))}
-                  rows={7}
-                  maxLength={12000}
-                  showCount
-                  disabled={settingsMutation.isPending}
-                  placeholder="例如：你是我的微信私人助理，回复简洁自然、少用套话；遇到不确定的事情先确认，不要编造。"
-                />
-                {form.systemPrompt ? (
-                  <div className="wb-prompt-actions">
-                    <Button
-                      type="link"
-                      size="small"
-                      className="wb-prompt-clear"
-                      disabled={settingsMutation.isPending}
-                      onClick={() => setForm((current) => ({ ...current, systemPrompt: '' }))}
-                    >
-                      清空自定义提示词（恢复默认）
-                    </Button>
+              <div className="wb-agent-custom-form">
+                <div className="wb-form-field">
+                  <div className="wb-form-label-row wb-prompt-label-row">
+                    <label htmlFor="wb-agent-system-prompt">系统提示词</label>
+                    <Tooltip title="上下文、工具说明与安全边界由程序自动附加。">
+                      <button type="button" className="wb-field-info" aria-label="关于系统提示词">
+                        <InfoCircleOutlined />
+                      </button>
+                    </Tooltip>
+                    {form.systemPrompt ? (
+                      <Button
+                        type="link"
+                        size="small"
+                        className="wb-prompt-clear"
+                        disabled={settingsMutation.isPending}
+                        onClick={() => setForm((current) => ({ ...current, systemPrompt: '' }))}
+                      >
+                        清空提示词
+                      </Button>
+                    ) : null}
                   </div>
-                ) : null}
-              </div>
+                  <span className="wb-form-hint">留空使用内置提示词。</span>
+                  <Input.TextArea
+                    id="wb-agent-system-prompt"
+                    className="wb-agent-prompt-input"
+                    value={form.systemPrompt}
+                    onChange={(event) => setForm((current) => ({ ...current, systemPrompt: event.target.value }))}
+                    rows={7}
+                    maxLength={12000}
+                    showCount
+                    disabled={settingsMutation.isPending}
+                    placeholder="例如：你是我的微信助理，回复简洁自然；不确定时先确认，不要编造。"
+                  />
+                </div>
 
-              <div className="wb-agent-param-grid">
-                <div className="wb-agent-param-item">
-                  <label htmlFor="wb-agent-temperature">随机性（Temperature）</label>
-                  <InputNumber
-                    id="wb-agent-temperature"
-                    value={form.temperature}
-                    min={0}
-                    max={2}
-                    step={0.1}
-                    precision={1}
-                    disabled={settingsMutation.isPending}
-                    onChange={(value) => {
-                      if (typeof value === 'number') setForm((current) => ({ ...current, temperature: value }));
-                    }}
-                    style={{ width: '100%' }}
-                  />
-                  <span className="wb-form-hint">0–2，默认 0.7；越低越稳定，越高越发散</span>
-                </div>
-                <div className="wb-agent-param-item">
-                  <label htmlFor="wb-agent-max-steps">最大工具调用步数</label>
-                  <InputNumber
-                    id="wb-agent-max-steps"
-                    value={form.maxSteps}
-                    min={1}
-                    max={12}
-                    step={1}
-                    precision={0}
-                    disabled={settingsMutation.isPending}
-                    onChange={(value) => {
-                      if (typeof value === 'number') setForm((current) => ({ ...current, maxSteps: value }));
-                    }}
-                    style={{ width: '100%' }}
-                  />
-                  <span className="wb-form-hint">1–12，单次运行最多执行多少轮工具调用</span>
-                </div>
-                <div className="wb-agent-param-item">
-                  <label htmlFor="wb-agent-history-limit">携带历史消息条数</label>
-                  <InputNumber
-                    id="wb-agent-history-limit"
-                    value={form.historyLimit}
-                    min={2}
-                    max={200}
-                    step={1}
-                    precision={0}
-                    disabled={settingsMutation.isPending}
-                    onChange={(value) => {
-                      if (typeof value === 'number') setForm((current) => ({ ...current, historyLimit: value }));
-                    }}
-                    style={{ width: '100%' }}
-                  />
-                  <span className="wb-form-hint">2–200，每次运行读取的最近会话记录上限</span>
-                </div>
-              </div>
-
-              <div className="wb-agent-custom-actions">
-                <span className="wb-agent-custom-status">
-                  {settingsMutation.isPending ? '正在保存…' : dirty ? '修改尚未保存' : '已与本地配置同步'}
-                </span>
-                <div className="wb-agent-custom-buttons">
-                  <Button disabled={!dirty || settingsMutation.isPending} onClick={resetForm}>放弃修改</Button>
-                  <Button
-                    type="primary"
-                    loading={settingsMutation.isPending}
-                    disabled={!dirty || settingsMutation.isPending}
-                    onClick={() => settingsMutation.mutate({
-                      systemPrompt: form.systemPrompt.trim(),
-                      temperature: form.temperature,
-                      maxSteps: Math.round(form.maxSteps),
-                      historyLimit: Math.round(form.historyLimit),
-                    })}
-                  >
-                    保存自定义设置
-                  </Button>
+                <div className="wb-settings-subgroup">
+                  <h3 className="wb-settings-subtitle">模型参数</h3>
+                  <div className="wb-agent-param-grid">
+                    <div className="wb-agent-param-item">
+                      <label htmlFor="wb-agent-temperature" title="Temperature">随机性</label>
+                      <InputNumber
+                        id="wb-agent-temperature"
+                        value={form.temperature}
+                        min={0}
+                        max={2}
+                        step={0.1}
+                        precision={1}
+                        disabled={settingsMutation.isPending}
+                        onChange={(value) => {
+                          if (typeof value === 'number') setForm((current) => ({ ...current, temperature: value }));
+                        }}
+                        style={{ width: '100%' }}
+                      />
+                      <span className="wb-form-hint">0–2，越低越稳定；默认 0.7</span>
+                    </div>
+                    <div className="wb-agent-param-item">
+                      <label htmlFor="wb-agent-max-steps">最大工具调用步数</label>
+                      <InputNumber
+                        id="wb-agent-max-steps"
+                        value={form.maxSteps}
+                        min={1}
+                        max={12}
+                        step={1}
+                        precision={0}
+                        disabled={settingsMutation.isPending}
+                        onChange={(value) => {
+                          if (typeof value === 'number') setForm((current) => ({ ...current, maxSteps: value }));
+                        }}
+                        style={{ width: '100%' }}
+                      />
+                      <span className="wb-form-hint">1–12，单次运行上限</span>
+                    </div>
+                    <div className="wb-agent-param-item">
+                      <label htmlFor="wb-agent-history-limit">历史消息条数</label>
+                      <InputNumber
+                        id="wb-agent-history-limit"
+                        value={form.historyLimit}
+                        min={2}
+                        max={200}
+                        step={1}
+                        precision={0}
+                        disabled={settingsMutation.isPending}
+                        onChange={(value) => {
+                          if (typeof value === 'number') setForm((current) => ({ ...current, historyLimit: value }));
+                        }}
+                        style={{ width: '100%' }}
+                      />
+                      <span className="wb-form-hint">2–200，每次读取最近记录的上限</span>
+                    </div>
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
             </section>
           </div>
-        </div>
+        )}
       </div>
     </>
   );

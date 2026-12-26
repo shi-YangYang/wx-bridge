@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createMockAccount, createTestApp, inbound, listOutbox, waitFor } from './helpers.js';
 
-test('回复管理：全局默认、单会话覆盖、优先级与批量设置', async () => {
+test('回复管理：新会话默认关闭、全局默认、单会话覆盖、优先级与批量设置', async () => {
   const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
   try {
     const account = await createMockAccount(ctx);
@@ -27,7 +27,8 @@ test('回复管理：全局默认、单会话覆盖、优先级与批量设置',
     for (const id of [room1, room2, privateId]) {
       const item = initialItems.find((entry) => entry.conversationId === id);
       assert.ok(item, `缺少会话 ${id}`);
-      assert.equal(item.mode, 'inherit');
+      // v15：新会话/群聊首次出现即写入 off，不再默认跟随全局自动回复
+      assert.equal(item.mode, 'off');
       assert.equal(item.effective, false);
     }
     assert.equal(initialItems.find((entry) => entry.conversationId === room1).conversationType, 'group');
@@ -48,8 +49,9 @@ test('回复管理：全局默认、单会话覆盖、优先级与批量设置',
     assert.ok(room1Reply);
     assert.equal((await listOutbox(ctx, `?accountId=${account.id}`)).items.some((item: any) => item.conversationId === room2), false);
 
-    // 全局开启后单独关闭某个群：其他跟随全局仍会回复
+    // 全局开启后单独关闭某个群：将私聊显式设为跟随全局，验证全局默认仍对已有会话生效
     await ctx.api('PUT', '/api/agent/conversation-replies', { accountId: account.id, conversationId: room2, mode: 'off' });
+    await ctx.api('PUT', '/api/agent/conversation-replies', { accountId: account.id, conversationId: privateId, mode: 'inherit' });
     await ctx.api('PUT', '/api/agent/settings', { autoReply: true });
     const afterGlobalOn = (await ctx.api('GET', `/api/agent/conversation-replies?accountId=${account.id}`)).json();
     assert.equal(afterGlobalOn.globalAutoReply, true);
@@ -66,6 +68,25 @@ test('回复管理：全局默认、单会话覆盖、优先级与批量设置',
       return items.some((item: any) => item.conversationId === privateId && item.source === 'api');
     }, 5000);
     assert.equal((await listOutbox(ctx, `?accountId=${account.id}`)).items.some((item: any) => item.conversationId === room2), false);
+
+    // 全局开启后的全新私聊与群聊仍默认关闭；手动开启后才回复
+    const newGroup = 'room_policy_new@chatroom';
+    const newPrivate = 'wxid_policy_new_private';
+    await inbound(ctx, account.id, { conversationId: newGroup, conversationType: 'group', conversationName: '新策略群', senderId: 'wxid_new_g', senderName: '新群友', content: '新群默认关' });
+    await inbound(ctx, account.id, { conversationId: newPrivate, conversationType: 'private', conversationName: '新策略好友', senderId: newPrivate, senderName: '新好友', content: '新私聊默认关' });
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    const afterNewConversations = (await listOutbox(ctx, `?accountId=${account.id}`)).items;
+    assert.equal(afterNewConversations.some((item: any) => item.conversationId === newGroup || item.conversationId === newPrivate), false);
+    const newConversationPolicies = (await ctx.api('GET', `/api/agent/conversation-replies?accountId=${account.id}`)).json().items;
+    assert.equal(newConversationPolicies.find((item: any) => item.conversationId === newGroup).mode, 'off');
+    assert.equal(newConversationPolicies.find((item: any) => item.conversationId === newPrivate).mode, 'off');
+    await ctx.api('PUT', '/api/agent/conversation-replies', { accountId: account.id, conversationId: newPrivate, mode: 'on' });
+    await inbound(ctx, account.id, { conversationId: newPrivate, conversationType: 'private', conversationName: '新策略好友', senderId: newPrivate, senderName: '新好友', content: '手动开启后回复' });
+    await waitFor(async () => {
+      const { items } = await listOutbox(ctx, `?accountId=${account.id}&status=pending`);
+      return items.some((item: any) => item.conversationId === newPrivate && item.source === 'api');
+    }, 5000);
+    assert.equal((await listOutbox(ctx, `?accountId=${account.id}`)).items.some((item: any) => item.conversationId === newGroup), false);
 
     // 一键全部关闭 / 全部开启 / 全部跟随全局
     const bulkOff = await ctx.api('PUT', '/api/agent/conversation-replies/bulk', { accountId: account.id, mode: 'off' });

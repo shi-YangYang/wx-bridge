@@ -114,6 +114,10 @@ test('本地多账号：仅提交名字可连续添加多个账号，各自分�
     assert.equal(a1.adapterConfig.apiKey, 'local-sidecar-test-key');
     assert.equal(a1.profile, 'balanced');
     assert.match(a1.adapterConfig.baseUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
+    const renamed = await ctx.api('PATCH', `/api/accounts/${a1.id}`, { name: '微信一（已编辑）' });
+    assert.equal(renamed.statusCode, 200, renamed.body);
+    assert.equal(renamed.json().account.name, '微信一（已编辑）');
+    assert.equal((await ctx.api('GET', `/api/accounts/${a1.id}`)).json().account.name, '微信一（已编辑）');
     assert.notEqual(a1.adapterConfig.baseUrl, a2.adapterConfig.baseUrl);
     assert.equal(typeof a1.warmupStartedAt, 'number');
 

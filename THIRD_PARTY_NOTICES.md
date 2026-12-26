@@ -42,7 +42,7 @@ SOFTWARE.
 
 `server/`、`web/` 与根目录安装的 npm 依赖（如 Fastify、React、Ant Design 等）
 保留各自 npm 包内的 `LICENSE` 与版权声明；前端内按来源保留注释的组件
-（例如 `.ai/decisions/0004-frontend-stack.md` 中记录的 beUI 组件）同样适用
+（例如 `.ai/decisions/0004-frontend-stack.md` 中记录的 beUI 组件，以及从 `https://beui.dev/r/morphing-lightbox` 引入的 Image Viewer / morphing-lightbox 源码及其辅助文件）同样适用
 其原有许可。升级或再分发依赖时请保留对应许可文件。
 
 本项目是非官方项目，与腾讯 / 微信及上述第三方项目的作者无隶属或背书关系。

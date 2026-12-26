@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createMockAccount, createTestApp, inbound, listOutbox, waitFor } from './helpers.js';
+import { createMockAccount, createTestApp, enableAutoReplyConversations, inbound, listOutbox, waitFor } from './helpers.js';
 
-test('Agent 默认接管所有聊天：群聊无需 @；单个自动回复开关关闭后 Agent 与规则都不再自动回复', async () => {
+test('Agent 自动回复：新会话默认关闭；显式开启的会话群聊无需 @；关闭全局后 Agent 与规则都不再自动回复', async () => {
   const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
   try {
     const account = await createMockAccount(ctx);
@@ -17,7 +17,21 @@ test('Agent 默认接管所有聊天：群聊无需 @；单个自动回复开关
     assert.equal(settings.json().maxSteps, 6);
     assert.equal(settings.json().historyLimit, 30);
 
-    // 群聊不带 @ 也会自动接入 Agent 并生成待发送回复
+    // 新群聊默认关闭：即使全局默认开启，新群首条消息也不会触发 Agent 或规则
+    const newGroup = await inbound(ctx, account.id, {
+      conversationId: 'room_auto@chatroom', conversationType: 'group', conversationName: '自动群',
+      senderId: 'wxid_member_auto', senderName: '群友', content: '新群默认不自动回复',
+    });
+    assert.ok(newGroup.statusCode >= 200 && newGroup.statusCode < 300, newGroup.body);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal((await listOutbox(ctx, `?accountId=${account.id}`)).items.some((item: any) => item.conversationId === 'room_auto@chatroom'), false);
+    const newPolicy = (await ctx.api('GET', `/api/agent/conversation-replies?accountId=${account.id}`)).json()
+      .items.find((item: any) => item.conversationId === 'room_auto@chatroom');
+    assert.equal(newPolicy.mode, 'off');
+    assert.equal(newPolicy.effective, false);
+
+    // 在回复管理中显式开启该群后，不带 @ 也会自动接入 Agent 并生成待发送回复
+    enableAutoReplyConversations(ctx, account.id, 'room_auto@chatroom');
     const group = await inbound(ctx, account.id, {
       conversationId: 'room_auto@chatroom', conversationType: 'group', conversationName: '自动群',
       senderId: 'wxid_member_auto', senderName: '群友', content: '不@也要自动回复',
@@ -82,9 +96,14 @@ test('Agent 默认接管所有聊天：群聊无需 @；单个自动回复开关
     assert.equal(manual.statusCode, 200, manual.body);
     assert.equal((await listOutbox(ctx, `?accountId=${account.id}`)).items.length, before);
 
-    // 重新开启后，私聊自动接入 Agent 并生成回复
+    // 重新开启全局后，将私聊显式恢复为跟随全局：自动接入 Agent 并生成回复
     const on = await ctx.api('PUT', '/api/agent/settings', { autoReply: true });
     assert.equal(on.json().autoReply, true);
+    const followGlobal = await ctx.api('PUT', '/api/agent/conversation-replies', {
+      accountId: account.id, conversationId: 'wxid_private_auto', mode: 'inherit',
+    });
+    assert.equal(followGlobal.statusCode, 200, followGlobal.body);
+    assert.equal(followGlobal.json().effective, true);
     await inbound(ctx, account.id, {
       conversationId: 'wxid_private_auto', conversationType: 'private', conversationName: '朋友',
       senderId: 'wxid_private_auto', senderName: '朋友', content: '开启后自动回复',

@@ -93,7 +93,7 @@ test('迁移 v11：清理历史出站/自身回声重复并把 externalId 回填
     insert.run('echo_image', 'in', 'image', '', 'ext_image', 1, 2000, null);
     insert.run('echo_phone', 'in', 'text', '手机发送', 'ext_phone', 1, 3000, null);
     migrate(db);
-    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 14);
+    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 15);
     const rows = db.prepare('SELECT id, direction, external_id, kind, content FROM messages ORDER BY id').all() as Array<Record<string, unknown>>;
     assert.deepEqual(rows.map((row) => ({ ...row })), [
       { id: 'echo_phone', direction: 'in', external_id: 'ext_phone', kind: 'text', content: '手机发送' },

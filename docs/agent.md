@@ -50,11 +50,11 @@ curl -s http://127.0.0.1:8789/api/agent/tools \
 2. **Agent**（`WX_BRIDGE_AGENT_ENABLED`、provider 可用且该会话允许自动回复）：未单独覆盖的会话跟随全局默认；默认接管**所有允许的聊天**——私聊与群聊均直接入队运行，群聊不要求 @；如文本里带 `@机器人昵称`，仍会剥离提及前缀。每个会话自动创建 AgentSession，**跳过规则引擎**；
 3. **自动回复规则（兼容兜底）**：仅当该会话允许自动回复且 Agent 未启用/不可用时按原逻辑匹配；控制台规则页已移除。
 
-**按会话回复策略（v14）**：`agent_reply_overrides` 以 `(account_id, conversation_id)` 保存 `mode=on|off`，无记录即 `inherit`。`effective = mode === "on" ? true : mode === "off" ? false : globalDefault`。单会话 `on` 即使全局默认关闭也会触发；`off` 即使全局默认开启也不回复；Agent 与规则回退共用该判定，内置命令不受影响。全局默认和单会话覆盖互不清除。
+**按会话回复策略（v14 + v15）**：`agent_reply_overrides` 以 `(account_id, conversation_id)` 保存 `mode=on|off`，无记录即 `inherit`。v15 的 `messages` AFTER INSERT 触发器在新会话/新群聊首条消息入库且无覆盖时写入 `off`（默认关闭）；已有会话（已有消息）与后续消息不自动写入，显式设为 `inherit` 后保持跟随全局，显式 `on` 后保持开启。`effective = mode === "on" ? true : mode === "off" ? false : globalDefault`。单会话 `on` 即使全局默认关闭也会触发；`off` 即使全局默认开启也不回复；Agent 与规则回退共用该判定，内置命令不受影响。全局默认和单会话覆盖互不清除。
 
 Agent 设置持久化在 SQLite `settings` 表，`GET /api/agent/settings` 返回全部值与 `available` / `configured` / `provider`，`PUT /api/agent/settings` 可只提交需要修改的字段（至少一项，未知字段或越界返回 422）：
 
-- `agent.auto_reply`（`autoReply`）：全局默认，默认开启；仅影响 `inherit` 会话（关闭时这些会话的 Agent 与旧规则都不自动回复），显式 `on` 的会话仍会回复。`GET /api/agent/tools.autoReply` 同步该全局默认值；管理端手动 `deliver=false` 对话不受影响。
+- `agent.auto_reply`（`autoReply`）：全局默认，默认开启；仅影响 `inherit` 会话（关闭时这些会话的 Agent 与旧规则都不自动回复），显式 `on` 的会话仍会回复；新会话/新群聊首次出现会被 v15 触发器默认设为 `off`，需在回复管理中开启或恢复为 `inherit`。`GET /api/agent/tools.autoReply` 同步该全局默认值；管理端手动 `deliver=false` 对话不受影响。
 - `agent.system_prompt`（`systemPrompt`）：自定义基础系统提示词，最长 12000 字符，保存时去除首尾空白；留空则回退 `WX_BRIDGE_AGENT_SYSTEM_PROMPT` 或内置提示词。自定义内容只替换基础角色提示词，`[当前上下文]`、工具说明与安全边界仍由 `AgentService.systemPrompt()` 自动附加。
 - `agent.temperature`（`temperature`）：0–2，默认 0.7；作为 `temperature` 发送给 OpenAI-compatible Chat Completions 请求，mock provider 忽略。
 - `agent.max_steps`（`maxSteps`）：1–12 的整数，默认取 `WX_BRIDGE_AGENT_MAX_STEPS`（默认 6）；限制单次运行的工具循环步数，耗尽仍无最终回答则运行失败。
@@ -110,7 +110,7 @@ curl -s -X POST http://127.0.0.1:8789/api/agent/chat \
 | `GET /api/agent/runs?accountId=&sessionId=&limit=` | 最近运行列表（默认 30，最多 200），按时间倒序，可按账号/会话过滤 |
 | `GET /api/agent/runs/:id` | 单次运行状态（queued/running/completed/failed）、回复、步数、outboxId、deliveryError |
 
-微信入站触发的运行是异步的：`messages.ingest` 后调用 `AgentService.acceptInbound` 入队，同一 `(accountId, conversationId)` 串行执行；不同会话可并行。入站与手动运行记录可用 `/api/agent/runs`、`/api/agent/sessions`、`/api/agent/runs/:id` 查看；控制台已移除聊天/Agent 页签与 Agent 详情/工具区域，统一消息页只展示单一时间线；会话自动回复在「回复管理」表格中按会话控制，Agent 设置页只保留自动回复与自定义提示词/模型参数。进程重启时，仍为 `queued/running` 的记录会被标记为失败（`进程重启，运行中断`）。
+微信入站触发的运行是异步的：`messages.ingest` 后调用 `AgentService.acceptInbound` 入队，同一 `(accountId, conversationId)` 串行执行；不同会话可并行。入站与手动运行记录可用 `/api/agent/runs`、`/api/agent/sessions`、`/api/agent/runs/:id` 查看；控制台已移除聊天/Agent 页签与 Agent 详情/工具区域，统一消息页只展示单一时间线；会话自动回复在「回复管理」表格中按会话控制，Agent 设置页以单栏摘要、自动回复 Switch 和提示词/模型表单集中管理全局配置。进程重启时，仍为 `queued/running` 的记录会被标记为失败（`进程重启，运行中断`）。
 
 ## 4. 会话与数据表
 
@@ -228,7 +228,7 @@ CLI 会把本地文件复制到 `<coreDataDir>/media/`（0600）再交给核心�
 WX_BRIDGE_AGENT_ENABLED=1 WX_BRIDGE_AGENT_PROVIDER=mock WX_BRIDGE_ENABLE_DEV_ROUTES=1 npm run dev
 ```
 
-自动化测试覆盖：表情包入站/预览/列表/外发（sticker kind、v12→v14 迁移（含会话回复策略））、引用回复/文件/聊天记录元数据与文件下载缓存、Agent role 标记、引用/提及、会话状态、群成员、撤回及对应工具；工具 schema/路径安全/文件/apply_patch/bash/web_fetch、mock provider 端到端（入站→工具→outbox→持久化）、wx_* 工具、wx_send_image/wx_send_file/wx_send_voice/wx_send_video/wx_get_media、OpenAI-compatible HTTP 请求形状与两步工具回传、5xx 自动重试、命令优先于 Agent、Agent 优先于规则、群聊无 @ 默认接入、全局默认自动回复（默认开启/关闭后跟随全局的 Agent 与规则都不回复/手动控制台对话不受影响）、按会话回复策略（单会话开启/关闭/跟随全局、优先级、批量设置、Agent 不可用时规则回退、账号删除级联）、自然小时概览序列（v14 迁移）、白名单；媒体测试覆盖路径越界、扩展名/大小/魔数、哈希去重与群发拦截、caption 独立文本入队与失败回滚、mock/sidecar 发送、wx_get_media 经假 sidecar 下载并再发送、Agent 文本格式化/分段；多模态测试覆盖入站图片/文件自动触发、sidecar `/media` 下载、`image_url` 请求体、非图片附件保存 inbox、多轮历史图片重放、`WX_BRIDGE_AGENT_HEADERS` 占位符替换与 `imageMessageIds`；远程媒体测试覆盖 SSRF 拦截、重定向、大小上限与成功下载。LLM 请求遇到网络错误、429 或 5xx 时默认重试 `WX_BRIDGE_AGENT_MAX_RETRIES=2` 次（200ms、400ms 退避），400/401/403 等参数或认证错误不重试。**真实链路已用 OpenCode Go 多模态模型 `deepseek-v4.1-flash` 实测文本问答、图片识别与多轮纯文本追问（绿色图片在无新附件的追问中被重放并回答“绿色”，经 outbox 投递到文件传输助手）；真实凭证未写入仓库。另已用 CLI/API 实测图片、文件、媒体 caption 发送**。另一真实微信账号入站触发 Agent 的真实设备验证仍需测试账号参与。
+自动化测试覆盖：表情包入站/预览/列表/外发（sticker kind、v12→v15 迁移（含会话回复策略与新会话默认关闭触发器））、引用回复/文件/聊天记录元数据与文件下载缓存、Agent role 标记、引用/提及、会话状态、群成员、撤回及对应工具；工具 schema/路径安全/文件/apply_patch/bash/web_fetch、mock provider 端到端（入站→工具→outbox→持久化）、wx_* 工具、wx_send_image/wx_send_file/wx_send_voice/wx_send_video/wx_get_media、OpenAI-compatible HTTP 请求形状与两步工具回传、5xx 自动重试、命令优先于 Agent、Agent 优先于规则、群聊无 @ 默认接入、全局默认自动回复（默认开启/关闭后跟随全局的 Agent 与规则都不回复/手动控制台对话不受影响）、按会话回复策略（单会话开启/关闭/跟随全局、优先级、批量设置、Agent 不可用时规则回退、账号删除级联）、自然小时概览序列（v14 迁移）、白名单；媒体测试覆盖路径越界、扩展名/大小/魔数、哈希去重与群发拦截、caption 独立文本入队与失败回滚、mock/sidecar 发送、wx_get_media 经假 sidecar 下载并再发送、Agent 文本格式化/分段；多模态测试覆盖入站图片/文件自动触发、sidecar `/media` 下载、`image_url` 请求体、非图片附件保存 inbox、多轮历史图片重放、`WX_BRIDGE_AGENT_HEADERS` 占位符替换与 `imageMessageIds`；远程媒体测试覆盖 SSRF 拦截、重定向、大小上限与成功下载。LLM 请求遇到网络错误、429 或 5xx 时默认重试 `WX_BRIDGE_AGENT_MAX_RETRIES=2` 次（200ms、400ms 退避），400/401/403 等参数或认证错误不重试。**真实链路已用 OpenCode Go 多模态模型 `deepseek-v4.1-flash` 实测文本问答、图片识别与多轮纯文本追问（绿色图片在无新附件的追问中被重放并回答“绿色”，经 outbox 投递到文件传输助手）；真实凭证未写入仓库。另已用 CLI/API 实测图片、文件、媒体 caption 发送**。另一真实微信账号入站触发 Agent 的真实设备验证仍需测试账号参与。
 
 ## 7. CLI 快捷操作
 

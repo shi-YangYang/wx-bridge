@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, wr
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { FakeSidecar, createMockAccount, createTestApp, tick, waitFor } from './helpers.js';
+import { FakeSidecar, createMockAccount, createTestApp, enableAutoReplyConversations, tick, waitFor } from './helpers.js';
 
 test('媒体外发：图片/文件校验、mock 发送、按文件哈希去重与群发拦截', async () => {
   const outsideDir = mkdtempSync(path.join(tmpdir(), 'wxbridge-media-outside-'));
@@ -93,6 +93,7 @@ test('Agent 文本格式化/分段，以及 wx_send_image / wx_send_file / wx_se
   const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
   try {
     const account = await createMockAccount(ctx, { profile: 'balanced' });
+    enableAutoReplyConversations(ctx, account.id, 'wxid_friend');
     mkdirSync(ctx.config.agentWorkspace, { recursive: true });
     writeFileSync(
       path.join(ctx.config.agentWorkspace, 'pic.png'),

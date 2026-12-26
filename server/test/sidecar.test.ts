@@ -6,6 +6,7 @@ import { SseParser } from '../src/adapters/sidecar.js';
 import {
   FakeSidecar,
   createTestApp,
+  enableAutoReplyConversations,
   sleep,
   tick,
   waitFor,
@@ -146,6 +147,7 @@ test('Sidecar 适配器：连接认证、SSE 入站、规则回复经队列发�
   const ctx = await createTestApp();
   try {
     const account = await registerSidecar(ctx, sidecar);
+    enableAutoReplyConversations(ctx, account.id, 'wxid_friend');
     await waitFor(async () => (await accountOf(ctx, account.id)).status === 'online');
     let acc = await accountOf(ctx, account.id);
     assert.equal(acc.wxid, 'wxid_sidecar_1');

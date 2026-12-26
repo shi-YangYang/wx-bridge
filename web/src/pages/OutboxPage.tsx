@@ -6,6 +6,7 @@ import { PictureOutlined, SendOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import { formatDateTime, formatRelative, formatShort, OUTBOX_STATUS_META, reasonText, SOURCE_LABEL, truncate } from '@/lib/format';
 import type { ConversationSummary, OutboxItem, OutboxStatus } from '@/lib/types';
+import { useImagePreview } from '@/components/ImagePreview';
 import { useAppState } from '@/state/AppState';
 import { EmptyState, ErrorState, LoadingBlock, NoAccountState } from '@/components/ui';
 import { PageActions } from '@/components/PageChrome';
@@ -38,6 +39,7 @@ export function OutboxPage() {
 }
 
 function OutboxContent({ accountId }: { accountId: string }) {
+  const { openImage } = useImagePreview();
   const { message: toast } = App.useApp();
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState<FilterKey>('all');
@@ -131,12 +133,19 @@ function OutboxContent({ accountId }: { accountId: string }) {
         <div>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, maxWidth: '100%' }}>
             {item.kind === 'image' && item.mediaPath ? (
-              <a
-                href={`/api/outbox/${encodeURIComponent(item.id)}/media`}
-                target="_blank"
-                rel="noreferrer"
+              <button
+                type="button"
                 title="查看图片预览"
-                style={{ flex: '0 0 auto', lineHeight: 0 }}
+                aria-label="查看图片大图"
+                className="wb-outbox-image-trigger"
+                onClick={(event) => {
+                  const image = event.currentTarget.querySelector('img');
+                  openImage(
+                    `/api/outbox/${encodeURIComponent(item.id)}/media`,
+                    '图片预览',
+                    { width: image?.naturalWidth, height: image?.naturalHeight },
+                  );
+                }}
               >
                 <img
                   src={`/api/outbox/${encodeURIComponent(item.id)}/media`}
@@ -149,7 +158,7 @@ function OutboxContent({ accountId }: { accountId: string }) {
                     image.parentElement?.style.setProperty('display', 'none');
                   }}
                 />
-              </a>
+              </button>
             ) : null}
             {item.kind !== 'text' ? (
               <Tag color={MEDIA_KIND_META[item.kind].color} bordered={false} style={{ marginInlineEnd: 0, flex: '0 0 auto' }}>

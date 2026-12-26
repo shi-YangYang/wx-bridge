@@ -6,6 +6,7 @@ import zhCN from 'antd/locale/zh_CN';
 import App from './App';
 import { antdTheme } from './theme';
 import './styles/index.css';
+import { ImagePreviewProvider } from './components/ImagePreview';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -25,7 +26,9 @@ ReactDOM.createRoot(rootElement).render(
     <QueryClientProvider client={queryClient}>
       <ConfigProvider theme={antdTheme} locale={zhCN}>
         <AntdApp>
-          <App />
+          <ImagePreviewProvider>
+            <App />
+          </ImagePreviewProvider>
         </AntdApp>
       </ConfigProvider>
     </QueryClientProvider>

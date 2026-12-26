@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { test } from 'node:test';
-import { FakeSidecar, createMockAccount, createTestApp, waitFor } from './helpers.js';
+import { FakeSidecar, createMockAccount, createTestApp, enableAutoReplyConversations, waitFor } from './helpers.js';
 
 const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x76, 0x69, 0x73, 0x69, 0x6f, 0x6e]);
 
@@ -54,6 +54,7 @@ test('入站图片自动触发 Agent：sidecar 下载附件并以 image_url 发�
       const current = await ctx.api('GET', `/api/accounts/${account.id}`);
       return current.json().account.status === 'online';
     });
+    enableAutoReplyConversations(ctx, account.id, 'wxid_img_in');
     sidecar.emit('message', {
       conversationId: 'wxid_img_in',
       conversationName: '朋友',
@@ -184,6 +185,7 @@ test('入站文件自动触发 Agent：sidecar 下载到 inbox，模型收到附
     assert.equal(created.statusCode, 201, created.body);
     const account = created.json().account;
     await waitFor(async () => (await ctx.api('GET', `/api/accounts/${account.id}`)).json().account.status === 'online');
+    enableAutoReplyConversations(ctx, account.id, 'wxid_file_in');
     sidecar.emit('message', {
       conversationId: 'wxid_file_in',
       conversationName: '朋友',

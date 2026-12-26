@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { migrate } from '../src/db/index.js';
 import { MIGRATIONS } from '../src/db/migrations.js';
-import { createMockAccount, createTestApp } from './helpers.js';
+import { createMockAccount, createTestApp, enableAutoReplyConversations } from './helpers.js';
 
 test('迁移 v3：回填旧消息并创建自有 users 目录触发器', () => {
   const db = new DatabaseSync(':memory:');
@@ -160,6 +160,7 @@ test('命令系统：优先于规则，按 wxid 隔离，群聊需 @ 且隐私�
   const ctx = await createTestApp();
   try {
     const account = await createMockAccount(ctx, { profile: 'balanced' });
+    enableAutoReplyConversations(ctx, account.id, 'wxid_friend', 'room@chatroom');
     const rule = await ctx.api('POST', '/api/rules', {
       name: '兜底规则',
       priority: 100,

@@ -473,4 +473,21 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_agent_reply_overrides_account ON agent_reply_overrides(account_id);
   `,
+  `
+  -- v15：新会话/新群聊首次出现时默认关闭自动回复（写入 off 覆盖）；已有会话与显式策略不受影响。
+  CREATE TRIGGER trg_messages_new_conversation_reply_off
+  AFTER INSERT ON messages
+  WHEN NOT EXISTS (
+    SELECT 1 FROM messages
+    WHERE account_id = NEW.account_id AND conversation_id = NEW.conversation_id AND id <> NEW.id
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM agent_reply_overrides
+    WHERE account_id = NEW.account_id AND conversation_id = NEW.conversation_id
+  )
+  BEGIN
+    INSERT INTO agent_reply_overrides(account_id, conversation_id, mode, updated_at)
+    VALUES (NEW.account_id, NEW.conversation_id, 'off', NEW.created_at);
+  END;
+  `,
 ];

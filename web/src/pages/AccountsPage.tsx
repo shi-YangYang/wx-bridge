@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Button, Checkbox, Form, Input, Modal, Popconfirm, Radio, Spin } from 'antd';
-import { CheckCircleFilled, PlusOutlined, QrcodeOutlined } from '@ant-design/icons';
+import { CheckCircleFilled, EditOutlined, PlusOutlined, QrcodeOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import { formatDateTime, formatShort, PROFILE_LABEL, RISK_TYPE_LABEL } from '@/lib/format';
 import type { AccountView, GovernorProfile } from '@/lib/types';
@@ -59,6 +59,7 @@ export function AccountsPage() {
   const { message: toast } = App.useApp();
   const queryClient = useQueryClient();
   const [modalOpen, setModalOpen] = useState(false);
+  const [editAccount, setEditAccount] = useState<AccountView | null>(null);
   const [loginOpen, setLoginOpen] = useState(false);
   const [loginAccountId, setLoginAccountId] = useState('');
   const [loginAccountName, setLoginAccountName] = useState('');
@@ -157,6 +158,13 @@ export function AccountsPage() {
                       扫码登录
                     </Button>
                   ) : null}
+                  <Button
+                    size="small"
+                    icon={<EditOutlined />}
+                    onClick={() => setEditAccount(account)}
+                  >
+                    编辑
+                  </Button>
                   <Popconfirm
                     title="删除这个账号？"
                     description="账号的聊天记录、发送队列与风控记录会一并删除，且无法恢复。"
@@ -191,6 +199,15 @@ export function AccountsPage() {
           if (account) setSelectedId(account.id);
           void invalidate();
           if (startLogin && account) beginLogin(account.id, account.name || '微信');
+        }}
+      />
+
+      <AccountEditModal
+        account={editAccount}
+        onClose={() => setEditAccount(null)}
+        onSaved={() => {
+          setEditAccount(null);
+          void invalidate();
         }}
       />
 
@@ -470,6 +487,108 @@ function AccountModal({
               <Checkbox>跳过养号期</Checkbox>
             </Form.Item>
           </>
+        )}
+      </Form>
+    </Modal>
+  );
+}
+
+interface AccountEditValues {
+  name: string;
+  profile?: 'cautious' | 'balanced';
+}
+
+function AccountEditModal({
+  account,
+  onClose,
+  onSaved,
+}: {
+  account: AccountView | null;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const { message: toast } = App.useApp();
+  const [form] = Form.useForm<AccountEditValues>();
+
+  useEffect(() => {
+    if (!account) return;
+    form.setFieldsValue({
+      name: account.name,
+      profile: account.profile === 'custom' ? undefined : account.profile,
+    });
+  }, [account, form]);
+
+  const mutation = useMutation({
+    mutationFn: async (values: AccountEditValues) => {
+      if (!account) throw new Error('账号不存在');
+      const name = values.name.trim();
+      await api(`/api/accounts/${encodeURIComponent(account.id)}`, {
+        method: 'PATCH',
+        body: { name },
+      });
+      if (values.profile && values.profile !== account.profile) {
+        await api(`/api/accounts/${encodeURIComponent(account.id)}/governor`, {
+          method: 'PUT',
+          body: { profile: values.profile },
+        });
+      }
+    },
+    onSuccess: () => {
+      toast.success('账号已更新');
+      onSaved();
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
+
+  const submit = async () => {
+    try {
+      const values = await form.validateFields();
+      mutation.mutate(values);
+    } catch {
+      // 校验错误已显示在表单中
+    }
+  };
+
+  return (
+    <Modal
+      open={Boolean(account)}
+      title="编辑账号"
+      okText="保存修改"
+      cancelText="取消"
+      confirmLoading={mutation.isPending}
+      onOk={() => void submit()}
+      onCancel={onClose}
+      width={440}
+      destroyOnHidden
+      maskClosable={!mutation.isPending}
+      cancelButtonProps={{ disabled: mutation.isPending }}
+    >
+      <Form<AccountEditValues>
+        form={form}
+        layout="vertical"
+        requiredMark={false}
+        style={{ marginTop: 12 }}
+        onFinish={() => void submit()}
+      >
+        <Form.Item
+          name="name"
+          label="账号名称"
+          rules={[
+            { required: true, whitespace: true, message: '请填写账号名称' },
+            { max: 60, message: '不超过 60 个字符' },
+          ]}
+        >
+          <Input placeholder="例如：我的微信" maxLength={60} autoComplete="off" />
+        </Form.Item>
+        {account?.profile === 'custom' ? (
+          <div className="wb-account-tip">当前为自定义发送策略，如需调整请前往风控中心。</div>
+        ) : (
+          <Form.Item name="profile" label="发送策略" style={{ marginBottom: 0 }}>
+            <Radio.Group optionType="button" buttonStyle="solid">
+              <Radio.Button value="cautious">{PROFILE_LABEL.cautious}</Radio.Button>
+              <Radio.Button value="balanced">{PROFILE_LABEL.balanced}</Radio.Button>
+            </Radio.Group>
+          </Form.Item>
         )}
       </Form>
     </Modal>

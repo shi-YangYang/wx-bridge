@@ -5,6 +5,7 @@ import {
   MINUTE,
   createMockAccount,
   createTestApp,
+  enableAutoReplyConversations,
   inbound,
   listMessages,
   listOutbox,
@@ -37,6 +38,7 @@ test('拟人延迟：回复到 notBefore 才发送；过期回复过期而非补
   const ctx = await createTestApp();
   try {
     const account = await createMockAccount(ctx, { profile: 'balanced' });
+    enableAutoReplyConversations(ctx, account.id, 'wxid_a', 'wxid_ttl');
     await createRule(ctx, { name: 'ping', matchType: 'exact', pattern: 'ping', replyText: 'pong', cooldownSec: 0, maxPerDay: 0 });
     await inbound(ctx, account.id, { conversationId: 'wxid_a', senderId: 'wxid_a', senderName: '小明', content: 'ping' });
     const queued = (await listOutbox(ctx, 'status=pending')).items;
@@ -105,6 +107,7 @@ test('免打扰：深夜回复超过 TTL 直接过期；清晨回复延迟到 07
   try {
     late.clock.set('2026-12-24T23:29:30+08:00');
     const account = await createMockAccount(late, { profile: 'balanced' });
+    enableAutoReplyConversations(late, account.id, 'wxid_night');
     await createRule(late, { name: '晚安', matchType: 'exact', pattern: '晚安', replyText: '晚安啦', cooldownSec: 0, maxPerDay: 0 });
     await inbound(late, account.id, { conversationId: 'wxid_night', senderId: 'wxid_night', senderName: '小明', content: '晚安' });
     const job = (await listOutbox(late, 'status=pending')).items[0];
@@ -121,6 +124,7 @@ test('免打扰：深夜回复超过 TTL 直接过期；清晨回复延迟到 07
   try {
     early.clock.set('2026-12-25T07:25:00+08:00');
     const account = await createMockAccount(early, { profile: 'balanced' });
+    enableAutoReplyConversations(early, account.id, 'wxid_early');
     await createRule(early, { name: '晚安', matchType: 'exact', pattern: '晚安', replyText: '早安', cooldownSec: 0, maxPerDay: 0 });
     await inbound(early, account.id, { conversationId: 'wxid_early', senderId: 'wxid_early', senderName: '小红', content: '晚安' });
     const job = (await listOutbox(early, 'status=pending')).items[0];

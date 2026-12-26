@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createMockAccount, createTestApp, inbound, listMessages, listOutbox, tick, waitFor } from './helpers.js';
+import { createMockAccount, createTestApp, enableAutoReplyConversations, inbound, listMessages, listOutbox, tick, waitFor } from './helpers.js';
 
 async function createRule(ctx: Awaited<ReturnType<typeof createTestApp>>, body: Record<string, unknown>) {
   const res = await ctx.api('POST', '/api/rules', body);
@@ -95,6 +95,7 @@ test('规则引擎：回复入队带拟人延迟，冷却、日上限、一次�
   const ctx = await createTestApp();
   try {
     const account = await createMockAccount(ctx, { profile: 'balanced' });
+    enableAutoReplyConversations(ctx, account.id, 'wxid_a', 'wxid_b', 'wxid_c', 'wxid_d', 'wxid_once', 'wxid_once_2');
     await createRule(ctx, { name: '在吗', matchType: 'exact', pattern: '在吗', replyText: '在的 {{nickname}} {{time}}', priority: 10, cooldownSec: 300, maxPerDay: 2 });
     await createRule(ctx, { name: '兜底', matchType: 'any', replyText: '收到 {{time}}', priority: 200, cooldownSec: 0, maxPerDay: 0 });
     await createRule(ctx, { name: '欢迎', matchType: 'exact', pattern: '欢迎', replyText: '欢迎你 {{nickname}} {{time}}', priority: 5, cooldownSec: 0, maxPerDay: 0, oncePerConversation: true });
@@ -162,6 +163,7 @@ test('规则引擎：群聊 @ 提及、非文本、自身回声、去重与暂�
   const ctx = await createTestApp();
   try {
     const account = await createMockAccount(ctx, { profile: 'balanced' });
+    enableAutoReplyConversations(ctx, account.id, 'room@chatroom', 'wxid_img', 'wxid_echo', 'wxid_dup', 'wxid_paused');
     const queued = async () => (await listOutbox(ctx, `accountId=${account.id}&status=pending`)).items.filter((i: any) => i.source === 'rule');
     await createRule(ctx, { name: '你好', matchType: 'exact', pattern: '你好', replyText: '你好呀 {{nickname}}', priority: 10, cooldownSec: 0, maxPerDay: 0 });
     await createRule(ctx, { name: '兜底', matchType: 'any', replyText: '默认回复', priority: 200, cooldownSec: 0, maxPerDay: 0 });

@@ -13,6 +13,7 @@ import {
   WebhookReceiver,
   createMockAccount,
   createTestApp,
+  enableAutoReplyConversations,
   inbound,
   listOutbox,
   sleep,
@@ -249,6 +250,8 @@ test('返工：删除账号——停止适配器、级联清理关联数据、40
   try {
     const a = await createMockAccount(ctx, { name: '小桥', profile: 'balanced' });
     const b = await createMockAccount(ctx, { name: '二号', profile: 'balanced' });
+    enableAutoReplyConversations(ctx, a.id, 'wxid_once');
+    enableAutoReplyConversations(ctx, b.id, 'wxid_once');
     const onceRule = await createRule(ctx, { name: '欢迎', matchType: 'exact', pattern: '欢迎', replyText: '欢迎你 {{nickname}}', priority: 5, cooldownSec: 0, maxPerDay: 0, oncePerConversation: true });
     await createRule(ctx, { name: '兜底', matchType: 'any', replyText: '兜底 {{nickname}}', priority: 100, cooldownSec: 0, maxPerDay: 0 });
 
@@ -303,6 +306,7 @@ test('返工：oncePerConversation 在 35 天命中清理后仍永久生效，�
   const ctx = await createTestApp();
   try {
     const account = await createMockAccount(ctx, { profile: 'balanced' });
+    enableAutoReplyConversations(ctx, account.id, 'wxid_once', 'wxid_once_2');
     const once = await createRule(ctx, { name: '欢迎', matchType: 'exact', pattern: '欢迎', replyText: '欢迎你 {{nickname}}', priority: 5, cooldownSec: 0, maxPerDay: 0, oncePerConversation: true });
     await createRule(ctx, { name: '兜底', matchType: 'any', replyText: '兜底 {{nickname}}', priority: 100, cooldownSec: 0, maxPerDay: 0 });
     const queued = async () => (await listOutbox(ctx, `accountId=${account.id}&status=pending`)).items;
@@ -449,6 +453,7 @@ test('返工二：@ 其他成员不触发自动回复，试跑与线上一致；
   const ctx = await createTestApp();
   try {
     const account = await createMockAccount(ctx, { name: '小桥', profile: 'balanced' });
+    enableAutoReplyConversations(ctx, account.id, 'room@chatroom');
     const ask = await createRule(ctx, { name: '问好', matchType: 'exact', pattern: '你好', replyText: '收到 {{nickname}}', priority: 10, cooldownSec: 0, maxPerDay: 0 });
     await createRule(ctx, { name: '群欢迎', matchType: 'exact', pattern: '欢迎', replyText: '欢迎 {{nickname}}', priority: 5, scope: 'group', cooldownSec: 0, maxPerDay: 0 });
     await createRule(ctx, { name: '请示', matchType: 'contains', pattern: '看下', replyText: '收到，我看下', priority: 8, cooldownSec: 0, maxPerDay: 0 });

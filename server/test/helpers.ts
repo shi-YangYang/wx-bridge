@@ -115,6 +115,13 @@ export async function createMockAccount(ctx: TestApp, body: Record<string, unkno
   return account;
 }
 
+/** 显式开启指定会话的自动回复（测试前置；v15 起新会话默认 off）。 */
+export function enableAutoReplyConversations(ctx: TestApp, accountId: string, ...conversationIds: string[]): void {
+  for (const conversationId of conversationIds) {
+    ctx.bridge.agent.setConversationReplyMode(accountId, conversationId, 'on');
+  }
+}
+
 export function inbound(ctx: TestApp, accountId: string, payload: Record<string, unknown>): Promise<LightMyRequestResponse> {
   return ctx.api('POST', `/api/dev/accounts/${accountId}/inbound`, payload);
 }
