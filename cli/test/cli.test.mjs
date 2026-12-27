@@ -928,6 +928,15 @@ test('ensureCore：复用已有核心前校验管理令牌，不匹配时明确�
   } finally {
     await new Promise((resolve) => fake.server.close(resolve));
   }
+
+  const unready = await startFakeCore(loaded.config, loaded.secrets.adminToken, { ready: false });
+  loaded.config.core.url = `http://127.0.0.1:${unready.port}`;
+  loaded.config.core.port = unready.port;
+  try {
+    await assert.rejects(() => ensureCore(loaded.config), /已存活但未就绪/);
+  } finally {
+    await new Promise((resolve) => unready.server.close(resolve));
+  }
 });
 
 

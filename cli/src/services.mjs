@@ -6,6 +6,7 @@ import {
   adminApi,
   isAlive,
   pingAgent,
+  pingReady,
   pingCore,
   readLogTail,
   readPid,
@@ -124,6 +125,11 @@ export async function ensureSidecar(config) {
 
 export async function ensureCore(config) {
   if (await pingCore(config)) {
+    // 存活的旧实例若 /readyz 明确未就绪（数据库/调度器），不要把它当可复用核心。
+    const readiness = await pingReady(config);
+    if (readiness.supported && readiness.ready === false) {
+      throw new Error(`核心地址 ${config.core.url} 已存活但未就绪（database=${readiness.checks?.database === true}，scheduler=${readiness.checks?.scheduler === true}）；请检查核心日志后重启`);
+    }
     // 端口上已有服务不代表它属于当前 CLI/令牌：先验证管理鉴权，避免后续账号步骤只报 401。
     try {
       await adminApi(config, '/api/accounts', { timeoutMs: 3000 });
