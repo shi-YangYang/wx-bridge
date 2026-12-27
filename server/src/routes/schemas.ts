@@ -170,6 +170,7 @@ const agentApiProfileFields = {
   name: z.string().trim().min(1, '请填写 API 名称').max(60, 'API 名称不能超过 60 个字符'),
   baseUrl: z.string().trim().min(1, '请填写 API 地址').max(500, 'API 地址过长'),
   apiKey: z.string().trim().max(500, 'API Key 过长').optional(),
+  presetId: z.string().trim().max(60, '预设标识过长').optional(),
 };
 export const agentApiProfileSchema = z.object({
   id: z.string().trim().min(1).max(120).optional(),
@@ -180,6 +181,7 @@ export const agentApiTestSchema = z.object({
   name: z.string().trim().max(60).optional(),
   baseUrl: z.string().trim().max(500).optional(),
   apiKey: z.string().trim().max(500).optional(),
+  presetId: z.string().trim().max(60).optional(),
 }).strict();
 
 export const webhookCreateSchema = z.object({

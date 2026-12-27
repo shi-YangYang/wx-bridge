@@ -9,7 +9,7 @@ import type { Account, ConversationType, Message } from '../domain/types.js';
 import type { Db } from '../db/index.js';
 import { buildAgentTools, selectAgentTools } from '../agent/registry.js';
 import { createProvider, LlmProviderError, OpenAiProvider, type LlmProvider } from '../agent/provider.js';
-import { fetchProviderModels, isOpenRouterBase, maskApiKey, normalizeApiBaseUrl, testApiConnection, type AgentModelInfo, type ApiConnectionResult } from '../agent/api-catalog.js';
+import { fetchProviderModels, isOpenRouterBase, maskApiKey, normalizeApiBaseUrl, normalizePresetId, presetHeaders, testApiConnection, type AgentModelInfo, type ApiConnectionResult } from '../agent/api-catalog.js';
 import type {
   AgentToolContext,
   AgentToolDefinition,
@@ -154,6 +154,7 @@ interface StoredApiProfile {
   name: string;
   baseUrl: string;
   apiKey: string;
+  presetId?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -168,6 +169,7 @@ export interface AgentApiProfileInput {
   name: string;
   baseUrl: string;
   apiKey?: string;
+  presetId?: string;
 }
 
 export interface AgentApiProfileView {
@@ -176,6 +178,7 @@ export interface AgentApiProfileView {
   baseUrl: string;
   keyPreview: string;
   isOpenRouter: boolean;
+  presetId: string | null;
   active: boolean;
   createdAt: number;
   updatedAt: number;
@@ -325,6 +328,7 @@ export class AgentService {
           name: row.name,
           baseUrl: row.baseUrl,
           apiKey: row.apiKey,
+          ...(typeof row.presetId === 'string' && normalizePresetId(row.presetId) ? { presetId: normalizePresetId(row.presetId) as string } : {}),
           createdAt: Number(row.createdAt) || 0,
           updatedAt: Number(row.updatedAt) || 0,
         }];
@@ -372,6 +376,7 @@ export class AgentService {
         baseUrl: profile.baseUrl,
         keyPreview: maskApiKey(profile.apiKey),
         isOpenRouter: isOpenRouterBase(profile.baseUrl),
+        presetId: profile.presetId ?? null,
         active: active?.id === profile.id,
         createdAt: profile.createdAt,
         updatedAt: profile.updatedAt,
@@ -398,6 +403,7 @@ export class AgentService {
     const now = this.deps.clock.now();
     const id = input.id?.trim();
     const nextKey = input.apiKey?.trim() || '';
+    const nextPreset = input.presetId === undefined ? undefined : (normalizePresetId(input.presetId) ?? null);
     if (id) {
       const index = profiles.findIndex((profile) => profile.id === id);
       if (index < 0) throw notFound('api_profile_not_found', 'API 配置不存在');
@@ -407,11 +413,12 @@ export class AgentService {
         name,
         baseUrl,
         ...(nextKey ? { apiKey: nextKey } : {}),
+        ...(nextPreset !== undefined ? (nextPreset ? { presetId: nextPreset } : { presetId: undefined }) : {}),
         updatedAt: now,
       };
     } else {
       if (!nextKey) throw unprocessable('invalid', '请填写 API Key');
-      profiles.push({ id: newId('api'), name, baseUrl, apiKey: nextKey, createdAt: now, updatedAt: now });
+      profiles.push({ id: newId('api'), name, baseUrl, apiKey: nextKey, ...(nextPreset ? { presetId: nextPreset } : {}), createdAt: now, updatedAt: now });
     }
     this.writeApiProfiles(profiles);
     const newIdValue = id || profiles[profiles.length - 1].id;
@@ -448,12 +455,13 @@ export class AgentService {
     return this.apiKeySettings();
   }
 
-  async testApiProfile(input: { id?: string; baseUrl?: string; apiKey?: string }): Promise<ApiConnectionResult> {
+  async testApiProfile(input: { id?: string; baseUrl?: string; apiKey?: string; presetId?: string }): Promise<ApiConnectionResult> {
     const profile = input.id ? this.readApiProfiles().find((item) => item.id === input.id) : null;
     if (input.id && !profile) throw notFound('api_profile_not_found', 'API 配置不存在');
     const baseUrl = input.baseUrl?.trim() || profile?.baseUrl || '';
     const apiKey = input.apiKey?.trim() || profile?.apiKey || '';
-    return testApiConnection(baseUrl, apiKey);
+    const presetId = normalizePresetId(input.presetId) ?? profile?.presetId;
+    return testApiConnection(baseUrl, apiKey, presetId);
   }
 
   getCachedApiModels(id: string): { profileId: string; fetchedAt: number | null; models: AgentModelInfo[] } {
@@ -466,7 +474,7 @@ export class AgentService {
   async fetchApiModels(id: string): Promise<{ profileId: string; fetchedAt: number; models: AgentModelInfo[] }> {
     const profile = this.readApiProfiles().find((item) => item.id === id);
     if (!profile) throw notFound('api_profile_not_found', 'API 配置不存在');
-    const models = await fetchProviderModels(profile.baseUrl, profile.apiKey);
+    const models = await fetchProviderModels(profile.baseUrl, profile.apiKey, profile.presetId);
     const fetchedAt = this.deps.clock.now();
     const cache = this.readModelsCache();
     cache[id] = { fetchedAt, models };
@@ -480,15 +488,19 @@ export class AgentService {
     const profile = this.activeApiProfile();
     if (profile) {
       const openrouter = isOpenRouterBase(profile.baseUrl);
+      const opencode = profile.presetId === 'opencode-go';
+      const preset = presetHeaders(profile.presetId);
+      const headers = preset ?? (openrouter ? { 'HTTP-Referer': 'https://wx-bridge.local', 'X-Title': 'wx-bridge' } : undefined);
       return new OpenAiProvider({
         baseUrl: profile.baseUrl,
         apiKey: profile.apiKey,
         model: settings.model,
         timeoutMs: this.deps.config.agentTimeoutMs,
-        headers: openrouter ? { 'HTTP-Referer': 'https://wx-bridge.local', 'X-Title': 'wx-bridge' } : undefined,
+        headers,
         reasoningEffort: settings.reasoningEffort,
         maxTokens: settings.maxTokens,
-        openRouterCompatible: openrouter,
+        // OpenRouter 与 OpenCode Go 的模型目录都返回 reasoning effort 能力；OpenCode 走 reasoning.effort。
+        openRouterCompatible: openrouter || opencode,
       });
     }
     return createProvider(this.deps.config, {

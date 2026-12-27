@@ -8,25 +8,69 @@ import {
 import { api, errorMessage } from '@/lib/api';
 import type { AgentApiKeysResponse, AgentApiProfile, AgentModelInfo, AgentSettingsResponse, ApiConnectionResult } from '@/lib/types';
 import {
-  BeButton, BeDivider, BeIconButton, BeInput, BePanel, BePasswordInput, BePopconfirm, BeRow,
-  BeSelect, BeStack, BeTag, BeText, BeTitle, BeTooltip,
+  BeButton, BeDivider, BeFlex, BeIconButton, BeInput, BePanel, BePasswordInput, BePopconfirm, BeRow,
+  BeSelect, BeStack, BeTag, BeText, BeTitle,
 } from '@/components/beui';
 import { ErrorState, LoadingBlock } from '@/components/ui';
 
-const DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
+interface SubscriptionPreset {
+  id: string;
+  label: string;
+  name: string;
+  baseUrl: string;
+}
+
+/** 内置订阅：只预填名称与 Base URL，Key 始终由用户自己填写；需要的请求头由服务端按 presetId 自动附带。 */
+const PRESETS: SubscriptionPreset[] = [
+  { id: 'opencode-go', label: 'OpenCode Go', name: 'OpenCode Go', baseUrl: 'https://opencode.ai/zen/go/v1' },
+  {
+    id: 'aliyun-token-plan', label: '阿里云 Token Plan', name: '阿里云 Token Plan',
+    baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+  },
+  {
+    id: 'aliyun-coding-plan', label: '阿里云 Coding Plan', name: '阿里云 Coding Plan',
+    baseUrl: 'https://coding.dashscope.aliyuncs.com/v1',
+  },
+  {
+    id: 'zhipu-coding-plan', label: '智谱 GLM Coding Plan', name: '智谱 GLM Coding Plan',
+    baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4',
+  },
+  { id: 'openrouter', label: 'OpenRouter', name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1' },
+  { id: 'custom', label: '自定义', name: '自定义 API', baseUrl: '' },
+];
+const DEFAULT_PRESET = PRESETS[0];
 const NEW_ID = '__new__';
 
-interface FormState { name: string; baseUrl: string; apiKey: string }
+function presetById(id: string): SubscriptionPreset | undefined {
+  return PRESETS.find((preset) => preset.id === id);
+}
+
+function detectPresetId(baseUrl: string): string {
+  const normalized = baseUrl.trim().replace(/\/+$/, '').toLowerCase();
+  return PRESETS.find((preset) => preset.baseUrl && preset.baseUrl.toLowerCase() === normalized)?.id ?? 'custom';
+}
+
+interface FormState { name: string; baseUrl: string; apiKey: string; presetId: string }
+
+function formFromPreset(preset: SubscriptionPreset): FormState {
+  return { name: preset.name, baseUrl: preset.baseUrl, apiKey: '', presetId: preset.id };
+}
 
 function formFromProfile(profile?: AgentApiProfile): FormState {
-  return { name: profile?.name ?? '', baseUrl: profile?.baseUrl ?? DEFAULT_BASE_URL, apiKey: '' };
+  if (!profile) return formFromPreset(DEFAULT_PRESET);
+  return {
+    name: profile.name,
+    baseUrl: profile.baseUrl,
+    apiKey: '',
+    presetId: profile.presetId || detectPresetId(profile.baseUrl),
+  };
 }
 
 export function ApiKeysPage() {
   const { message: toast } = App.useApp();
   const queryClient = useQueryClient();
   const [editingId, setEditingId] = useState<string>(NEW_ID);
-  const [form, setForm] = useState<FormState>(formFromProfile());
+  const [form, setForm] = useState<FormState>(formFromPreset(DEFAULT_PRESET));
   const [testResult, setTestResult] = useState<ApiConnectionResult | null>(null);
   const [selectedModel, setSelectedModel] = useState('');
   const [selectedEffort, setSelectedEffort] = useState('');
@@ -56,7 +100,7 @@ export function ApiKeysPage() {
       setForm(formFromProfile(initial));
     } else {
       setEditingId(NEW_ID);
-      setForm(formFromProfile());
+      setForm(formFromPreset(DEFAULT_PRESET));
     }
   }, [data]);
 
@@ -83,20 +127,17 @@ export function ApiKeysPage() {
           ? { ...old, cachedModels: result.models, modelsFetchedAt: result.fetchedAt }
           : old
       ));
-      if (modelsQuery.data?.profileId === result.profileId || editingId === result.profileId) {
-        // 隐式取得 OpenRouter 模型的 supported_efforts，无需额外按钮
-        if (selectedModel) {
-          const info = result.models.find((model) => model.id === selectedModel);
-          if (info?.reasoning && !info.reasoningEfforts.includes(selectedEffort)) {
-            setSelectedEffort(info.defaultReasoningEffort || info.reasoningEfforts[0] || '');
-          }
+      if (selectedModel) {
+        const info = result.models.find((model) => model.id === selectedModel);
+        if (info?.reasoning && !info.reasoningEfforts.includes(selectedEffort)) {
+          setSelectedEffort(info.defaultReasoningEffort || info.reasoningEfforts[0] || '');
         }
       }
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
 
-  // 选择已有 API 后隐式刷新模型与思考强度目录（10 分钟内缓存不重复请求）。
+  // 打开或保存已有 API 后自动获取模型目录与思考强度（10 分钟内复用缓存，无需手动点击）。
   useEffect(() => {
     if (isNew || !editingProfile || modelsQuery.isLoading || modelsQuery.isFetching) return;
     const fetchedAt = modelsQuery.data?.fetchedAt ?? 0;
@@ -113,6 +154,7 @@ export function ApiKeysPage() {
         ...(!isNew ? { id: editingId } : {}),
         name: form.name.trim(),
         baseUrl: form.baseUrl.trim(),
+        presetId: form.presetId,
         ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
       },
     }),
@@ -128,7 +170,7 @@ export function ApiKeysPage() {
       setModelSearch('');
       void queryClient.invalidateQueries({ queryKey: ['agent', 'settings'] });
       void queryClient.invalidateQueries({ queryKey: ['agent', 'tools'] });
-      toast.success('API 配置已保存，正在自动获取模型与思考强度');
+      toast.success('API 已保存，正在自动获取模型与思考强度');
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
@@ -139,13 +181,12 @@ export function ApiKeysPage() {
       body: {
         ...(!isNew ? { id: editingId } : {}),
         baseUrl: form.baseUrl.trim(),
+        presetId: form.presetId,
         ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
       },
     }),
     onSuccess: (result) => setTestResult(result),
-    onError: (error) => {
-      setTestResult({ ok: false, status: 0, latencyMs: 0, message: errorMessage(error) });
-    },
+    onError: (error) => setTestResult({ ok: false, status: 0, latencyMs: 0, message: errorMessage(error) }),
   });
 
   const activateMutation = useMutation({
@@ -155,7 +196,7 @@ export function ApiKeysPage() {
       autoFetchedRef.current.delete(next.activeId ?? '');
       void queryClient.invalidateQueries({ queryKey: ['agent', 'settings'] });
       void queryClient.invalidateQueries({ queryKey: ['agent', 'tools'] });
-      toast.success('已切换当前使用的 API');
+      toast.success('已切换当前 API');
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
@@ -170,10 +211,10 @@ export function ApiKeysPage() {
       setForm(formFromProfile(nextProfile));
       setTestResult(null);
       setModelSearch('');
-      setSelectedModel('');
-      setSelectedEffort('');
+      setSelectedModel(settingsQuery.data?.model || '');
+      setSelectedEffort(settingsQuery.data?.reasoningEffort || '');
       void queryClient.invalidateQueries({ queryKey: ['agent', 'settings'] });
-      toast.success('API 配置已删除');
+      toast.success('API 已删除');
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
@@ -197,260 +238,292 @@ export function ApiKeysPage() {
   const filteredModels = useMemo(() => {
     const needle = modelSearch.trim().toLowerCase();
     const list = needle
-      ? models.filter((model) => model.id.toLowerCase().includes(needle) || model.name.toLowerCase().includes(needle))
+      ? models.filter((model) => model.id.toLowerCase().includes(needle))
       : models;
     return list.slice(0, 80);
   }, [models, modelSearch]);
 
+  const updateForm = (patch: Partial<FormState>) => {
+    setForm((current) => ({ ...current, ...patch }));
+    setTestResult(null);
+  };
   const selectProfile = (profile: AgentApiProfile) => {
     setEditingId(profile.id);
     setForm(formFromProfile(profile));
     setTestResult(null);
     setModelSearch('');
   };
-  const startNew = () => {
+  const startPreset = (preset: SubscriptionPreset) => {
     setEditingId(NEW_ID);
-    setForm(formFromProfile());
+    setForm(formFromPreset(preset));
     setTestResult(null);
     setModelSearch('');
   };
-  const updateForm = (patch: Partial<FormState>) => {
-    setForm((current) => ({ ...current, ...patch }));
-    setTestResult(null);
+  const chooseModel = (id: string) => {
+    setSelectedModel(id);
+    const info = models.find((model) => model.id === id);
+    setSelectedEffort(info?.reasoning ? (info.defaultReasoningEffort || info.reasoningEfforts[0] || '') : '');
   };
 
-  if (keysQuery.isLoading || settingsQuery.isLoading) return <LoadingBlock rows={6} />;
-  if (keysQuery.isError || !data) {
-    return <ErrorState error={keysQuery.error} onRetry={() => void keysQuery.refetch()} />;
+  if (keysQuery.isLoading || settingsQuery.isLoading) return <LoadingBlock rows={5} />;
+  if (keysQuery.isError || settingsQuery.isError) {
+    return <ErrorState error={keysQuery.error ?? settingsQuery.error} onRetry={() => { void keysQuery.refetch(); void settingsQuery.refetch(); }} />;
   }
 
+  const effortChoices = modelInfo?.reasoning ? modelInfo.reasoningEfforts : [];
   const effortOptions = [
     { value: '', label: '自动（不指定）' },
-    ...(modelInfo?.reasoning ? (modelInfo.reasoningEfforts.length ? modelInfo.reasoningEfforts : ['low', 'medium', 'high']).map((value) => ({ value, label: `思考强度 · ${value}` })) : []),
+    ...effortChoices.map((effort) => ({ value: effort, label: `思考强度 · ${effort}` })),
+    ...(selectedEffort && !effortChoices.includes(selectedEffort) ? [{ value: selectedEffort, label: `当前值 · ${selectedEffort}` }] : []),
   ];
-  const currentModel = settingsQuery.data?.model || settingsQuery.data?.provider?.model || '—';
-  const currentEffort = settingsQuery.data?.reasoningEffort || '';
   const modelOptions = models.map((model) => ({
     value: model.id,
     label: `${model.id}${model.reasoning ? ' · 支持思考强度' : ''}`,
   }));
-  const modelSelectOptions = modelOptions.length > 0 ? modelOptions : [{ value: selectedModel, label: selectedModel }].filter((item) => item.value);
+  const selectModelOptions = modelOptions.length > 0 ? modelOptions : [{ value: selectedModel, label: selectedModel }].filter((item) => item.value);
+  const currentModel = settingsQuery.data?.model || '—';
+  const currentEffort = settingsQuery.data?.reasoningEffort || '';
+  const saving = saveMutation.isPending;
+  const canSave = Boolean(form.name.trim() && form.baseUrl.trim() && (!isNew || form.apiKey.trim()));
+  const canTest = Boolean(form.baseUrl.trim() && (!isNew || form.apiKey.trim()));
+  const fetchingModels = modelsMutation.isPending || modelsQuery.isFetching;
+  const hasReasoningModels = models.some((model) => model.reasoning);
 
   return (
-    <BeStack className="wb-apikey-page" gap={0}>
-      <BeStack className="wb-apikey-layout" gap={16}>
-        <BeRow className="wb-apikey-head" justify="space-between" align="center" wrap gap={12}>
-          <BeStack gap={2}>
-            <BeTitle>API Key 配置</BeTitle>
-            <BeText className="wb-muted">管理模型服务的 API Key，支持测试连接、获取模型与 OpenRouter 思考强度。</BeText>
-          </BeStack>
-          <BeRow gap={8} wrap>
-            <BeButton icon={<PlusOutlined />} onClick={startNew}>新增 API</BeButton>
-            <BeButton icon={<ReloadOutlined />} loading={keysQuery.isFetching} onClick={() => void keysQuery.refetch()}>刷新配置</BeButton>
-          </BeRow>
-        </BeRow>
+    <BeStack className="wb-apikey-page" gap={16}>
+      <BeFlex className="wb-apikey-top" justify="space-between" align="center" wrap="wrap" gap={10}>
+        <BeTitle className="wb-apikey-title">API Key 配置</BeTitle>
+        <BeFlex align="center" wrap="wrap" gap={8}>
+          {profiles.length > 0 ? (
+            <BeSelect
+              className="wb-apikey-saved-select"
+              value={isNew ? undefined : editingId}
+              options={profiles.map((profile) => ({
+                value: profile.id,
+                label: `${profile.name}${profile.active ? ' · 当前' : ''}`,
+              }))}
+              placeholder={`已保存 API（${profiles.length}）`}
+              onChange={(value) => {
+                const profile = profiles.find((item) => item.id === String(value));
+                if (profile) selectProfile(profile);
+              }}
+            />
+          ) : null}
+          <BeButton icon={<PlusOutlined />} onClick={() => startPreset(DEFAULT_PRESET)}>新增</BeButton>
+        </BeFlex>
+      </BeFlex>
 
-        <BeRow className="wb-apikey-grid" align="stretch" gap={16} wrap>
-          <BePanel className="wb-apikey-profiles">
-            <BeRow justify="space-between" align="center">
-              <BeTitle className="wb-apikey-section-title">模型服务</BeTitle>
-              <BeTag color={profiles.length > 0 ? 'processing' : 'default'}>{profiles.length > 0 ? `${profiles.length} 个 API` : '未添加'}</BeTag>
-            </BeRow>
-            {profiles.length === 0 ? (
-              <BePanel className="wb-apikey-empty">
-                <KeyOutlined />
-                <BeText strong>还没有保存 API Key</BeText>
-                <BeText type="secondary">右侧填写 OpenRouter 或任意 OpenAI-compatible 服务地址并保存。</BeText>
-              </BePanel>
-            ) : (
-              <BeStack gap={10} className="wb-apikey-profile-list">
-                {profiles.map((profile) => (
-                  <BePanel
-                    key={profile.id}
-                    className={`wb-apikey-profile${editingId === profile.id ? ' is-editing' : ''}${profile.active ? ' is-active' : ''}`}
-                    onClick={() => selectProfile(profile)}
-                  >
-                    <BeRow className="wb-apikey-profile-head" justify="space-between" align="center" gap={8} wrap="nowrap">
-                      <BeText strong className="wb-apikey-profile-name" title={profile.name}>{profile.name}</BeText>
-                      <BeRow className="wb-apikey-profile-actions" gap={2} align="center" wrap="nowrap">
-                        {!profile.active ? (
-                          <BeTooltip title="设为 Agent 当前使用的 API">
-                            <BeIconButton aria-label="设为当前 API" icon={<ThunderboltOutlined />} loading={activateMutation.isPending && activateMutation.variables === profile.id} onClick={(event) => { event.stopPropagation(); activateMutation.mutate(profile.id); }} />
-                          </BeTooltip>
-                        ) : null}
-                        <BePopconfirm
-                          title="删除这个 API 配置？"
-                          description="删除后该 API Key 将从本机移除。"
-                          okText="删除"
-                          cancelText="取消"
-                          okButtonProps={{ danger: true }}
-                          onConfirm={(event) => { event?.stopPropagation(); deleteMutation.mutate(profile.id); }}
-                        >
-                          <BeIconButton danger aria-label="删除 API" icon={<DeleteOutlined />} onClick={(event) => event.stopPropagation()} />
-                        </BePopconfirm>
-                      </BeRow>
-                    </BeRow>
-                    <BeRow gap={6} align="center" wrap>
-                      {profile.active ? <BeTag color="success">当前使用</BeTag> : null}
-                      {profile.isOpenRouter ? <BeTag color="purple">OpenRouter</BeTag> : <BeTag>OpenAI 兼容</BeTag>}
-                    </BeRow>
-                    <BeText className="wb-apikey-url" type="secondary"><LinkOutlined /> {profile.baseUrl}</BeText>
-                    <BeText className="wb-apikey-mask" type="secondary">Key · {profile.keyPreview || '未显示'}</BeText>
-                  </BePanel>
-                ))}
-              </BeStack>
-            )}
-            {data.envFallback.configured ? (
-              <BePanel className="wb-apikey-fallback">
-                <BeRow justify="space-between" align="center" gap={8}>
-                  <BeText strong>环境变量备用配置</BeText>
-                  <BeTag>{data.envFallback.provider}</BeTag>
-                </BeRow>
-                <BeText type="secondary" className="wb-apikey-url">{data.envFallback.baseUrl || 'mock provider'}</BeText>
-                <BeText type="secondary" className="wb-apikey-mask">模型 · {data.envFallback.model || '—'} · Key · {data.envFallback.keyPreview || '—'}</BeText>
-              </BePanel>
+      <BePanel className="wb-apikey-card">
+        <BeFlex className="wb-apikey-card-head" justify="space-between" align="center" wrap="wrap" gap={8}>
+          <BeTitle className="wb-apikey-card-title">{isNew ? '添加 API' : '编辑 API'}</BeTitle>
+          {editingProfile?.active ? <BeTag color="success">当前使用</BeTag> : null}
+        </BeFlex>
+
+        <BeStack className="wb-apikey-presets" gap={8}>
+          <BeFlex gap={8} wrap="wrap">
+            {PRESETS.map((preset) => (
+              <BeButton
+                key={preset.id}
+                size="small"
+                className={`wb-apikey-preset${form.presetId === preset.id ? ' is-active' : ''}`}
+                onClick={() => { if (form.presetId !== preset.id) startPreset(preset); }}
+              >
+                {preset.label}
+              </BeButton>
+            ))}
+          </BeFlex>
+        </BeStack>
+
+        <BeStack className="wb-apikey-form" gap={12}>
+          <BeStack className="wb-apikey-field" gap={5}>
+            <BeText as="label" strong className="wb-apikey-label">名称</BeText>
+            <BeInput
+              value={form.name}
+              onChange={(event) => updateForm({ name: event.target.value })}
+              placeholder="例如：OpenCode Go"
+              maxLength={60}
+              prefix={<KeyOutlined />}
+              disabled={saving}
+            />
+          </BeStack>
+          <BeStack className="wb-apikey-field" gap={5}>
+            <BeText as="label" strong className="wb-apikey-label">API 地址</BeText>
+            <BeInput
+              value={form.baseUrl}
+              onChange={(event) => {
+                const baseUrl = event.target.value;
+                updateForm({ baseUrl, presetId: detectPresetId(baseUrl) });
+              }}
+              placeholder="https://…/v1"
+              maxLength={500}
+              prefix={<ApiOutlined />}
+              disabled={saving}
+            />
+          </BeStack>
+          <BeStack className="wb-apikey-field" gap={5}>
+            <BeText as="label" strong className="wb-apikey-label">API Key</BeText>
+            <BePasswordInput
+              value={form.apiKey}
+              onChange={(event) => updateForm({ apiKey: event.target.value })}
+              placeholder={isNew ? '粘贴 API Key' : `已保存（${editingProfile?.keyPreview || '••••'}），留空不变`}
+              autoComplete="new-password"
+              maxLength={500}
+              disabled={saving}
+            />
+          </BeStack>
+
+          <BeFlex className="wb-apikey-actions" gap={8} wrap="wrap" align="center">
+            <BeButton
+              type="primary"
+              icon={<SaveOutlined />}
+              loading={saving}
+              disabled={!canSave}
+              onClick={() => saveMutation.mutate()}
+            >
+              保存 API
+            </BeButton>
+            <BeButton
+              icon={<LinkOutlined />}
+              loading={testMutation.isPending}
+              disabled={saving || !canTest}
+              onClick={() => testMutation.mutate()}
+            >
+              测试连接
+            </BeButton>
+            <BeButton
+              icon={<ReloadOutlined />}
+              loading={fetchingModels}
+              disabled={isNew || saving}
+              title={isNew ? '保存 API 后自动获取模型' : '获取最新模型 ID'}
+              onClick={() => {
+                if (isNew) { toast.warning('请先保存 API'); return; }
+                modelsMutation.mutate(editingId);
+              }}
+            >
+              获取模型 ID
+            </BeButton>
+            {!isNew && editingProfile && !editingProfile.active ? (
+              <BeButton
+                icon={<ThunderboltOutlined />}
+                loading={activateMutation.isPending}
+                onClick={() => activateMutation.mutate(editingId)}
+              >
+                设为当前
+              </BeButton>
             ) : null}
-            <BeText type="secondary" className="wb-apikey-footnote">API Key 仅保存在本机 SQLite，页面不会显示明文。</BeText>
-          </BePanel>
+            {!isNew ? (
+              <BePopconfirm
+                title="删除这个 API？"
+                description="删除后将从本机移除该配置。"
+                okText="删除"
+                cancelText="取消"
+                okButtonProps={{ danger: true }}
+                onConfirm={() => deleteMutation.mutate(editingId)}
+              >
+                <BeIconButton danger aria-label="删除 API" title="删除 API" icon={<DeleteOutlined />} loading={deleteMutation.isPending} />
+              </BePopconfirm>
+            ) : null}
+          </BeFlex>
 
-          <BeStack gap={16} className="wb-apikey-main">
-            <BePanel className="wb-apikey-form-card">
-              <BeRow justify="space-between" align="center" gap={10} wrap>
-                <BeTitle className="wb-apikey-section-title">{isNew ? '添加 API' : `编辑 API · ${editingProfile?.name || ''}`}</BeTitle>
-                {!isNew && editingProfile?.isOpenRouter ? <BeTag color="purple">OpenRouter</BeTag> : null}
-              </BeRow>
-              <BeStack gap={12} className="wb-apikey-form">
-                <BeStack gap={5} className="wb-apikey-field">
-                  <BeText as="label" strong>名称</BeText>
-                  <BeInput value={form.name} onChange={(event) => updateForm({ name: event.target.value })} placeholder="例如：OpenRouter 主账号" maxLength={60} disabled={saveMutation.isPending} />
-                </BeStack>
-                <BeStack gap={5} className="wb-apikey-field">
-                  <BeText as="label" strong>API 地址（Base URL）</BeText>
-                  <BeInput value={form.baseUrl} onChange={(event) => updateForm({ baseUrl: event.target.value })} placeholder={DEFAULT_BASE_URL} maxLength={500} disabled={saveMutation.isPending} prefix={<ApiOutlined />} />
-                </BeStack>
-                <BeStack gap={5} className="wb-apikey-field">
-                  <BeText as="label" strong>API Key</BeText>
-                  <BePasswordInput value={form.apiKey} onChange={(event) => updateForm({ apiKey: event.target.value })} placeholder={isNew ? 'sk-or-v1-...' : `已保存（${editingProfile?.keyPreview || '••••'}），留空保持不变`} autoComplete="new-password" maxLength={500} disabled={saveMutation.isPending} />
-                </BeStack>
-                <BeRow gap={8} wrap className="wb-apikey-actions">
-                  <BeButton type="primary" icon={<SaveOutlined />} loading={saveMutation.isPending} disabled={!form.name.trim() || !form.baseUrl.trim() || (isNew && !form.apiKey.trim())} onClick={() => saveMutation.mutate()}>
-                    保存 API
-                  </BeButton>
-                  <BeButton icon={<LinkOutlined />} loading={testMutation.isPending} disabled={saveMutation.isPending || !form.baseUrl.trim() || (isNew && !form.apiKey.trim())} onClick={() => testMutation.mutate()}>
-                    测试连接
-                  </BeButton>
-                  <BeButton icon={<ReloadOutlined />} loading={modelsMutation.isPending || modelsQuery.isFetching} disabled={isNew || saveMutation.isPending} onClick={() => {
-                    if (isNew) { toast.warning('请先保存 API 配置'); return; }
-                    modelsMutation.mutate(editingId);
-                  }}>
-                    一键获取模型 ID
-                  </BeButton>
-                </BeRow>
-                {testResult ? (
-                  <BePanel className={`wb-apikey-test-result ${testResult.ok ? 'is-ok' : 'is-fail'}`}>
-                    <BeRow gap={7} align="center">
-                      {testResult.ok ? <CheckCircleFilled /> : <ExclamationCircleFilled />}
-                      <BeText strong>{testResult.ok ? '连接成功' : '连接失败'}</BeText>
-                      {testResult.latencyMs > 0 ? <BeTag color="success">{testResult.latencyMs} ms</BeTag> : null}
-                    </BeRow>
-                    <BeText type="secondary">{testResult.message}</BeText>
-                  </BePanel>
-                ) : null}
-              </BeStack>
+          {testResult ? (
+            <BePanel className={`wb-apikey-test-result ${testResult.ok ? 'is-ok' : 'is-fail'}`}>
+              <BeFlex align="center" gap={7} wrap="wrap">
+                {testResult.ok ? <CheckCircleFilled /> : <ExclamationCircleFilled />}
+                <BeText strong className="wb-apikey-test-title">{testResult.ok ? '连接成功' : '连接失败'}</BeText>
+                {testResult.latencyMs > 0 ? <BeTag color={testResult.ok ? 'success' : 'default'}>{testResult.latencyMs} ms</BeTag> : null}
+                <BeText className="wb-apikey-test-message">{testResult.message}</BeText>
+              </BeFlex>
             </BePanel>
+          ) : null}
+        </BeStack>
+      </BePanel>
 
-            <BePanel className="wb-apikey-models-card">
-              <BeRow justify="space-between" align="center" gap={10} wrap>
-                <BeStack gap={2}>
-                  <BeTitle className="wb-apikey-section-title">模型与思考强度</BeTitle>
-                  <BeText type="secondary" className="wb-apikey-hint">
-                    {isNew ? '保存 API 后自动获取模型列表与思考强度' : modelsMutation.isPending ? '正在自动获取模型 ID 与思考强度…' : modelsQuery.data?.fetchedAt ? `已获取 ${models.length} 个模型 · 思考强度随 OpenRouter 元数据自动读取` : '打开或保存该 API 后自动获取模型与思考强度'}
-                  </BeText>
-                </BeStack>
-                {models.some((model) => model.reasoning) ? <BeTag color="processing">已自动读取思考强度</BeTag> : null}
-              </BeRow>
-              <BeDivider />
-              <BeRow gap={10} align="flex-end" wrap className="wb-apikey-select-row">
-                <BeStack gap={5} className="wb-apikey-field wb-apikey-field-grow">
-                  <BeText as="label" strong>Agent 模型 ID</BeText>
-                  <BeSelect
-                    showSearch
-                    allowClear={false}
-                    value={selectedModel || undefined}
-                    options={modelSelectOptions}
-                    optionFilterProp="label"
-                    placeholder="选择或输入模型 ID"
-                    style={{ width: '100%' }}
-                    onChange={(value) => {
-                      const next = String(value || '');
-                      setSelectedModel(next);
-                      const info = models.find((model) => model.id === next);
-                      setSelectedEffort(info?.reasoning ? (info.defaultReasoningEffort || info.reasoningEfforts[0] || '') : '');
-                    }}
-                    notFoundContent="暂无模型，可先点击“一键获取模型 ID”"
-                  />
-                </BeStack>
-                <BeStack gap={5} className="wb-apikey-field wb-apikey-field-effort">
-                  <BeText as="label" strong>思考强度</BeText>
-                  <BeSelect
-                    value={selectedEffort || ''}
-                    options={effortOptions}
-                    disabled={!modelInfo?.reasoning}
-                    placeholder={modelInfo?.reasoning ? '选择思考强度' : '当前模型未提供'}
-                    style={{ width: '100%' }}
-                    onChange={(value) => setSelectedEffort(String(value || ''))}
-                  />
-                </BeStack>
-                <BeButton type="primary" icon={<ThunderboltOutlined />} loading={applyModelMutation.isPending} disabled={!selectedModel || saveMutation.isPending || modelsMutation.isPending} onClick={() => applyModelMutation.mutate()}>
-                  应用到 Agent
-                </BeButton>
-              </BeRow>
-              <BeRow gap={8} align="center" wrap className="wb-apikey-current">
-                <BeText type="secondary">当前模型：</BeText>
-                <BeTag color="processing">{currentModel || '—'}</BeTag>
-                {currentEffort ? <BeTag color="purple">思考强度 {currentEffort}</BeTag> : null}
-                {modelInfo?.reasoning ? (
-                  <BeRow gap={5} align="center" wrap>
-                    <BeText type="secondary">该模型支持：</BeText>
-                    {modelInfo.reasoningEfforts.map((effort) => <BeTag key={effort} color="purple">{effort}</BeTag>)}
-                  </BeRow>
-                ) : null}
-              </BeRow>
-              <BeDivider />
-              <BeRow justify="space-between" align="center" gap={8} wrap>
-                <BeInput allowClear value={modelSearch} onChange={(event) => setModelSearch(event.target.value)} placeholder="筛选模型 ID 或名称" style={{ maxWidth: 320 }} />
-                <BeText type="secondary">显示 {filteredModels.length} / {models.length} 个</BeText>
-              </BeRow>
-              <BeStack gap={6} className="wb-apikey-model-list">
-                {filteredModels.length === 0 ? (
-                  <BeText type="secondary" className="wb-apikey-empty-text">{models.length === 0 ? '暂无模型，保存 API 或点击“一键获取模型 ID”' : '没有匹配的模型'}</BeText>
-                ) : filteredModels.map((model) => (
-                  <BeButton
-                    key={model.id}
-                    type="text"
-                    className={`wb-apikey-model-row${selectedModel === model.id ? ' is-selected' : ''}`}
-                    onClick={() => {
-                      setSelectedModel(model.id);
-                      setSelectedEffort(model.reasoning ? (model.defaultReasoningEffort || model.reasoningEfforts[0] || '') : '');
-                    }}
-                  >
-                    <BeRow justify="space-between" align="center" gap={12} wrap className="wb-apikey-model-inner">
-                      <BeStack gap={1} className="wb-apikey-model-copy">
-                        <BeText as="span" strong>{model.id}</BeText>
-                        <BeText as="span" type="secondary">{model.name}</BeText>
-                      </BeStack>
-                      <BeRow gap={6} align="center" wrap>
-                        {model.contextLength ? <BeTag>{Math.round(model.contextLength / 1000)}K 上下文</BeTag> : null}
-                        {model.reasoning ? <BeTag color="purple">思考 · {model.reasoningEfforts.join(' / ')}</BeTag> : <BeTag>无思考强度</BeTag>}
-                      </BeRow>
-                    </BeRow>
-                  </BeButton>
-                ))}
-              </BeStack>
-            </BePanel>
+      <BePanel className="wb-apikey-card wb-apikey-models-card">
+        <BeFlex className="wb-apikey-card-head" justify="space-between" align="center" wrap="wrap" gap={8}>
+          <BeTitle className="wb-apikey-card-title">模型与思考强度</BeTitle>
+          {fetchingModels ? <BeTag color="processing">获取中…</BeTag> : hasReasoningModels ? <BeTag color="purple">思考强度已自动读取</BeTag> : null}
+        </BeFlex>
+
+        <BeFlex className="wb-apikey-select-row" gap={10} align="flex-end" wrap="wrap">
+          <BeStack className="wb-apikey-field wb-apikey-field-grow" gap={5}>
+            <BeText as="label" strong className="wb-apikey-label">Agent 模型 ID</BeText>
+            <BeSelect
+              showSearch
+              allowClear={false}
+              value={selectedModel || undefined}
+              options={selectModelOptions}
+              optionFilterProp="label"
+              placeholder="选择模型 ID"
+              style={{ width: '100%' }}
+              onChange={(value) => chooseModel(String(value || ''))}
+              notFoundContent="暂无模型"
+            />
           </BeStack>
-        </BeRow>
-      </BeStack>
+          <BeStack className="wb-apikey-field wb-apikey-field-effort" gap={5}>
+            <BeText as="label" strong className="wb-apikey-label">思考强度</BeText>
+            <BeSelect
+              value={selectedEffort || ''}
+              options={effortOptions}
+              disabled={!modelInfo?.reasoning}
+              placeholder={modelInfo?.reasoning ? '自动（不指定）' : '当前模型不支持'}
+              style={{ width: '100%' }}
+              onChange={(value) => setSelectedEffort(String(value || ''))}
+            />
+          </BeStack>
+          <BeButton
+            type="primary"
+            icon={<ThunderboltOutlined />}
+            loading={applyModelMutation.isPending}
+            disabled={!selectedModel || saving || fetchingModels}
+            onClick={() => applyModelMutation.mutate()}
+          >
+            应用到 Agent
+          </BeButton>
+        </BeFlex>
+
+        <BeFlex className="wb-apikey-current-line" align="center" gap={6} wrap="wrap">
+          <BeText type="secondary" className="wb-apikey-current-label">当前使用</BeText>
+          <BeTag color="processing" className="wb-apikey-current-model">{currentModel}</BeTag>
+          {currentEffort ? <BeTag color="purple">思考强度 {currentEffort}</BeTag> : null}
+        </BeFlex>
+
+        <BeDivider />
+
+        {models.length === 0 ? (
+          <BeFlex className="wb-apikey-models-empty" justify="center" align="center">
+            <BeText type="secondary">{isNew ? '保存 API 后自动获取模型与思考强度' : fetchingModels ? '正在获取模型与思考强度…' : '暂无模型，点击「获取模型 ID」重试'}</BeText>
+          </BeFlex>
+        ) : (
+          <BeStack className="wb-apikey-model-area" gap={8}>
+            <BeInput
+              allowClear
+              value={modelSearch}
+              onChange={(event) => setModelSearch(event.target.value)}
+              placeholder="搜索模型 ID"
+              className="wb-apikey-model-search"
+            />
+            <BeStack className="wb-apikey-model-list" gap={5}>
+              {filteredModels.length === 0 ? (
+                <BeText type="secondary" className="wb-apikey-model-no-match">没有匹配的模型</BeText>
+              ) : filteredModels.map((model) => (
+                <BeButton
+                  key={model.id}
+                  type="text"
+                  className={`wb-apikey-model-row${selectedModel === model.id ? ' is-selected' : ''}`}
+                  onClick={() => chooseModel(model.id)}
+                >
+                  <BeFlex className="wb-apikey-model-line" justify="space-between" align="center" gap={10} wrap="wrap">
+                    <BeText as="span" strong className="wb-apikey-model-id">{model.id}</BeText>
+                    {model.reasoning ? (
+                      <BeTag color="purple" className="wb-apikey-model-effort">思考 {model.reasoningEfforts.join(' / ')}</BeTag>
+                    ) : null}
+                  </BeFlex>
+                </BeButton>
+              ))}
+            </BeStack>
+          </BeStack>
+        )}
+      </BePanel>
     </BeStack>
   );
 }

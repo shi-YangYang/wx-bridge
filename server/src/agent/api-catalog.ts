@@ -1,5 +1,31 @@
 import { AppError, unprocessable } from '../domain/errors.js';
 
+/** 内置订阅预设的服务端请求头；占位符在真实模型调用时由 provider 按会话替换。 */
+export const API_PRESET_HEADERS: Record<string, Record<string, string>> = {
+  'opencode-go': {
+    'User-Agent': 'opencode/1.18.29',
+    'x-opencode-client': 'dsh',
+    'x-opencode-session': '{sessionId}',
+    'x-opencode-request': '{requestId}',
+  },
+};
+
+export function normalizePresetId(raw: string | undefined | null): string | undefined {
+  const value = String(raw ?? '').trim();
+  if (!value) return undefined;
+  return /^[a-z0-9][a-z0-9-]{0,59}$/.test(value) ? value : undefined;
+}
+
+export function presetHeaders(presetId: string | undefined | null, sessionId = 'api-catalog', requestId = 'api-catalog'): Record<string, string> | undefined {
+  const preset = normalizePresetId(presetId);
+  const source = preset ? API_PRESET_HEADERS[preset] : undefined;
+  if (!source) return undefined;
+  return Object.fromEntries(Object.entries(source).map(([name, value]) => [
+    name,
+    value.replaceAll('{sessionId}', sessionId).replaceAll('{requestId}', requestId),
+  ]));
+}
+
 export interface AgentModelInfo {
   id: string;
   name: string;
@@ -60,7 +86,7 @@ function upstreamMessage(data: unknown, text: string, status: number): string {
   return `上游返回 HTTP ${status}`;
 }
 
-async function requestUpstream(url: string, apiKey: string, timeoutMs = 15_000): Promise<{ status: number; data: unknown; text: string; latencyMs: number }> {
+async function requestUpstream(url: string, apiKey: string, presetId?: string | null, timeoutMs = 15_000): Promise<{ status: number; data: unknown; text: string; latencyMs: number }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const started = Date.now();
@@ -68,6 +94,7 @@ async function requestUpstream(url: string, apiKey: string, timeoutMs = 15_000):
     const response = await fetch(url, {
       method: 'GET',
       headers: {
+        ...(presetHeaders(presetId) ?? {}),
         accept: 'application/json',
         ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
       },
@@ -108,38 +135,52 @@ export function parseModelsPayload(data: unknown): AgentModelInfo[] {
     seen.add(id);
     const params = Array.isArray(item.supported_parameters) ? item.supported_parameters.map(String) : [];
     const reasoningRaw = item.reasoning && typeof item.reasoning === 'object' ? item.reasoning as Record<string, unknown> : null;
+    // OpenCode Go/Zen：capabilities.reasoning = { supported, effort: ['low','high','max'] }
+    const capabilities = item.capabilities && typeof item.capabilities === 'object' ? item.capabilities as Record<string, unknown> : null;
+    const capabilityReasoning = capabilities?.reasoning && typeof capabilities.reasoning === 'object'
+      ? capabilities.reasoning as Record<string, unknown>
+      : null;
+    const capabilityEfforts = capabilityReasoning && Array.isArray(capabilityReasoning.effort)
+      ? capabilityReasoning.effort.map((value) => String(value).trim()).filter(Boolean)
+      : [];
     const rawEfforts = reasoningRaw && Array.isArray(reasoningRaw.supported_efforts)
       ? reasoningRaw.supported_efforts.map((value) => String(value).trim()).filter(Boolean)
       : reasoningRaw && Array.isArray(reasoningRaw.efforts)
         ? reasoningRaw.efforts.map((value) => String(value).trim()).filter(Boolean)
-        : [];
+        : capabilityEfforts;
     const reasoning = Boolean(reasoningRaw)
+      || capabilityReasoning?.supported === true
+      || rawEfforts.length > 0
       || params.includes('reasoning')
       || params.includes('reasoning_effort')
       || params.includes('include_reasoning')
       || item.supports_reasoning === true;
     const reasoningEfforts = rawEfforts.length > 0 ? rawEfforts : (reasoning ? ['low', 'medium', 'high'] : []);
-    const defaultEffort = reasoningRaw && typeof reasoningRaw.default_effort === 'string' ? reasoningRaw.default_effort.trim() : '';
-    const contextLengthRaw = Number(item.context_length ?? item.contextLength);
+    const rawDefaultEffort = (reasoningRaw && typeof reasoningRaw.default_effort === 'string' ? reasoningRaw.default_effort.trim() : '')
+      || (capabilityReasoning && typeof capabilityReasoning.default_effort === 'string' ? capabilityReasoning.default_effort.trim() : '');
+    const defaultEffort = rawDefaultEffort
+      || (reasoningEfforts.includes('medium') ? 'medium' : reasoningEfforts.includes('high') ? 'high' : reasoningEfforts[0] || '');
+    const limit = item.limit && typeof item.limit === 'object' ? item.limit as Record<string, unknown> : null;
+    const contextLengthRaw = Number(item.context_length ?? item.contextLength ?? limit?.context);
     result.push({
       id,
       name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : id,
       ...(Number.isFinite(contextLengthRaw) && contextLengthRaw > 0 ? { contextLength: Math.round(contextLengthRaw) } : {}),
       reasoning,
       reasoningEfforts,
-      defaultReasoningEffort: defaultEffort || reasoningEfforts[0] || '',
+      defaultReasoningEffort: defaultEffort,
     });
   }
   return result;
 }
 
-export async function testApiConnection(baseUrlRaw: string, apiKey: string): Promise<ApiConnectionResult> {
+export async function testApiConnection(baseUrlRaw: string, apiKey: string, presetId?: string | null): Promise<ApiConnectionResult> {
   const baseUrl = normalizeApiBaseUrl(baseUrlRaw);
   if (!apiKey.trim()) return { ok: false, status: 0, latencyMs: 0, message: '请填写 API Key' };
   const openrouter = isOpenRouterBase(baseUrl);
   const url = `${baseUrl}${openrouter ? '/key' : '/models'}`;
   try {
-    const result = await requestUpstream(url, apiKey);
+    const result = await requestUpstream(url, apiKey, presetId);
     if (result.status < 200 || result.status >= 300) {
       return { ok: false, status: result.status, latencyMs: result.latencyMs, message: upstreamMessage(result.data, result.text, result.status) };
     }
@@ -150,9 +191,9 @@ export async function testApiConnection(baseUrlRaw: string, apiKey: string): Pro
   }
 }
 
-export async function fetchProviderModels(baseUrlRaw: string, apiKey: string): Promise<AgentModelInfo[]> {
+export async function fetchProviderModels(baseUrlRaw: string, apiKey: string, presetId?: string | null): Promise<AgentModelInfo[]> {
   const baseUrl = normalizeApiBaseUrl(baseUrlRaw);
-  const result = await requestUpstream(`${baseUrl}/models`, apiKey);
+  const result = await requestUpstream(`${baseUrl}/models`, apiKey, presetId);
   if (result.status < 200 || result.status >= 300) {
     throw unprocessable('upstream_error', upstreamMessage(result.data, result.text, result.status));
   }

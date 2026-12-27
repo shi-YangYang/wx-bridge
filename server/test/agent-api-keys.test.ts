@@ -3,17 +3,17 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { createMockAccount, createTestApp } from './helpers.js';
-import { isOpenRouterBase, maskApiKey, parseModelsPayload } from '../src/agent/api-catalog.js';
+import { isOpenRouterBase, maskApiKey, parseModelsPayload, presetHeaders } from '../src/agent/api-catalog.js';
 import { OpenAiProvider } from '../src/agent/provider.js';
 
 test('Agent API Key 配置：脱敏、测试连接、自动解析 OpenRouter 模型/思考强度、动态 provider 与工具白名单', async () => {
-  const upstreamRequests: Array<{ method: string; url: string; authorization?: string; body: any }> = [];
+  const upstreamRequests: Array<{ method: string; url: string; authorization?: string; headers: Record<string, unknown>; body: any }> = [];
   const upstream = createServer((request, response) => {
     let raw = '';
     request.on('data', (chunk) => { raw += chunk; });
     request.on('end', () => {
       const body = raw ? JSON.parse(raw) : null;
-      upstreamRequests.push({ method: request.method || '', url: request.url || '', authorization: String(request.headers.authorization || ''), body });
+      upstreamRequests.push({ method: request.method || '', url: request.url || '', authorization: String(request.headers.authorization || ''), headers: request.headers as Record<string, unknown>, body });
       response.setHeader('content-type', 'application/json');
       if (request.headers.authorization !== 'Bearer sk-local-secret-123456') {
         response.writeHead(401);
@@ -75,17 +75,32 @@ test('Agent API Key 配置：脱敏、测试连接、自动解析 OpenRouter 模
     assert.equal(parsed[0].contextLength, 256000);
     assert.equal(parsed[1].reasoning, false);
     assert.deepEqual(parsed[1].reasoningEfforts, []);
+    const opencodeModels = parseModelsPayload({
+      data: [{
+        id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash',
+        limit: { context: 1000000, output: 384000 },
+        capabilities: { reasoning: { supported: true, effort: ['low', 'high', 'max'] }, tools: { supported: true } },
+      }],
+    });
+    assert.equal(opencodeModels[0].reasoning, true);
+    assert.deepEqual(opencodeModels[0].reasoningEfforts, ['low', 'high', 'max']);
+    assert.equal(opencodeModels[0].defaultReasoningEffort, 'high');
+    assert.equal(opencodeModels[0].contextLength, 1000000);
+    const opencodeHeaders = presetHeaders('opencode-go');
+    assert.equal(opencodeHeaders?.['User-Agent'], 'opencode/1.18.29');
+    assert.equal(opencodeHeaders?.['x-opencode-client'], 'dsh');
     assert.equal(isOpenRouterBase('https://openrouter.ai/api/v1'), true);
     assert.equal(isOpenRouterBase(baseUrl), false);
     assert.equal(maskApiKey('sk-local-secret-123456').includes('secret'), false);
 
     await createMockAccount(ctx, { profile: 'balanced' });
-    const created = await ctx.api('POST', '/api/agent/api-keys', { name: '本地测试服务', baseUrl, apiKey: 'sk-local-secret-123456' });
+    const created = await ctx.api('POST', '/api/agent/api-keys', { name: '本地测试服务', baseUrl, apiKey: 'sk-local-secret-123456', presetId: 'opencode-go' });
     assert.equal(created.statusCode, 200, created.body);
     const createdBody = created.json();
     assert.equal(createdBody.profiles.length, 1);
     const profileId = createdBody.profiles[0].id as string;
     assert.equal(createdBody.profiles[0].active, true);
+    assert.equal(createdBody.profiles[0].presetId, 'opencode-go');
     assert.equal(createdBody.profiles[0].keyPreview, 'sk-••••••3456');
     assert.equal(createdBody.activeId, profileId);
     assert.equal(createdBody.savedProfileId, profileId);
@@ -100,6 +115,10 @@ test('Agent API Key 配置：脱敏、测试连接、自动解析 OpenRouter 模
     assert.equal(okTest.json().ok, true);
     assert.equal(okTest.json().status, 200);
     assert.equal(typeof okTest.json().latencyMs, 'number');
+    const modelTestRequest = upstreamRequests.find((item) => item.url === '/v1/models');
+    assert.ok(modelTestRequest);
+    assert.equal(modelTestRequest.headers['user-agent'], 'opencode/1.18.29');
+    assert.equal(modelTestRequest.headers['x-opencode-client'], 'dsh');
     const badTest = await ctx.api('POST', '/api/agent/api-keys/test', { id: profileId, baseUrl, apiKey: 'wrong-key' });
     assert.equal(badTest.statusCode, 200, badTest.body);
     assert.equal(badTest.json().ok, false);

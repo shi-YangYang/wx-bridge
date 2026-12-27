@@ -6598,3 +6598,158 @@ body {
   .wb-outbox-rich-sticker.ant-btn .wb-sticker-image { max-width: 150px; max-height: 150px; }
   .wb-outbox-audio-card { width: 100%; }
 }
+
+/* ============================================================
+   API Key 页面 3.0：单栏精简 + 内置订阅预设 + 少字清爽布局
+   ============================================================ */
+.wb-apikey-page {
+  width: 100%;
+  max-width: 1000px;
+  margin: 0 auto;
+  padding: 16px 24px 40px;
+  box-sizing: border-box;
+}
+.wb-apikey-top { width: 100%; padding: 0 0 2px; min-height: 36px; }
+.wb-apikey-top .wb-apikey-title { margin: 0; font-size: 20px; font-weight: 700; line-height: 1.3; letter-spacing: -.02em; color: var(--wb-ink); }
+.wb-apikey-saved-select { width: 230px; }
+.wb-apikey-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  padding: 20px 22px 22px;
+  border: 1px solid var(--wb-line);
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 14px 38px -32px rgba(30, 41, 59, .38);
+}
+.wb-apikey-card-head { width: 100%; min-height: 22px; }
+.wb-apikey-card-title { margin: 0; font-size: 15px; font-weight: 660; line-height: 1.4; color: var(--wb-ink); }
+.wb-apikey-presets { margin-top: -2px; }
+.wb-apikey-preset.ant-btn {
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--wb-line);
+  border-radius: 9px;
+  background: #fff;
+  color: var(--wb-ink-2);
+  font-size: 12.5px;
+  font-weight: 550;
+  box-shadow: none;
+}
+.wb-apikey-preset.ant-btn:hover {
+  border-color: #a5b4fc;
+  background: #f7f8ff;
+  color: var(--wb-accent-ink);
+}
+.wb-apikey-preset.is-active.ant-btn {
+  border-color: #a5b4fc;
+  background: var(--wb-accent-soft);
+  color: var(--wb-accent-ink);
+  box-shadow: inset 0 0 0 1px rgba(79, 70, 229, .08);
+}
+.wb-apikey-form { width: 100%; gap: 12px !important; }
+.wb-apikey-page .wb-apikey-field { width: 100%; gap: 5px; }
+.wb-apikey-page .wb-apikey-field > .wb-apikey-label.wb-be-text,
+.wb-apikey-page .wb-apikey-label.wb-be-text {
+  color: var(--wb-ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.wb-apikey-card .ant-input,
+.wb-apikey-card .ant-input-affix-wrapper,
+.wb-apikey-card .ant-input-number,
+.wb-apikey-card .ant-select-selector {
+  min-height: 40px;
+  border-radius: 10px;
+}
+.wb-apikey-card .ant-input-affix-wrapper .ant-input { min-height: 0; }
+.wb-apikey-actions { margin-top: 2px; }
+.wb-apikey-page .wb-apikey-test-result {
+  flex-direction: row;
+  align-items: center;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+.wb-apikey-page .wb-apikey-test-title { font-size: 13px; font-weight: 650; }
+.wb-apikey-page .wb-apikey-test-message { font-size: 12.5px; color: inherit; opacity: .9; overflow-wrap: anywhere; }
+
+/* 模型与思考强度卡片 */
+.wb-apikey-page .wb-apikey-models-card { gap: 13px; }
+.wb-apikey-page .wb-apikey-models-card .wb-be-divider { margin: 1px 0; background: var(--wb-line-2); }
+.wb-apikey-page .wb-apikey-select-row { width: 100%; align-items: flex-end; }
+.wb-apikey-page .wb-apikey-field-grow { flex: 1 1 320px; width: auto; min-width: 0; }
+.wb-apikey-page .wb-apikey-field-effort { flex: 0 1 180px; width: 180px; min-width: 140px; }
+.wb-apikey-page .wb-apikey-current-line {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: #f7f8fc;
+}
+.wb-apikey-page .wb-apikey-current-label { font-size: 12.5px; color: var(--wb-muted); }
+.wb-apikey-page .wb-apikey-current-line .ant-tag { margin-inline-end: 0; font-size: 12px; line-height: 20px; }
+.wb-apikey-page .wb-apikey-models-empty { min-height: 82px; width: 100%; }
+.wb-apikey-page .wb-apikey-models-empty .wb-be-text { font-size: 13px; color: var(--wb-muted); }
+.wb-apikey-page .wb-apikey-model-area { width: 100%; gap: 8px !important; }
+.wb-apikey-page .wb-apikey-model-search.ant-input,
+.wb-apikey-page .wb-apikey-model-search.ant-input-affix-wrapper {
+  max-width: 340px;
+  width: 100%;
+  min-height: 36px;
+  border-radius: 10px;
+}
+.wb-apikey-page .wb-apikey-model-list {
+  max-height: 392px;
+  overflow-y: auto;
+  gap: 5px !important;
+  margin-top: 0;
+  padding-right: 3px;
+}
+.wb-apikey-page .wb-apikey-model-row.ant-btn {
+  display: block;
+  width: 100%;
+  height: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--wb-line);
+  border-radius: 10px;
+  background: #fff;
+  text-align: left;
+  white-space: normal;
+  box-shadow: none;
+}
+.wb-apikey-page .wb-apikey-model-row.ant-btn + .ant-btn { margin-left: 0 !important; }
+.wb-apikey-page .wb-apikey-model-row.ant-btn:hover { border-color: #c7d2fe; background: #f8f9ff; }
+.wb-apikey-page .wb-apikey-model-row.is-selected.ant-btn {
+  border-color: #a5b4fc;
+  background: #f1f3ff;
+  box-shadow: none;
+}
+.wb-apikey-page .wb-apikey-model-row.ant-btn > span { display: block; width: 100%; }
+.wb-apikey-page .wb-apikey-model-line { width: 100%; }
+.wb-apikey-page .wb-apikey-model-id { color: var(--wb-ink); font-size: 13px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; text-align: left; }
+.wb-apikey-page .wb-apikey-model-effort.ant-tag {
+  flex: 0 0 auto;
+  margin-inline-end: 0;
+  font-size: 11.5px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+.wb-apikey-page .wb-apikey-model-no-match { display: block; padding: 16px 0; text-align: center; font-size: 13px; color: var(--wb-muted); }
+
+@media (max-width: 760px) {
+  .wb-apikey-page { padding: 12px 14px 32px; }
+  .wb-apikey-top .wb-apikey-title { font-size: 18px; }
+  .wb-apikey-top { align-items: center; }
+  .wb-apikey-top > .wb-be-row:last-child { flex: 1 1 auto; justify-content: flex-end; min-width: 0; }
+  .wb-apikey-saved-select { width: auto; flex: 1 1 150px; min-width: 0; max-width: 220px; }
+  .wb-apikey-card { padding: 16px 14px 17px; gap: 12px; border-radius: 14px; }
+  .wb-apikey-preset.ant-btn { height: 30px; padding: 0 10px; font-size: 12px; }
+  .wb-apikey-page .wb-apikey-field-effort { flex: 1 1 100%; width: 100%; }
+  .wb-apikey-page .wb-apikey-select-row > .wb-be-button.ant-btn { width: 100%; }
+  .wb-apikey-page .wb-apikey-model-search.ant-input,
+  .wb-apikey-page .wb-apikey-model-search.ant-input-affix-wrapper { max-width: none; }
+  .wb-apikey-page .wb-apikey-model-list { max-height: 340px; }
+}

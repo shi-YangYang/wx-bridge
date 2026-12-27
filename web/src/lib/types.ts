@@ -211,6 +211,7 @@ export interface AgentApiProfile {
   baseUrl: string;
   keyPreview: string;
   isOpenRouter: boolean;
+  presetId: string | null;
   active: boolean;
   createdAt: number;
   updatedAt: number;
