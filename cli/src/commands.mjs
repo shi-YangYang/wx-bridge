@@ -19,7 +19,7 @@ import {
   wxArgs,
   wxJson,
 } from './runtime.mjs';
-import { ensureAgent, ensureCore, ensureSidecar, rollbackStarted, stopAll, stopService } from './services.mjs';
+import { ensureAgent, ensureCore, ensureSidecar, rollbackStarted, stopAllGracefully, stopService } from './services.mjs';
 import { runDoctor } from './doctor.mjs';
 import { renderSystemdUnit } from './systemd.mjs';
 import { withCommandLock } from './lock.mjs';
@@ -475,7 +475,7 @@ async function cmdLogin(config, flags) {
     out(`  wx-bridge 核心：${config.core.url}`);
     out(`  微信账号：${accountDisplayName(account)}${account.wxid ? ` (${account.wxid})` : ''}`);
     out(`  sidecar：${config.sidecar.url}`);
-    out(`  登录状态已保存在：${config.agent.dataDir}（下次 npm run dev 自动复用）`);
+    out(`  登录状态已保存在：${config.agent.dataDir}（运行期间复用；正常 down 后会清除，下次需重新扫码）`);
     return 0;
   } catch (error) {
     if (started.length > 0) {
@@ -609,7 +609,8 @@ async function cmdServe(config, flags = {}) {
     // 先等当前 tick/ensure 收尾，避免 stopAll 之后又被守护循环重新拉起。
     const loopError = await loopSettled;
     try {
-      const results = await stopAll(config);
+      const { logout, results } = await stopAllGracefully(config);
+      out(describeLogout(logout));
       out(results.map((item) => `${item.label}:${item.stopped ? '已停止' : item.stale ? '已退出' : '未运行'}`).join('，'));
       settle(loopError ? 1 : 0);
     } catch (error) {
@@ -719,7 +720,7 @@ async function cmdStatus(config, flags = {}) {
     return 1;
   }
   if (!coreOk || !agentOk || !online || !sidecarOk) {
-    out('提示：在仓库根目录运行 `npm run dev` 启动统一全栈（已有登录态会自动复用）。');
+    out('提示：在仓库根目录运行 `npm run dev` 启动统一全栈（运行中的会话会直接复用；正常关闭后需重新扫码）。');
     return 1;
   }
   return accountOk ? 0 : 1;
@@ -806,11 +807,29 @@ async function cmdOnebot(config, flags) {
 }
 
 async function cmdDown(config) {
-  const results = await stopAll(config);
+  const { logout, results } = await stopAllGracefully(config);
+  out(describeLogout(logout));
   for (const result of results) {
     out(`${result.label}：${result.stopped ? '已停止' : result.stale ? '进程已不存在（已清理 pid）' : '未运行'}`);
   }
   return 0;
+}
+
+function describeLogout(logout) {
+  if (!logout?.attempted) return '微信登录：原生协议 daemon 未运行，跳过退出登录';
+  const remote = logout.remoteOutcome === 'confirmed'
+    ? '已通知微信退出登录'
+    : logout.remoteOutcome === 'not_attempted'
+      ? (logout.logoutState === 'succeeded' ? '当前未登录，已完成本地退出' : '未发送退出请求')
+      : logout.remoteOutcome === 'failed'
+        ? '微信拒绝了退出请求'
+        : logout.remoteOutcome === 'unknown'
+          ? '退出请求结果未知'
+          : `退出请求未完成${logout.logoutError ? `（${logout.logoutError}）` : ''}`;
+  const local = logout.forgot
+    ? '本地登录态已清除，下次启动需重新扫码登录'
+    : `本地登录态清除失败${logout.forgetError ? `：${logout.forgetError}` : ''}`;
+  return `微信登录：${remote}；${local}`;
 }
 
 async function cmdSend(config, positionals, flags) {
@@ -1308,13 +1327,13 @@ async function cmdLogs(config, positionals, flags) {
 function printHelp() {
   out(`wx-bridge CLI ${CLI_VERSION} — 原生微信个人机器人桥
 
-统一启动入口：在仓库根目录运行 npm run dev（自动构建 web+server、复用/完成登录，并启动原生 daemon、sidecar、核心 :8789 与 Vite :6100）；login/up/down/serve 为其底层管理命令。
+统一启动入口：在仓库根目录运行 npm run dev（自动构建 web+server、复用已启动服务或完成登录，并启动原生 daemon、sidecar、核心 :8789 与 Vite :6100）；login/up/down/serve 为其底层管理命令。正常 down 会优雅退出微信并清除本地登录态，下次启动需重新扫码。
 
 用法：wx-bridge <命令> [选项]
 
 核心命令：
-  login                 扫码登录（已有设备信任时自动复用），并初始化 sidecar + 核心 + 账号
-  up                    启动原生协议 daemon / sidecar / 核心，不需要重新扫码
+  login                 登录并初始化 sidecar + 核心 + 账号（正常 down 后下次需重新扫码）
+  up                    启动原生协议 daemon / sidecar / 核心（复用当前已登录会话）
   status [--json]       查看核心、原生协议、sidecar 与微信账号在线状态
   doctor [--json]       服务器部署自检：运行时/构建/原生内核/目录权限/端口/核心鉴权
   serve [--interval 5000]
@@ -1329,7 +1348,7 @@ function printHelp() {
   agent reset <sessionId>
   agent run <runId>
   agent runs [--account ID] [--session ID] [--limit 30] [--json]
-  down                  停止由 CLI 启动的 sidecar / 核心 / daemon
+  down                  正常退出微信登录、清除本地登录态并停止 sidecar / 核心 / daemon（下次需重新扫码）
   send <会话ID> <文本>  经 outbox + Governor 发送文本并等待结果
   send <会话ID> --image/--file/--voice/--video <路径> [--text 说明]
                         发送图片或文件（先复制到私有媒体目录再入队）

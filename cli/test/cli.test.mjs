@@ -12,7 +12,7 @@ import { parseJsonOutput, rotateActiveLogFile, rotateLogFile } from '../src/runt
 import { httpJson } from '../src/http.mjs';
 import { renderSystemdUnit } from '../src/systemd.mjs';
 import { withCommandLock } from '../src/lock.mjs';
-import { ensureCore, rollbackStarted } from '../src/services.mjs';
+import { ensureCore, logoutBeforeStop, rollbackStarted } from '../src/services.mjs';
 import { StackSupervisor } from '../src/supervisor.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -764,6 +764,33 @@ test('CLI 远程核心模式：status --json / send 文本 / doctor 可用，媒
   }
 });
 
+
+test('logoutBeforeStop：先通知微信退出登录，再清除本地登录凭据', async () => {
+  const { env, root } = tempEnv();
+  const fakeWx = path.join(root, 'fake-wx.mjs');
+  fs.writeFileSync(fakeWx, [
+    '#!/usr/bin/env node',
+    'const args = process.argv.slice(2);',
+    "if (args.includes('logout')) console.log(JSON.stringify({ state: 'succeeded', result: { remoteOutcome: 'confirmed' } }));",
+    "else if (args.includes('forget')) console.log(JSON.stringify({ state: 'succeeded', result: { credentialsRetained: false } }));",
+    'else process.exit(2);',
+    '',
+  ].join('\n'), { mode: 0o755 });
+  const loaded = loadConfig({ env: { ...env, WX_BRIDGE_WX_BIN: fakeWx }, home: root, create: true });
+  fs.mkdirSync(path.dirname(loaded.config.agent.pidFile), { recursive: true });
+  const dummy = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  fs.writeFileSync(loaded.config.agent.pidFile, String(dummy.pid));
+  try {
+    const outcome = await logoutBeforeStop(loaded.config);
+    assert.equal(outcome.attempted, true);
+    assert.equal(outcome.logoutState, 'succeeded');
+    assert.equal(outcome.remoteOutcome, 'confirmed');
+    assert.equal(outcome.forgot, true);
+  } finally {
+    dummy.kill('SIGKILL');
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('rollbackStarted：启动事务失败时只逆序停止本次新拉起的进程并清理 PID 文件', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wx-bridge-rollback-'));

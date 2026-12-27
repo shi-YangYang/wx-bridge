@@ -15,6 +15,7 @@ import {
   sleep,
   spawnDetached,
   waitFor,
+  wxJson,
   writePid,
 } from './runtime.mjs';
 
@@ -239,6 +240,39 @@ export async function stopAll(config) {
   results.push(await stopService(config.core.pidFile, '核心'));
   results.push(await stopService(config.agent.pidFile, '原生协议 daemon'));
   return results;
+}
+
+/**
+ * 正常关闭微信会话：先让原生 daemon 向微信提交退出登录，再清除本地登录凭据。
+ * 这样关闭后不会留下服务端/本地“幽灵会话”，下次启动必须重新扫码登录。
+ */
+export async function logoutBeforeStop(config) {
+  const pid = readPid(config.agent.pidFile);
+  if (!pid || !isAlive(pid)) {
+    return { attempted: false, skipped: 'daemon_not_running' };
+  }
+  const logout = await wxJson(config, ['auth', 'logout', '--wait', '8'], { timeoutMs: 15000 });
+  const logoutOp = logout.json && typeof logout.json === 'object' ? logout.json : null;
+  const forget = await wxJson(config, ['auth', 'forget', '--yes'], { timeoutMs: 10000 });
+  const forgetOp = forget.json && typeof forget.json === 'object' ? forget.json : null;
+  return {
+    attempted: true,
+    logoutState: logoutOp?.state || null,
+    remoteOutcome: logoutOp?.result?.remoteOutcome || null,
+    logoutError: logout.code === 0
+      ? null
+      : (logout.error?.message || logout.stderr?.trim().slice(-300) || (logout.timedOut ? 'timeout' : `exit ${logout.code}`)),
+    forgot: forget.code === 0 && forgetOp?.state === 'succeeded' && forgetOp?.result?.credentialsRetained === false,
+    forgetError: forget.code === 0 && forgetOp?.state === 'succeeded'
+      ? null
+      : (forget.error?.message || forget.stderr?.trim().slice(-300) || (forget.timedOut ? 'timeout' : `exit ${forget.code}`)),
+  };
+}
+
+export async function stopAllGracefully(config) {
+  const logout = await logoutBeforeStop(config);
+  const results = await stopAll(config);
+  return { logout, results };
 }
 
 /**

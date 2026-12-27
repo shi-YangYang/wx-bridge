@@ -3,7 +3,7 @@
  * wx-bridge 唯一启动入口（npm run dev）。
  * 1) 自动构建最新 server/dist；2) 经 CLI 完成登录/复用登录态并拉起原生 daemon、sidecar、核心（:8789）；
  * 3) 启动 Vite 控制台（:6100，/api 代理到同一核心）。
- * 仅 Ctrl+C/SIGTERM 显式停止全部服务；端口占用、构建失败或 Vite 异常不会停止已运行的微信会话与服务。
+ * 仅 Ctrl+C/SIGTERM 显式优雅退出微信登录、清除本地登录态并停止全部服务；端口占用、构建失败或 Vite 异常不会停止已运行的微信会话与服务。
  * 不再启动独立的 8787 开发核心或使用仓库 ./data，登录态/数据统一在 CLI 的 XDG 目录。
  */
 import fs from 'node:fs';
@@ -180,7 +180,7 @@ async function main() {
     process.exit(signalExitCode(interrupted));
   }
   const target = config.core.url;
-  console.log(`[dev] 控制台开发地址：http://${WEB_HOST}:${WEB_PORT}  →  API 核心：${target}（Ctrl+C 同时停止控制台与全部服务）`);
+  console.log(`[dev] 控制台开发地址：http://${WEB_HOST}:${WEB_PORT}  →  API 核心：${target}（Ctrl+C 优雅退出微信登录并停止全部服务，下次启动需重新扫码）`);
   viteChild = spawn(process.execPath, [viteBin], {
     cwd: path.join(ROOT, 'web'),
     env: { ...process.env, WX_BRIDGE_DEV_API_TARGET: target },
