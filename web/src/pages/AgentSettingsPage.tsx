@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App } from 'antd';
 import { ArrowRightOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
+import { AGENT_PROMPT_TEMPLATES, type AgentPromptTemplate } from '@/lib/agentPromptTemplates';
 import type { AgentSettingsResponse, AgentToolsResponse } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
 import { ErrorState, NoAccountState } from '@/components/ui';
@@ -55,7 +56,7 @@ export function AgentSettingsPage() {
 
 function AgentSettingsContent() {
   const navigate = useNavigate();
-  const { message: toast } = App.useApp();
+  const { message: toast, modal } = App.useApp();
   const queryClient = useQueryClient();
   const [form, setForm] = useState<SettingsForm>(DEFAULT_FORM);
   const hydratedRef = useRef(false);
@@ -149,6 +150,26 @@ function AgentSettingsContent() {
   const selectableTools = tools.length > 0 ? tools.map((tool) => tool.name) : form.enabledTools;
   const setTools = (next: string[]) => setForm((current) => ({ ...current, enabledTools: next }));
 
+  const applyPromptTemplate = (template: AgentPromptTemplate) => {
+    setForm((current) => ({ ...current, systemPrompt: template.prompt }));
+  };
+
+  const choosePromptTemplate = (template: AgentPromptTemplate) => {
+    if (settingsMutation.isPending) return;
+    const current = form.systemPrompt.trim();
+    if (!current || current === template.prompt.trim()) {
+      applyPromptTemplate(template);
+      return;
+    }
+    modal.confirm({
+      title: `使用「${template.name}」模板？`,
+      content: '当前系统提示词会被替换，保存修改后生效。',
+      okText: '使用模板',
+      cancelText: '取消',
+      onOk: () => applyPromptTemplate(template),
+    });
+  };
+
   const saveForm = () => {
     if (!dirty || settingsMutation.isPending) return;
     settingsMutation.mutate({
@@ -235,7 +256,22 @@ function AgentSettingsContent() {
                       </BeButton>
                     ) : null}
                   </BeFlex>
-                  <BeText as="span" className="wb-form-hint">留空使用内置提示词。</BeText>
+                  <BeFlex className="wb-prompt-template-row" align="center" wrap="wrap" gap={7}>
+                    <BeText as="span" className="wb-form-hint">内置模板</BeText>
+                    {AGENT_PROMPT_TEMPLATES.map((template) => (
+                      <BeTooltip key={template.id} title={template.description}>
+                        <BeButton
+                          size="small"
+                          type={form.systemPrompt.trim() === template.prompt.trim() ? 'primary' : 'default'}
+                          disabled={settingsMutation.isPending}
+                          onClick={() => choosePromptTemplate(template)}
+                        >
+                          {template.name}
+                        </BeButton>
+                      </BeTooltip>
+                    ))}
+                  </BeFlex>
+                  <BeText as="span" className="wb-form-hint">留空使用默认提示词；选择模板会替换当前内容，保存后生效。</BeText>
                   <BeTextArea
                     id="wb-agent-system-prompt"
                     className="wb-agent-prompt-input"
