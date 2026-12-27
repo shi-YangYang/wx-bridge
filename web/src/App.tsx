@@ -1,0 +1,308 @@
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { App as AntdApp, Select } from 'antd';
+import {
+  CameraOutlined,
+  ControlOutlined,
+  DashboardOutlined,
+  DownOutlined,
+  KeyOutlined,
+  MessageOutlined,
+  ReloadOutlined,
+  RobotOutlined,
+  SafetyCertificateOutlined,
+  SendOutlined,
+  SettingOutlined,
+  TableOutlined,
+  TeamOutlined,
+  UserAddOutlined,
+} from '@ant-design/icons';
+import { api } from '@/lib/api';
+import { STATUS_META } from '@/lib/format';
+import { useBridgeEvents } from '@/lib/useBridgeEvents';
+import { useNativeBehaviorGuard } from '@/lib/nativeBehavior';
+import { AppStateProvider, useAppState } from '@/state/AppState';
+import { PageActionSlotContext } from '@/components/PageChrome';
+import { BeButton } from '@/components/beui';
+import { LoginPage } from '@/pages/LoginPage';
+import { OverviewPage } from '@/pages/OverviewPage';
+import { MessagesPage } from '@/pages/MessagesPage';
+import { SocialPage } from '@/pages/SocialPage';
+import { OutboxPage } from '@/pages/OutboxPage';
+import { RiskPage } from '@/pages/RiskPage';
+import { AccountsPage } from '@/pages/AccountsPage';
+import { AgentSettingsPage } from '@/pages/AgentSettingsPage';
+import { ReplySettingsPage } from '@/pages/ReplySettingsPage';
+import { ApiKeysPage } from '@/pages/ApiKeysPage';
+
+const NAV_ITEMS = [
+  { to: '/', label: '概览', icon: <DashboardOutlined />, end: true },
+  { to: '/messages', label: '消息', icon: <MessageOutlined /> },
+  { to: '/outbox', label: '发送队列', icon: <SendOutlined />, badge: 'pending' as const },
+];
+
+const SOCIAL_ITEMS = [
+  { to: '/social/requests', label: '新的朋友', icon: <UserAddOutlined /> },
+  { to: '/social/contacts', label: '联系人', icon: <TeamOutlined /> },
+  { to: '/social/moments', label: '朋友圈', icon: <CameraOutlined /> },
+  { to: '/social/groups', label: '群组', icon: <TeamOutlined /> },
+];
+
+const ROUTE_META: Record<string, { section: string; label: string }> = {
+  '/': { section: '工作台', label: '概览' },
+  '/messages': { section: '工作台', label: '消息' },
+  '/outbox': { section: '工作台', label: '发送队列' },
+  '/social/requests': { section: '社交', label: '新的朋友' },
+  '/social/contacts': { section: '社交', label: '联系人' },
+  '/social/moments': { section: '社交', label: '朋友圈' },
+  '/social/groups': { section: '社交', label: '群组' },
+  '/accounts': { section: '设置', label: '账号' },
+  '/api-keys': { section: '设置', label: 'API Key' },
+  '/agent-settings': { section: '设置', label: 'Agent 设置' },
+  '/reply-settings': { section: '设置', label: '回复管理' },
+  '/risk': { section: '设置', label: '风控中心' },
+};
+
+const SETTINGS_ITEMS = [
+  { to: '/accounts', label: '账号', icon: <RobotOutlined /> },
+  { to: '/api-keys', label: 'API Key', icon: <KeyOutlined /> },
+  { to: '/agent-settings', label: 'Agent 设置', icon: <ControlOutlined /> },
+  { to: '/reply-settings', label: '回复管理', icon: <TableOutlined /> },
+  { to: '/risk', label: '风控中心', icon: <SafetyCertificateOutlined /> },
+];
+
+function Shell() {
+  const location = useLocation();
+  const queryClient = useQueryClient();
+  const { message } = AntdApp.useApp();
+  const { accounts, selectedId, setSelectedId, overview } = useAppState();
+  const [live, setLive] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [actionSlot, setActionSlot] = useState<HTMLDivElement | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(() => SETTINGS_ITEMS.some((item) => item.to === location.pathname));
+  const [socialOpen, setSocialOpen] = useState(() => SOCIAL_ITEMS.some((item) => item.to === location.pathname));
+  const timerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    if (SETTINGS_ITEMS.some((item) => item.to === location.pathname)) setSettingsOpen(true);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (SOCIAL_ITEMS.some((item) => item.to === location.pathname)) setSocialOpen(true);
+  }, [location.pathname]);
+
+  const handleEvent = useCallback(() => {
+    window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] !== 'session' });
+    }, 120);
+  }, [queryClient]);
+  useBridgeEvents(handleEvent, setLive);
+  useEffect(() => () => window.clearTimeout(timerRef.current), []);
+
+  const routeMeta = ROUTE_META[location.pathname] ?? ROUTE_META['/'];
+  const pending = overview?.totals.pending ?? 0;
+
+  const refreshAll = async () => {
+    setRefreshing(true);
+    try {
+      await queryClient.refetchQueries({ predicate: (query) => query.queryKey[0] !== 'session' });
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  return (
+    <div className="wb-shell">
+      <aside className="wb-sider">
+        <div className="wb-brand">
+          <img src="/favicon.svg" alt="" width={36} height={36} draggable={false} style={{ flex: '0 0 36px' }} />
+          <div className="wb-brand-text">
+            <div className="wb-brand-name">wx-bridge</div>
+          </div>
+        </div>
+        <nav className="wb-nav" aria-label="主导航">
+          {NAV_ITEMS.map((item) => (
+            <Fragment key={item.to}>
+              {item.to === '/outbox' ? (
+                <div className="wb-nav-group">
+                  <BeButton
+                    type="text"
+                    className={`wb-nav-item wb-nav-group-toggle ${SOCIAL_ITEMS.some((entry) => entry.to === location.pathname) ? 'active-parent' : ''}`}
+                    onClick={() => setSocialOpen((open) => !open)}
+                    aria-expanded={socialOpen}
+                  >
+                    <span className="wb-nav-icon"><TeamOutlined /></span>
+                    <span className="wb-nav-text">社交</span>
+                    <DownOutlined className={`wb-nav-caret ${socialOpen ? 'open' : ''}`} aria-hidden />
+                  </BeButton>
+                  {socialOpen ? (
+                    <div className="wb-nav-sub">
+                      {SOCIAL_ITEMS.map((entry) => (
+                        <NavLink key={entry.to} to={entry.to} className={({ isActive }) => `wb-nav-item wb-nav-sub-item ${isActive ? 'active' : ''}`}>
+                          <span className="wb-nav-icon">{entry.icon}</span>
+                          <span className="wb-nav-text">{entry.label}</span>
+                        </NavLink>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+              <NavLink to={item.to} end={item.end} className={({ isActive }) => `wb-nav-item ${isActive ? 'active' : ''}`} title={item.label}>
+                <span className="wb-nav-icon">{item.icon}</span>
+                <span className="wb-nav-text">{item.label}</span>
+                {item.badge === 'pending' && pending > 0 ? <span className="wb-nav-badge">{pending}</span> : null}
+              </NavLink>
+            </Fragment>
+          ))}
+          <div className="wb-nav-group">
+            <BeButton
+              type="text"
+              className={`wb-nav-item wb-nav-group-toggle ${SETTINGS_ITEMS.some((item) => item.to === location.pathname) ? 'active-parent' : ''}`}
+              onClick={() => setSettingsOpen((open) => !open)}
+              aria-expanded={settingsOpen}
+            >
+              <span className="wb-nav-icon"><SettingOutlined /></span>
+              <span className="wb-nav-text">设置</span>
+              <DownOutlined className={`wb-nav-caret ${settingsOpen ? 'open' : ''}`} aria-hidden />
+            </BeButton>
+            {settingsOpen ? (
+              <div className="wb-nav-sub">
+                {SETTINGS_ITEMS.map((item) => (
+                  <NavLink key={item.to} to={item.to} className={({ isActive }) => `wb-nav-item wb-nav-sub-item ${isActive ? 'active' : ''}`}>
+                    <span className="wb-nav-icon">{item.icon}</span>
+                    <span className="wb-nav-text">{item.label}</span>
+                  </NavLink>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        </nav>
+        <div className="wb-sider-foot">
+          <span className="wb-foot-text">
+            <strong>wx-bridge</strong> · v{overview?.version ?? '0.1.0'}
+          </span>
+        </div>
+      </aside>
+
+      <div className="wb-main">
+        <header className="wb-topbar">
+          <div className="wb-topbar-left">
+            <div className="wb-route-crumb" aria-label="当前位置">
+              <span className="wb-route-section">{routeMeta.section}</span>
+              <span className="wb-route-sep" aria-hidden="true">/</span>
+              <h1 className="wb-route-label">{routeMeta.label}</h1>
+            </div>
+            {accounts.length > 0 ? (
+              <>
+                <span className="wb-topbar-divider" aria-hidden="true" />
+                <span className="wb-topbar-account-mark" aria-hidden="true"><RobotOutlined /></span>
+                <Select
+                  value={selectedId ?? undefined}
+                  onChange={setSelectedId}
+                  variant="borderless"
+                  popupMatchSelectWidth={false}
+                  className="wb-topbar-account"
+                  aria-label="切换当前账号"
+                  style={{ minWidth: 160, maxWidth: 230, fontWeight: 600 }}
+                  options={accounts.map((account) => ({
+                    value: account.id,
+                    label: `${account.name} · ${STATUS_META[account.status].label}`,
+                  }))}
+                />
+              </>
+            ) : (
+              <span className="wb-topbar-caption">尚未接入账号</span>
+            )}
+          </div>
+          <div className="wb-topbar-right">
+            <div className="wb-topbar-actions" ref={setActionSlot} />
+            <span className="wb-topbar-divider wb-topbar-status-divider" aria-hidden="true" />
+            <span className={`wb-status-tag ${live ? 'on' : ''}`} title={live ? '实时连接正常' : '实时连接中断，正在自动重连'}>
+              <i className={`wb-live-dot ${live ? 'on' : ''}`} />
+              {live ? '已连接' : '未连接'}
+            </span>
+            <BeButton
+              type="text"
+              size="small"
+              icon={<ReloadOutlined />}
+              loading={refreshing}
+              onClick={() => void refreshAll()}
+              aria-label="刷新"
+              title="刷新"
+              className="wb-refresh-btn"
+            />
+          </div>
+        </header>
+
+        <main className={`wb-content${location.pathname === '/reply-settings' ? ' wb-content-flat' : ''}`}>
+          <PageActionSlotContext.Provider value={actionSlot}>
+          <div className="wb-route-stage" key={location.pathname}>
+          <Routes>
+            <Route path="/" element={<OverviewPage />} />
+            <Route path="/messages" element={<MessagesPage />} />
+            <Route path="/social" element={<Navigate to="/social/requests" replace />} />
+            <Route path="/social/requests" element={<SocialPage section="requests" />} />
+            <Route path="/social/contacts" element={<SocialPage section="contacts" />} />
+            <Route path="/social/moments" element={<SocialPage section="moments" />} />
+            <Route path="/social/groups" element={<SocialPage section="groups" />} />
+            <Route path="/rules" element={<Navigate to="/messages" replace />} />
+            <Route path="/agent" element={<Navigate to="/messages" replace />} />
+            <Route path="/api-keys" element={<ApiKeysPage />} />
+            <Route path="/agent-settings" element={<AgentSettingsPage />} />
+            <Route path="/reply-settings" element={<ReplySettingsPage />} />
+            <Route path="/outbox" element={<OutboxPage />} />
+            <Route path="/risk" element={<RiskPage />} />
+            <Route path="/accounts" element={<AccountsPage />} />
+            <Route path="/api-management" element={<Navigate to="/" replace />} />
+            <Route path="/integrations" element={<Navigate to="/" replace />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+          </div>
+          </PageActionSlotContext.Provider>
+        </main>
+      </div>
+    </div>
+  );
+}
+
+export default function App() {
+  useNativeBehaviorGuard();
+  const queryClient = useQueryClient();
+  const sessionQuery = useQuery({
+    queryKey: ['session'],
+    queryFn: () => api<{ authenticated: boolean }>('/api/auth/session'),
+    retry: false,
+    staleTime: 10_000,
+  });
+
+  useEffect(() => {
+    const handler = () => {
+      queryClient.setQueryData(['session'], { authenticated: false });
+      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'session' });
+    };
+    window.addEventListener('wxbridge:unauthorized', handler);
+    return () => window.removeEventListener('wxbridge:unauthorized', handler);
+  }, [queryClient]);
+
+  if (sessionQuery.isLoading) {
+    return <div className="wb-splash">正在连接 wx-bridge…</div>;
+  }
+  if (!sessionQuery.data?.authenticated) {
+    return (
+      <LoginPage
+        onLoggedIn={() => {
+          void queryClient.invalidateQueries({ queryKey: ['session'] });
+        }}
+      />
+    );
+  }
+  return (
+    <AppStateProvider>
+      <BrowserRouter>
+        <Shell />
+      </BrowserRouter>
+    </AppStateProvider>
+  );
+}

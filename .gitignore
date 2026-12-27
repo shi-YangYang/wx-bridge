@@ -1,0 +1,23 @@
+node_modules/
+dist/
+web/dist/
+server/dist/
+data/
+*.log
+.DS_Store
+.env
+.env.*
+!.env.example
+__pycache__/
+*.pyc
+.venv/
+coverage/
+.vite/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+.demo-data/
+
+# vendored native protocol core build output
+native-core/target/

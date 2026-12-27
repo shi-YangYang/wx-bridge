@@ -1,0 +1,18 @@
+{
+  "name": "@wx-bridge/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "wx-bridge command line interface for the wx-bridge Native Core protocol stack",
+  "license": "MIT",
+  "bin": {
+    "wx-bridge": "bin/wx-bridge.mjs",
+    "wxbr": "bin/wx-bridge.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  }
+}
