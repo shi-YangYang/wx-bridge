@@ -78,7 +78,7 @@ npm run dev           # 服务端 tsx watch :8787 + Vite :5173（代理 /api 到
 - 演示环境：`npm run build && npm run demo`（默认使用 `.demo-data/`，会清空并重建，仅本地演示）。
 - 测试：
   ```bash
-  npm test                            # 服务端 node:test（117 项）
+  npm test                            # 服务端 node:test（119 项）
   npm run typecheck                   # server + web
   npm run test:cli                                               # CLI 单元与 fake-core 集成测试
   cd sidecars/native_core && python3 -m unittest -v test_sidecar.py   # 原生协议 sidecar 单元测试
