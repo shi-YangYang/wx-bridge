@@ -31,6 +31,7 @@ import { registerSocialRoutes } from './routes/social.js';
 import { registerUserRoutes } from './routes/users.js';
 import { LocalLoginService } from './services/local-login.js';
 import { OneBotService } from './services/onebot.js';
+import { VERSION } from './version.js';
 
 /** 读取或生成管理令牌（自动生成时写入 <dataDir>/admin-token.txt，权限 0600）。 */
 export function ensureAdminToken(config: AppConfig): string {
@@ -202,6 +203,33 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
   await bridge.init();
   await localLogin.init();
   if (options.startScheduler !== false) bridge.startScheduler();
+
+  /**
+   * 就绪探针（匿名、只读）：与 /healthz 存活探针分离。
+   * 仅当数据库可查询且发送调度器正在运行（未处于关闭状态）时返回 200，否则 503。
+   * 不返回任何账号/令牌/队列详情，适合负载均衡、容器与 systemd ExecStartPost 检查。
+   */
+  app.get('/readyz', async (_request, reply) => {
+    let database = false;
+    try {
+      const row = db.prepare('SELECT 1 AS ok').get() as { ok?: number } | undefined;
+      database = row?.ok === 1;
+    } catch {
+      database = false;
+    }
+    const scheduler = bridge.scheduler.started;
+    const ready = database && scheduler;
+    reply.code(ready ? 200 : 503);
+    reply.header('cache-control', 'no-store');
+    return {
+      ok: ready,
+      ready,
+      name: 'wx-bridge',
+      version: VERSION,
+      uptimeSec: Math.floor(process.uptime()),
+      checks: { database, scheduler },
+    };
+  });
 
   app.addHook('onClose', async () => {
     onebot.close();

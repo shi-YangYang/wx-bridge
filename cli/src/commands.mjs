@@ -583,15 +583,19 @@ async function cmdServe(config, flags = {}) {
     settle = resolve;
   });
   let stopping = false;
+  const loop = supervisor.run();
+  const loopSettled = loop.then(() => null, (error) => error);
   const shutdown = async (signal) => {
     if (stopping) return;
     stopping = true;
     supervisor.stop();
     out(`\n收到 ${signal}，正在停止全部服务…`);
+    // 先等当前 tick/ensure 收尾，避免 stopAll 之后又被守护循环重新拉起。
+    const loopError = await loopSettled;
     try {
       const results = await stopAll(config);
       out(results.map((item) => `${item.label}:${item.stopped ? '已停止' : item.stale ? '已退出' : '未运行'}`).join('，'));
-      settle(0);
+      settle(loopError ? 1 : 0);
     } catch (error) {
       out(`停止服务失败：${error.message}`);
       settle(1);
@@ -601,8 +605,13 @@ async function cmdServe(config, flags = {}) {
   const onSigterm = () => void shutdown('SIGTERM');
   process.once('SIGINT', onSigint);
   process.once('SIGTERM', onSigterm);
+  void loopSettled.then((error) => {
+    if (error) {
+      out(`守护循环异常退出：${error.message}`);
+      void shutdown('ERROR');
+    }
+  });
   try {
-    await supervisor.run();
     return await done;
   } finally {
     process.off('SIGINT', onSigint);

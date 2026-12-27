@@ -122,3 +122,39 @@ test('认证：生产环境禁用 mock 适配器；未知接口返回 JSON 404',
     await ctx.close();
   }
 });
+
+
+test('就绪探针 /readyz：匿名可访问；调度器运行且数据库可查返回 200，未启动调度器返回 503', async () => {
+  const notStarted = await createTestApp();
+  try {
+    const liveness = await notStarted.app.inject({ method: 'GET', url: '/healthz' });
+    assert.equal(liveness.statusCode, 200);
+    assert.equal(liveness.json().ok, true);
+    const degraded = await notStarted.app.inject({ method: 'GET', url: '/readyz' });
+    assert.equal(degraded.statusCode, 503);
+    const body = degraded.json();
+    assert.equal(body.ok, false);
+    assert.equal(body.ready, false);
+    assert.equal(body.name, 'wx-bridge');
+    assert.deepEqual(body.checks, { database: true, scheduler: false });
+    assert.equal(typeof body.uptimeSec, 'number');
+    assert.equal(JSON.stringify(body).includes('token'), false);
+  } finally {
+    await notStarted.close();
+  }
+
+  const ready = await createTestApp({ startScheduler: true });
+  try {
+    const response = await ready.app.inject({ method: 'GET', url: '/readyz' });
+    assert.equal(response.statusCode, 200);
+    const body = response.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.ready, true);
+    assert.equal(body.name, 'wx-bridge');
+    assert.equal(body.checks.database, true);
+    assert.equal(body.checks.scheduler, true);
+    assert.match(String(response.headers['cache-control']), /no-store/);
+  } finally {
+    await ready.close();
+  }
+});

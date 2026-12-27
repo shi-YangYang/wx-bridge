@@ -41,6 +41,11 @@ export class SendScheduler {
     this.hooks = hooks;
   }
 
+  /** 供 /readyz 判断调度循环是否已启动且未在关闭中。 */
+  get started(): boolean {
+    return Boolean(this.timer) && !this.disposed;
+  }
+
   start(): void {
     if (this.timer) return;
     this.disposed = false;

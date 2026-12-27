@@ -504,6 +504,17 @@ test('loadConfig：服务端标准 WX_BRIDGE_* 环境变量覆盖核心 host/por
   assert.equal(specific.config.core.url, 'http://127.0.0.1:9888');
   assert.throws(() => loadConfig({ env: { ...env, WX_BRIDGE_PORT: 'bad' }, home: root, create: false }), /WX_BRIDGE_PORT/);
   assert.throws(() => loadConfig({ env: { ...env, WX_BRIDGE_ADMIN_TOKEN: 'short' }, home: root, create: false }), /至少需要 16/);
+
+  // 即使运行时调用 saveConfig（如 ensureAgentSlot 写入 account），临时环境覆盖也不能被固化，同时保留真实的运行时字段修改。
+  second.config.agent.account = 'runtime-account';
+  saveConfig(second.config, second.paths);
+  const resaved = JSON.parse(fs.readFileSync(second.paths.configFile, 'utf8'));
+  assert.equal(resaved.core.host, '127.0.0.1');
+  assert.equal(resaved.core.port, 8789);
+  assert.equal(resaved.core.url, 'http://127.0.0.1:8789');
+  assert.equal(resaved.core.dataDir, second.paths.coreDataDir);
+  assert.equal(resaved.agent.account, 'runtime-account');
+  assert.equal(JSON.stringify(resaved).includes(token), false);
 });
 
 test('CLI status --json：输出可供服务端监控解析的结构化状态', async () => {
