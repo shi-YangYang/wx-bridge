@@ -343,3 +343,28 @@ curl -X POST http://127.0.0.1:8789/api/v1/messages \
 - 隔离夹具浏览器验收：文本 `[微笑][强] 🥵` 渲染为 `😊👍 🥵` 且 `.wb-wechat-emoji` 两个；WAV 语音 `audio.readyState=4, duration=0.5, content-type=audio/wav`；视频 `video.readyState=4, duration=1.25, 64×64, content-type=video/mp4`，`Range: bytes=0-99` 返回 206/100 字节，自定义播放器正常显示。
 - 移动端 390×844：详情模态框宽 374px、图片 84×84、无横向溢出，详情元信息精简后正常显示。
 - 最终线上资源：`index-_QwYBoDj.js` / `index-gAkJJTt5.css`。
+
+
+## 11. 2026-12-27 API Key 页面精简与内置订阅预设
+
+### 改动
+
+- **删除左侧「模型服务」整块区域**：移除已保存 API 列表、环境变量备用配置卡与底部说明小字；API Key 页面改为 1000px 居中单栏，两张白色卡片（接入配置 / 模型与思考强度），不再有左右分栏。
+- **精简页面文案**：删除页面副标题、字段提示、模型名称/上下文长度标签、模型数量统计、模型支持档位重复说明等小字；只保留标题、字段标签、必要标签与空状态一行提示。浏览器实测页面中小于 12px 的文本节点为 0，无「模型服务 / 环境变量备用配置 / 还没有保存 API Key / API Key 仅保存在本机…」等旧文案。
+- **内置订阅预设**（点击即预填名称与 Base URL，Key 始终空白由用户填写）：
+  - OpenCode Go — `https://opencode.ai/zen/go/v1`（默认预设；服务端按 `presetId=opencode-go` 自动附带 `User-Agent: opencode/1.18.29`、`x-opencode-client/session/request` 请求头，测试连接、模型目录与模型调用均生效）；
+  - 阿里云 Token Plan — `https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`（官方文档 Token Plan 专用 Base URL，需用 `sk-sp-` 专用 Key）；
+  - 阿里云 Coding Plan — `https://coding.dashscope.aliyuncs.com/v1`；
+  - 智谱 GLM Coding Plan — `https://open.bigmodel.cn/api/coding/paas/v4`（OpenAI Chat Completions 兼容端点）；
+  - OpenRouter — `https://openrouter.ai/api/v1`；
+  - 自定义 — 清空地址，由用户填写任意 OpenAI-compatible Base URL。
+- **保存配置仍可管理**：顶部「已保存 API（N）」下拉切换、右上「新增」按钮；编辑已有配置时保留「设为当前」和删除图标按钮。保存后仍自动获取模型与思考强度（10 分钟缓存），模型列表每行只显示模型 ID 与「思考 low / high / max」档位标签。
+- **OpenCode Go 模型元数据解析**：`api-catalog` 同时兼容 OpenRouter `reasoning.supported_efforts` 与 OpenCode `capabilities.reasoning.effort` / `limit.context`；真实 Key 实测连接成功、返回 42 个模型，`deepseek-v4.1-flash` 解析出思考档位 `low / high / max`、默认 `high`、上下文 1000000。
+
+### 验证
+
+- 服务端测试扩展 `agent-api-keys.test.ts`（OpenCode 能力解析、默认档位、预设请求头、`presetId` 持久化），全套 **118/118 通过**。
+- 真实 OpenCode Go Key 仅用于本机无输出探测（未写入仓库/文档/SQLite 测试数据）：`testApiConnection(..., 'opencode-go')` 返回 HTTP 200；模型目录 42 个，样本 `deepseek-v4.1-flash` → `reasoning=true, efforts=['low','high','max'], default='high', contextLength=1000000`。
+- 浏览器桌面 1440×1000：单栏两张卡片各宽 952px 居中（x=358）；无左侧模型服务/环境变量备用区；6 个订阅预设点击预填名称与 Base URL 全部正确；输入 Key 后保存/测试连接启用，未保存时「获取模型 ID」保持禁用；无横向溢出、无控制台/JS 异常。移动端 390×844：卡片宽 284px，预设自动换行，无横向溢出。
+- 隔离 E2E（新版页面）：自定义预设填入隔离上游 → 错误 Key 连接失败 → 正确 Key 连接成功 → 保存后顶部出现「E2E OpenRouter · 当前」下拉并自动获取 2 个模型与档位 → `openrouter/e2e-reasoner` 显示「思考 high / medium / low」→ 选中后思考强度自动为 medium → 应用到 Agent → Agent 设置回显同一模型/档位；页面无明文 Key、无左侧面板、无异常。
+- 最终线上资源：`index-C6E51r1p.js` / `index-CHXa7O93.css`。
