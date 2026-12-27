@@ -35,7 +35,7 @@
 
 ```bash
 npm install            # 安装 server / web / cli 依赖（npm workspaces）
-npm run dev            # 唯一启动入口：自动构建并拉起原生 daemon + sidecar + 核心(:8789) + Vite(:5173)
+npm run dev            # 唯一启动入口：自动构建并拉起原生 daemon + sidecar + 核心(:8789) + Vite(:6100)
 npm run build          # 重建 web/dist 与 server/dist
 npm test               # 服务端测试（node:test + tsx）
 npm run test:cli       # CLI 单元与集成测试
@@ -60,6 +60,6 @@ npm run cli -- logs sidecar --follow
 - 不把真实凭证写入日志、文档或提交；`ADMIN_TOKEN`、Bot 令牌、Webhook 密钥、sidecar API Key 均不入库到仓库，不写命令行参数。
 - 不创建 git commit 之外的历史改写操作；不 push。
 - 测试与验证结果必须如实区分「已执行」与「未执行（环境限制）」，不得把未运行写成通过。
-- **唯一启动入口 `npm run dev`**（本地与服务器一致）：自动构建最新 web+server 产物、调用 CLI 登录（复用已保存设备登录态，否则显示扫码登录页）、拉起原生内核 daemon、sidecar、核心（`127.0.0.1:8789`，XDG 数据目录）以及 Vite 控制台（`127.0.0.1:5173`，代理 `/api` 到同一核心）；Ctrl+C/SIGTERM 停止 Vite 并清理全部服务。登录态/配置/SQLite/日志统一在 `~/.config/wx-bridge`、`~/.local/share/wx-bridge`、`~/.local/state/wx-bridge`。
-- **服务端网络边界**：核心（`127.0.0.1:8789`）、Vite 开发控制台（`127.0.0.1:5173`）、CLI 登录页（`127.0.0.1:18992`）、sidecar（`127.0.0.1:18991`）与原生内核（`127.0.0.1:18990`）默认只监听回环地址；对外只通过 HTTPS 反向代理暴露核心，不要把内部端口暴露到公网。服务器上的扫码登录通过 SSH 端口转发访问登录页，或读取保存的二维码图片完成。
+- **唯一启动入口 `npm run dev`**（本地与服务器一致）：自动构建最新 web+server 产物、调用 CLI 登录（复用已保存设备登录态，否则显示扫码登录页）、拉起原生内核 daemon、sidecar、核心（`127.0.0.1:8789`，XDG 数据目录）以及 Vite 控制台（`127.0.0.1:6100`，代理 `/api` 到同一核心）；Ctrl+C/SIGTERM 停止 Vite 并清理全部服务。登录态/配置/SQLite/日志统一在 `~/.config/wx-bridge`、`~/.local/share/wx-bridge`、`~/.local/state/wx-bridge`。
+- **服务端网络边界**：核心（`127.0.0.1:8789`）、Vite 开发控制台（`127.0.0.1:6100`）、CLI 登录页（`127.0.0.1:18992`）、sidecar（`127.0.0.1:18991`）与原生内核（`127.0.0.1:18990`）默认只监听回环地址；对外只通过 HTTPS 反向代理暴露核心，不要把内部端口暴露到公网。服务器上的扫码登录通过 SSH 端口转发访问登录页，或读取保存的二维码图片完成。
 - 日志、PID、数据和令牌必须写入可配置的持久目录，不写仓库、不写命令行参数。

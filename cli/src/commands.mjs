@@ -1308,7 +1308,7 @@ async function cmdLogs(config, positionals, flags) {
 function printHelp() {
   out(`wx-bridge CLI ${CLI_VERSION} — 原生微信个人机器人桥
 
-统一启动入口：在仓库根目录运行 npm run dev（自动构建 web+server、复用/完成登录，并启动原生 daemon、sidecar、核心 :8789 与 Vite :5173）；login/up/down/serve 为其底层管理命令。
+统一启动入口：在仓库根目录运行 npm run dev（自动构建 web+server、复用/完成登录，并启动原生 daemon、sidecar、核心 :8789 与 Vite :6100）；login/up/down/serve 为其底层管理命令。
 
 用法：wx-bridge <命令> [选项]
 

@@ -2,7 +2,7 @@
 /**
  * wx-bridge 唯一启动入口（npm run dev）。
  * 1) 自动构建最新 server/dist；2) 经 CLI 完成登录/复用登录态并拉起原生 daemon、sidecar、核心（:8789）；
- * 3) 启动 Vite 控制台（:5173，/api 代理到同一核心）；退出时停止 Vite 并由 CLI 回滚/停止全部服务。
+ * 3) 启动 Vite 控制台（:6100，/api 代理到同一核心）；退出时停止 Vite 并由 CLI 回滚/停止全部服务。
  * 不再启动独立的 8787 开发核心或使用仓库 ./data，登录态/数据统一在 CLI 的 XDG 目录。
  */
 import fs from 'node:fs';
@@ -155,7 +155,7 @@ async function main() {
     process.exit(signalExitCode(interrupted));
   }
   const target = config.core.url;
-  console.log(`[dev] 控制台开发地址：http://127.0.0.1:5173  →  API 核心：${target}（Ctrl+C 同时停止控制台与全部服务）`);
+  console.log(`[dev] 控制台开发地址：http://127.0.0.1:6100  →  API 核心：${target}（Ctrl+C 同时停止控制台与全部服务）`);
   viteChild = spawn(process.execPath, [viteBin], {
     cwd: path.join(ROOT, 'web'),
     env: { ...process.env, WX_BRIDGE_DEV_API_TARGET: target },
