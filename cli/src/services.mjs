@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { readSecret } from './config.mjs';
+import { adminTokenFor, readSecret } from './config.mjs';
 import {
   REPO_ROOT,
   isAlive,
@@ -34,7 +34,7 @@ export async function ensureAgent(config) {
   }
   if (!fs.existsSync(config.wxBin)) {
     throw new Error(
-      `未找到 wx-bridge 原生内核 wx：${config.wxBin}\n请先运行 bash scripts/install-wx-bridge-native.sh，或设置 WX_BRIDGE_WX_BIN。`,
+      `未找到 wx-bridge 原生内核 wx：${config.wxBin}\n请先运行 bash scripts/build-native-core.sh，或设置 WX_BRIDGE_WX_BIN。`,
     );
   }
   try {
@@ -134,7 +134,7 @@ export async function ensureCore(config) {
   if (!fs.existsSync(entry)) {
     throw new Error('未找到 server/dist/index.js，请先在仓库根目录运行 npm run build。');
   }
-  const adminToken = readSecret(config.core.adminTokenFile);
+  const adminToken = adminTokenFor(config);
   const onebotConfig = config.onebot || {};
   const onebotEnabled = onebotConfig.enabled !== false;
   const onebotTokenFile = onebotConfig.tokenFile || path.join(path.dirname(config.core.adminTokenFile), 'onebot.token');

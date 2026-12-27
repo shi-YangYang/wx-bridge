@@ -3,7 +3,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { httpJson } from './http.mjs';
-import { readSecret } from './config.mjs';
+import { adminTokenFor, readSecret } from './config.mjs';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -87,9 +87,42 @@ export function parseJsonOutput(text) {
   throw new Error('命令输出中的 JSON 不完整');
 }
 
+/** 服务端长期运行时轮转日志：超过阈值后保留最近 backups 份 .1/.2/...，避免磁盘被单文件撑满。 */
+export function rotateLogFile(logFile, { maxBytes = 10 * 1024 * 1024, backups = 3 } = {}) {
+  let size = 0;
+  try {
+    const stat = fs.statSync(logFile);
+    if (!stat.isFile()) return false;
+    size = stat.size;
+  } catch {
+    return false;
+  }
+  if (size < maxBytes) return false;
+  const limit = Math.max(1, Math.floor(backups));
+  try {
+    fs.unlinkSync(`${logFile}.${limit}`);
+  } catch {
+    // 最旧文件可能不存在
+  }
+  for (let index = limit; index >= 2; index -= 1) {
+    try {
+      fs.renameSync(`${logFile}.${index - 1}`, `${logFile}.${index}`);
+    } catch {
+      // 上一份备份可能不存在
+    }
+  }
+  try {
+    fs.renameSync(logFile, `${logFile}.1`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function spawnDetached(command, args, { logFile, env = process.env, cwd } = {}) {
   if (!logFile) throw new Error('spawnDetached 需要 logFile');
   fs.mkdirSync(path.dirname(logFile), { recursive: true, mode: 0o700 });
+  rotateLogFile(logFile);
   const fd = fs.openSync(logFile, 'a', 0o600);
   try {
     const child = spawn(command, args, { detached: true, stdio: ['ignore', fd, fd], env, cwd });
@@ -213,7 +246,7 @@ export async function pingCore(config) {
 }
 
 export async function adminApi(config, pathName, options = {}) {
-  const token = readSecret(config.core.adminTokenFile);
+  const token = adminTokenFor(config);
   return httpJson(`${config.core.url}${pathName}`, { ...options, token });
 }
 

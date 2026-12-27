@@ -6,9 +6,9 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { loadConfig, saveConfig, readSecret } from '../src/config.mjs';
+import { CLI_REPO_ROOT, adminTokenFor, loadConfig, saveConfig, readSecret } from '../src/config.mjs';
 import { formatMessageLine, formatUserLine, parseArgv } from '../src/commands.mjs';
-import { parseJsonOutput } from '../src/runtime.mjs';
+import { parseJsonOutput, rotateLogFile } from '../src/runtime.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const cliBin = path.resolve(here, '..', 'bin', 'wx-bridge.mjs');
@@ -268,6 +268,17 @@ function runCliAsync(args, env) {
   });
 }
 
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
+}
+
 test('CLI send：经管理 API 入队并轮询到 sent，透传 idempotency key 与文本', async () => {
   const { env, root } = tempEnv();
   const loaded = loadConfig({ env, home: root, create: true });
@@ -450,5 +461,119 @@ test('CLI send --voice / --video：复制到私有媒体目录并以对应 kind 
     } finally {
       await new Promise((resolve) => fake.server.close(resolve));
     }
+  }
+});
+
+
+test('loadConfig：服务端标准 WX_BRIDGE_* 环境变量覆盖核心 host/port/dataDir，adminTokenFor 优先环境令牌', () => {
+  const { env, root } = tempEnv();
+  const first = loadConfig({ env, home: root, create: true });
+  const token = 'server-admin-token-123456';
+  const serverEnv = {
+    ...env,
+    WX_BRIDGE_HOST: '0.0.0.0',
+    WX_BRIDGE_PORT: '9876',
+    WX_BRIDGE_DATA_DIR: 'server-data',
+    WX_BRIDGE_ADMIN_TOKEN: token,
+  };
+  const second = loadConfig({ env: serverEnv, home: root, create: true });
+  assert.equal(second.config.core.host, '0.0.0.0');
+  assert.equal(second.config.core.port, 9876);
+  assert.equal(second.config.core.url, 'http://127.0.0.1:9876');
+  assert.equal(second.config.core.dataDir, path.resolve(CLI_REPO_ROOT, 'server-data'));
+  assert.equal(adminTokenFor(second.config, serverEnv), token);
+  assert.equal(adminTokenFor(second.config, env), first.secrets.adminToken);
+  // 环境变量覆盖只在内存生效；不能把令牌/临时 host 写回配置
+  const saved = JSON.parse(fs.readFileSync(second.paths.configFile, 'utf8'));
+  assert.equal(saved.core.port, 8789);
+  assert.equal(saved.core.host, '127.0.0.1');
+  assert.equal(JSON.stringify(saved).includes(token), false);
+
+  const specific = loadConfig({ env: { ...serverEnv, WX_BRIDGE_CORE_PORT: '9888' }, home: root, create: false });
+  assert.equal(specific.config.core.port, 9888);
+  assert.equal(specific.config.core.url, 'http://127.0.0.1:9888');
+  assert.throws(() => loadConfig({ env: { ...env, WX_BRIDGE_PORT: 'bad' }, home: root, create: false }), /WX_BRIDGE_PORT/);
+  assert.throws(() => loadConfig({ env: { ...env, WX_BRIDGE_ADMIN_TOKEN: 'short' }, home: root, create: false }), /至少需要 16/);
+});
+
+test('CLI status --json：输出可供服务端监控解析的结构化状态', async () => {
+  const { env, root } = tempEnv();
+  const loaded = loadConfig({ env, home: root, create: true });
+  const fake = await startFakeCore(loaded.config, loaded.secrets.adminToken);
+  loaded.config.core.url = `http://127.0.0.1:${fake.port}`;
+  loaded.config.core.port = fake.port;
+  saveConfig(loaded.config, loaded.paths);
+  try {
+    const result = await runCliAsync(['status', '--json'], { ...process.env, ...env });
+    const json = JSON.parse(result.stdout);
+    assert.equal(result.status, json.ok ? 0 : 1);
+    assert.equal(json.core.ok, true);
+    assert.equal(json.account.name, '测试账号');
+    assert.equal(json.account.online, true);
+    assert.equal(json.onebot.enabled, true);
+    assert.match(json.onebot.httpApi, /\/onebot\/v11$/);
+    assert.equal(typeof json.native.ok, 'boolean');
+    assert.equal(typeof json.sidecar.ok, 'boolean');
+    assert.equal(result.stderr, '');
+  } finally {
+    await new Promise((resolve) => fake.server.close(resolve));
+  }
+});
+
+test('CLI doctor --json：服务器部署自检包含运行时/原生内核/目录/端口/鉴权项', async () => {
+  const { env, root } = tempEnv();
+  const corePort = await freePort();
+  const agentPort = await freePort();
+  const sidecarPort = await freePort();
+  const loginPort = await freePort();
+  const wxBin = path.join(root, 'fake-wx');
+  fs.writeFileSync(wxBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const doctorEnv = {
+    ...process.env,
+    ...env,
+    WX_BRIDGE_CORE_PORT: String(corePort),
+    WX_BRIDGE_AGENT_PORT: String(agentPort),
+    WX_BRIDGE_SIDECAR_PORT: String(sidecarPort),
+    WX_BRIDGE_LOGIN_PORT: String(loginPort),
+    WX_BRIDGE_WX_BIN: wxBin,
+    WX_BRIDGE_ADMIN_PASSWORD: 'server-test-password',
+  };
+  const result = await runCliAsync(['doctor', '--json'], doctorEnv);
+  const json = JSON.parse(result.stdout);
+  assert.equal(result.status, json.ok ? 0 : 1);
+  assert.equal(result.stderr, '');
+  assert.equal(typeof json.version, 'string');
+  assert.equal(json.summary.pass + json.summary.warn + json.summary.fail, json.checks.length);
+  const ids = new Set(json.checks.map((check) => check.id));
+  for (const id of ['runtime.node', 'build.server', 'native.wx', 'native.python', 'paths.config', 'server.bind', 'service.core', 'port.login', 'core.auth']) {
+    assert.ok(ids.has(id), `doctor 缺少检查项 ${id}`);
+  }
+  const native = json.checks.find((check) => check.id === 'native.wx');
+  assert.equal(native.status, 'pass', native.detail);
+  assert.equal(json.checks.find((check) => check.id === 'service.core').status, 'pass');
+});
+
+
+test('rotateLogFile：服务端日志超过阈值时保留最近 2 份并重新写入空日志', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wx-bridge-log-rotate-'));
+  try {
+    const logFile = path.join(root, 'core.log');
+    fs.writeFileSync(logFile, 'a'.repeat(120));
+    assert.equal(rotateLogFile(logFile, { maxBytes: 100, backups: 2 }), true);
+    assert.equal(fs.existsSync(logFile), false);
+    assert.equal(fs.readFileSync(`${logFile}.1`, 'utf8').length, 120);
+    fs.writeFileSync(logFile, 'b'.repeat(120));
+    assert.equal(rotateLogFile(logFile, { maxBytes: 100, backups: 2 }), true);
+    assert.equal(fs.readFileSync(`${logFile}.1`, 'utf8').startsWith('bbbb'), true);
+    assert.equal(fs.readFileSync(`${logFile}.2`, 'utf8').startsWith('aaaa'), true);
+    fs.writeFileSync(logFile, 'c'.repeat(120));
+    assert.equal(rotateLogFile(logFile, { maxBytes: 100, backups: 2 }), true);
+    assert.equal(fs.readFileSync(`${logFile}.1`, 'utf8').startsWith('cccc'), true);
+    assert.equal(fs.readFileSync(`${logFile}.2`, 'utf8').startsWith('bbbb'), true);
+    fs.writeFileSync(logFile, 'small');
+    assert.equal(rotateLogFile(logFile, { maxBytes: 100, backups: 2 }), false);
+    assert.equal(fs.readFileSync(logFile, 'utf8'), 'small');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

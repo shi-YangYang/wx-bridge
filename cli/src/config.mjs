@@ -2,8 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 
 export const CLI_VERSION = '0.1.0';
+export const CLI_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 function envValue(env, key, fallback) {
   const value = env[key];
@@ -135,6 +137,22 @@ export function ensureSecrets(config) {
   return out;
 }
 
+/** 服务端标准环境变量 WX_BRIDGE_ADMIN_TOKEN 优先；未设置时读取 CLI 私有令牌文件。 */
+export function adminTokenFor(config, env = process.env) {
+  const envToken = env.WX_BRIDGE_ADMIN_TOKEN?.trim();
+  if (envToken) {
+    if (envToken.length < 16) throw new Error('WX_BRIDGE_ADMIN_TOKEN 至少需要 16 个字符');
+    return envToken;
+  }
+  return readSecret(config.core.adminTokenFile);
+}
+
+function coreClientHost(bindHost) {
+  if (bindHost === '0.0.0.0') return '127.0.0.1';
+  if (bindHost === '::' || bindHost === '::0') return '[::1]';
+  return bindHost.includes(':') && !bindHost.startsWith('[') ? `[${bindHost}]` : bindHost;
+}
+
 export function saveConfig(config, paths = resolvePaths()) {
   ensureDir(paths.configDir);
   writePrivateFile(paths.configFile, `${JSON.stringify(config, null, 2)}\n`);
@@ -166,9 +184,21 @@ export function loadConfig({ env = process.env, create = true, home = os.homedir
     config.sidecar.port = positivePort(env, 'WX_BRIDGE_SIDECAR_PORT', config.sidecar.port);
     config.sidecar.url = `http://127.0.0.1:${config.sidecar.port}`;
   }
-  if (env.WX_BRIDGE_CORE_PORT) {
-    config.core.port = positivePort(env, 'WX_BRIDGE_CORE_PORT', config.core.port);
-    config.core.url = `http://127.0.0.1:${config.core.port}`;
+  // 服务端环境变量：CLI 专有变量优先，其次兼容核心/AGENTS.md 的标准 WX_BRIDGE_* 变量。
+  const envCorePortKey = env.WX_BRIDGE_CORE_PORT !== undefined && env.WX_BRIDGE_CORE_PORT !== ''
+    ? 'WX_BRIDGE_CORE_PORT'
+    : (env.WX_BRIDGE_PORT !== undefined && env.WX_BRIDGE_PORT !== '' ? 'WX_BRIDGE_PORT' : null);
+  if (envCorePortKey) config.core.port = positivePort(env, envCorePortKey, config.core.port);
+  const envCoreHost = env.WX_BRIDGE_CORE_HOST?.trim() || env.WX_BRIDGE_HOST?.trim();
+  if (envCoreHost) config.core.host = envCoreHost;
+  config.core.url = `http://${coreClientHost(config.core.host || '127.0.0.1')}:${config.core.port}`;
+  if (env.WX_BRIDGE_DATA_DIR?.trim()) {
+    const rawDataDir = env.WX_BRIDGE_DATA_DIR.trim();
+    config.core.dataDir = path.isAbsolute(rawDataDir) ? rawDataDir : path.resolve(CLI_REPO_ROOT, rawDataDir);
+  }
+  const envAdminToken = env.WX_BRIDGE_ADMIN_TOKEN?.trim();
+  if (envAdminToken && envAdminToken.length < 16) {
+    throw new Error('WX_BRIDGE_ADMIN_TOKEN 至少需要 16 个字符');
   }
   if (env.WX_BRIDGE_LOGIN_PORT) config.login.port = positivePort(env, 'WX_BRIDGE_LOGIN_PORT', config.login.port);
   if (!config.onebot || typeof config.onebot !== 'object') config.onebot = {};
@@ -198,5 +228,7 @@ export function loadConfig({ env = process.env, create = true, home = os.homedir
     }
     secrets = ensureSecrets(config);
   }
+  // paths 作为不可枚举属性挂在 config 上，供自检等只读命令使用；不会被 saveConfig 持久化。
+  Object.defineProperty(config, 'paths', { value: paths, enumerable: false, configurable: true });
   return { config, paths, secrets };
 }

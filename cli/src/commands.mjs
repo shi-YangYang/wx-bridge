@@ -18,6 +18,7 @@ import {
   wxJson,
 } from './runtime.mjs';
 import { ensureAgent, ensureCore, ensureSidecar, stopAll } from './services.mjs';
+import { runDoctor } from './doctor.mjs';
 
 const BOOLEAN_FLAGS = new Set([
   'json',
@@ -394,7 +395,7 @@ async function cmdUp(config) {
   return isOnlineStatus(status) ? 0 : 1;
 }
 
-async function cmdStatus(config) {
+async function cmdStatus(config, flags = {}) {
   const coreOk = await pingCore(config);
   const agentOk = await pingAgent(config);
   let status = null;
@@ -410,28 +411,87 @@ async function cmdStatus(config) {
   const sidecarOk = (await sidecarHealth(config)).ok;
   const account = await findBridgeAccount(config);
   const accountOk = Boolean(account && account.status === 'online' && account.connected);
-  printStatus({ coreOk, agentOk, online, status, sidecarOk, account });
-  if (config.onebot?.enabled !== false) {
-    const wsBase = config.core.url.replace(/^http/i, 'ws');
-    out(`OneBot     HTTP ${config.core.url}/onebot/v11  WS ${wsBase}/onebot/v11/ws`);
-  }
+  const onebotEnabled = config.onebot?.enabled !== false;
+  const onebot = onebotEnabled
+    ? {
+        enabled: true,
+        httpApi: `${config.core.url}/onebot/v11`,
+        forwardWs: `${config.core.url.replace(/^http/i, 'ws')}/onebot/v11/ws`,
+        reverseWs: process.env.WX_BRIDGE_ONEBOT_REVERSE_WS !== undefined
+          ? process.env.WX_BRIDGE_ONEBOT_REVERSE_WS.split(',').map((item) => item.trim()).filter(Boolean)
+          : (config.onebot?.reverseWs || []),
+      }
+    : { enabled: false };
+  let agentInfo = null;
   if (coreOk) {
     try {
       const { json } = await adminApi(config, '/api/agent/tools');
-      out(
-        `Agent      ${json.enabled ? '已启用' : '未启用'}` +
-          `${json.provider?.name ? `  ${json.provider.name}${json.provider.model ? ` / ${json.provider.model}` : ''}` : ''}` +
-          `  ${Array.isArray(json.tools) ? json.tools.length : 0} 个工具`,
-      );
+      agentInfo = {
+        enabled: Boolean(json.enabled),
+        provider: json.provider?.name || null,
+        model: json.provider?.model || null,
+        toolCount: Array.isArray(json.tools) ? json.tools.length : 0,
+      };
     } catch {
       // 旧版核心没有 agent 接口时忽略
     }
+  }
+  const result = {
+    version: CLI_VERSION,
+    ok: Boolean(coreOk && agentOk && online && sidecarOk && accountOk),
+    core: { ok: coreOk, url: config.core.url, host: config.core.host, port: config.core.port },
+    native: {
+      ok: agentOk,
+      online,
+      authenticated: Boolean(status?.authenticated),
+      connection: status?.connection || null,
+      username: status?.ownUsername || null,
+      url: config.agent.url,
+    },
+    sidecar: { ok: sidecarOk, url: config.sidecar.url },
+    account: account
+      ? { id: account.id, name: account.name || null, nickname: account.nickname || null, status: account.status || null, connected: Boolean(account.connected), online: accountOk, wxid: account.wxid || null }
+      : null,
+    onebot,
+    agent: agentInfo,
+  };
+  if (flags.json) {
+    out(JSON.stringify(result, null, 2));
+    return result.ok ? 0 : 1;
+  }
+  printStatus({ coreOk, agentOk, online, status, sidecarOk, account });
+  if (onebotEnabled) {
+    out(`OneBot     HTTP ${onebot.httpApi}  WS ${onebot.forwardWs}`);
+  }
+  if (agentInfo) {
+    out(
+      `Agent      ${agentInfo.enabled ? '已启用' : '未启用'}` +
+        `${agentInfo.provider ? `  ${agentInfo.provider}${agentInfo.model ? ` / ${agentInfo.model}` : ''}` : ''}` +
+        `  ${agentInfo.toolCount} 个工具`,
+    );
   }
   if (!coreOk || !agentOk || !online || !sidecarOk) {
     out('提示：`wx-bridge up` 启动本地服务；`wx-bridge login` 扫码登录（已有登录态时会自动复用）。');
     return 1;
   }
   return accountOk ? 0 : 1;
+}
+
+async function cmdDoctor(config, flags) {
+  const result = await runDoctor(config);
+  if (flags.json) {
+    out(JSON.stringify(result, null, 2));
+    return result.ok ? 0 : 1;
+  }
+  out(`wx-bridge doctor ${result.version}`);
+  for (const check of result.checks) {
+    const tag = check.status === 'pass' ? '通过' : check.status === 'warn' ? '警告' : '失败';
+    out(`[${tag}] ${check.label}：${check.detail}`);
+  }
+  out('');
+  out(`结果：${result.summary.pass} 通过 · ${result.summary.warn} 警告 · ${result.summary.fail} 失败`);
+  if (!result.ok) out('根据失败项修复后重新运行 wx-bridge doctor；服务器部署参考 docs/deployment.md。');
+  return result.ok ? 0 : 1;
 }
 
 async function cmdOnebot(config, flags) {
@@ -957,8 +1017,9 @@ function printHelp() {
 
 核心命令：
   login                 扫码登录（已有设备信任时自动复用），并初始化 sidecar + 核心 + 账号
-  up                    启动本地原生协议 daemon / sidecar / 核心，不需要重新扫码
-  status                查看核心、原生协议、sidecar 与微信账号在线状态
+  up                    启动原生协议 daemon / sidecar / 核心，不需要重新扫码
+  status [--json]       查看核心、原生协议、sidecar 与微信账号在线状态
+  doctor [--json]       服务器部署自检：运行时/构建/原生内核/目录权限/端口/核心鉴权
   onebot                OneBot v11 接入地址与 Access Token（--show-token / --json）
   agent [status|tools] 查看 Agent 启用状态/工具
   agent chat <会话ID> <文本...> [--send] [--sender wxid] [--name 昵称] [--json]
@@ -984,13 +1045,14 @@ function printHelp() {
   rules [list|add|remove]
                         查看 / 创建 / 删除自动回复规则
   logs [agent|sidecar|core] [--lines 80] [--follow]
-                        查看本地服务日志
+                        查看服务日志
   version               显示版本
   help                  显示本帮助
 
 示例：
   wx-bridge login
-  wx-bridge status
+  wx-bridge status --json
+  wx-bridge doctor
   wx-bridge onebot --show-token
   wx-bridge agent chat wxid_friend "你好，介绍一下你能做什么"
   wx-bridge chats
@@ -1003,7 +1065,8 @@ function printHelp() {
   wx-bridge down
 
 登录态与配置保存在 XDG 目录（默认 ~/.config/wx-bridge 与 ~/.local/share/wx-bridge），
-token/密钥文件权限为 600，不写入仓库。修改路径可用 XDG_* 或 WX_BRIDGE_CLI_* 环境变量。`);
+token/密钥文件权限为 600，不写入仓库。修改路径可用 XDG_* 或 WX_BRIDGE_CLI_* 环境变量；
+服务端可用 WX_BRIDGE_HOST / WX_BRIDGE_PORT / WX_BRIDGE_DATA_DIR / WX_BRIDGE_ADMIN_TOKEN 覆盖核心。`);
   return 0;
 }
 
@@ -1023,7 +1086,10 @@ export async function run(argv) {
     case 'start':
       return cmdUp(config);
     case 'status':
-      return cmdStatus(config);
+      return cmdStatus(config, flags);
+    case 'doctor':
+    case 'check':
+      return cmdDoctor(config, flags);
     case 'onebot':
       return cmdOnebot(config, flags);
     case 'agent':
