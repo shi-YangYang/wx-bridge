@@ -8,7 +8,7 @@ const LABELS = { agent: '原生协议 daemon', sidecar: 'sidecar', core: '核心
  * 重试失败只记录并等下一轮，不因单次失败退出守护进程。退出时由调用方 stopAll 清理全部子进程。
  */
 export class StackSupervisor {
-  constructor({ ensure, probe, intervalMs = 5000, log = () => {}, now = () => new Date().toISOString() }) {
+  constructor({ ensure, probe, rotateLogs = null, intervalMs = 5000, log = () => {}, now = () => new Date().toISOString() }) {
     if (!ensure || typeof ensure !== 'object') throw new Error('StackSupervisor 需要 ensure 依赖');
     if (typeof probe !== 'function') throw new Error('StackSupervisor 需要 probe 函数');
     this.ensure = ensure;
@@ -16,11 +16,19 @@ export class StackSupervisor {
     this.intervalMs = Math.max(200, Number(intervalMs) || 5000);
     this.log = log;
     this.now = now;
+    this.rotateLogs = rotateLogs;
     this.stopped = false;
   }
 
   async tick() {
     if (this.stopped) return { restarted: [], failed: [] };
+    if (typeof this.rotateLogs === 'function') {
+      try {
+        await this.rotateLogs();
+      } catch (error) {
+        this.log(`[${this.now()}] 日志轮转失败：${error.message}`);
+      }
+    }
     let health;
     try {
       health = await this.probe();

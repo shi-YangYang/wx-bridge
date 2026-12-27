@@ -12,6 +12,7 @@ import {
   pingCore,
   pingReady,
   readLogTail,
+  rotateActiveLogFile,
   sidecarHealth,
   sleep,
   waitFor,
@@ -577,6 +578,12 @@ async function cmdServe(config, flags = {}) {
         pingCore(config),
       ]);
       return { agent, sidecar, core };
+    },
+    // serve 长期运行时轮转已打开的日志（copytruncate）；不适合 rename，否则子进程继续写 .1。
+    rotateLogs: () => {
+      for (const file of [config.agent.logFile, config.sidecar.logFile, config.core.logFile]) {
+        rotateActiveLogFile(file);
+      }
     },
     intervalMs,
     log: (line) => out(line),

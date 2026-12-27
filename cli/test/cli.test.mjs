@@ -8,7 +8,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CLI_REPO_ROOT, adminTokenFor, loadConfig, saveConfig, readSecret } from '../src/config.mjs';
 import { formatMessageLine, formatUserLine, parseArgv } from '../src/commands.mjs';
-import { parseJsonOutput, rotateLogFile } from '../src/runtime.mjs';
+import { parseJsonOutput, rotateActiveLogFile, rotateLogFile } from '../src/runtime.mjs';
 import { httpJson } from '../src/http.mjs';
 import { renderSystemdUnit } from '../src/systemd.mjs';
 import { withCommandLock } from '../src/lock.mjs';
@@ -818,7 +818,9 @@ test('StackSupervisor：只重启失活层、失败后下轮重试、停止后�
   const logs = [];
   let health = { agent: true, sidecar: false, core: true };
   let failCore = false;
+  let rotations = 0;
   const supervisor = new StackSupervisor({
+    rotateLogs: () => { rotations += 1; },
     ensure: {
       agent: async () => { calls.push('agent'); return { started: true, pid: 1 }; },
       sidecar: async () => { calls.push('sidecar'); health.sidecar = true; return { started: true, pid: 2 }; },
@@ -835,11 +837,13 @@ test('StackSupervisor：只重启失活层、失败后下轮重试、停止后�
   assert.ok(logs.some((line) => line.includes('sidecar 已拉起（pid=2）')));
   assert.deepEqual(await supervisor.tick(), { restarted: [], failed: [] });
   assert.deepEqual(calls, ['sidecar']);
+  assert.equal(rotations, 2);
 
   health = { agent: true, sidecar: true, core: false };
   failCore = true;
   const failedTick = await supervisor.tick();
   assert.deepEqual(failedTick, { restarted: [], failed: ['core'] });
+  assert.equal(rotations, 3);
   assert.ok(logs.some((line) => line.includes('核心 重启失败：端口冲突')));
   failCore = false;
   const recovered = await supervisor.tick();
@@ -972,5 +976,27 @@ test('CLI doctor（本地）：已有核心时验证管理鉴权与 /readyz 就�
     assert.match(json.checks.find((check) => check.id === 'core.ready').detail, /database=true scheduler=true/);
   } finally {
     await new Promise((resolve) => fake.server.close(resolve));
+  }
+});
+
+
+test('rotateActiveLogFile：运行中日志 copytruncate 轮转，原文件保留并清空，备份顺移且权限 600', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wx-bridge-active-log-'));
+  try {
+    const logFile = path.join(root, 'core.log');
+    fs.writeFileSync(logFile, 'a'.repeat(120), { mode: 0o600 });
+    assert.equal(rotateActiveLogFile(logFile, { maxBytes: 100, backups: 2 }), true);
+    assert.equal(fs.statSync(logFile).size, 0);
+    assert.equal(fs.readFileSync(`${logFile}.1`, 'utf8').length, 120);
+    assert.equal(fs.statSync(`${logFile}.1`).mode & 0o777, 0o600);
+    fs.appendFileSync(logFile, 'b'.repeat(120));
+    assert.equal(rotateActiveLogFile(logFile, { maxBytes: 100, backups: 2 }), true);
+    assert.equal(fs.readFileSync(`${logFile}.1`, 'utf8').startsWith('bbbb'), true);
+    assert.equal(fs.readFileSync(`${logFile}.2`, 'utf8').startsWith('aaaa'), true);
+    fs.appendFileSync(logFile, 'small');
+    assert.equal(rotateActiveLogFile(logFile, { maxBytes: 100, backups: 2 }), false);
+    assert.equal(fs.readFileSync(logFile, 'utf8'), 'small');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

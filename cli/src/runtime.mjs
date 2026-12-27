@@ -119,6 +119,43 @@ export function rotateLogFile(logFile, { maxBytes = 10 * 1024 * 1024, backups = 
   }
 }
 
+/**
+ * 运行中进程的日志轮转（copytruncate）：子进程持 O_APPEND 日志 fd，不能 rename 当前文件，
+ * 否则后续日志会写进 .1。复制当前内容到 .1 后原地截断，fd 继续追加到新内容。
+ */
+export function rotateActiveLogFile(logFile, { maxBytes = 10 * 1024 * 1024, backups = 3 } = {}) {
+  let size = 0;
+  try {
+    const stat = fs.statSync(logFile);
+    if (!stat.isFile()) return false;
+    size = stat.size;
+  } catch {
+    return false;
+  }
+  if (size < maxBytes) return false;
+  const limit = Math.max(1, Math.floor(backups));
+  try {
+    fs.unlinkSync(`${logFile}.${limit}`);
+  } catch {
+    // 最旧备份可能不存在
+  }
+  for (let index = limit; index >= 2; index -= 1) {
+    try {
+      fs.renameSync(`${logFile}.${index - 1}`, `${logFile}.${index}`);
+    } catch {
+      // 上一份备份可能不存在
+    }
+  }
+  try {
+    fs.copyFileSync(logFile, `${logFile}.1`);
+    fs.chmodSync(`${logFile}.1`, 0o600);
+    fs.truncateSync(logFile, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function spawnDetached(command, args, { logFile, env = process.env, cwd } = {}) {
   if (!logFile) throw new Error('spawnDetached 需要 logFile');
   fs.mkdirSync(path.dirname(logFile), { recursive: true, mode: 0o700 });

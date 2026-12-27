@@ -65,9 +65,9 @@ npm run cli -- systemd --name wx-bridge --user wxbridge --output ./wx-bridge.ser
 # 默认 oneshot 用 up/down；--mode serve 生成 Type=simple，ExecStart 为 wx-bridge serve 并 Restart=on-failure
 ```
 
-`wx-bridge serve [--interval 5000]` 是前台自愈守护（也可用 `WX_BRIDGE_SUPERVISE_INTERVAL_MS`，范围 200–600000ms）：启动前要求微信已登录，持续探测原生 daemon / sidecar / 核心，仅对失活层先清理旧进程再重新拉起；单层重启失败只记录并在下一轮重试。收到 SIGINT/SIGTERM 时按 `sidecar → 核心 → 原生 daemon` 停止全部服务后退出。它持有 `cli.lock`，与 login/up/down 互斥。
+`wx-bridge serve [--interval 5000]` 是前台自愈守护（也可用 `WX_BRIDGE_SUPERVISE_INTERVAL_MS`，范围 200–600000ms）：启动前要求微信已登录，持续探测原生 daemon / sidecar / 核心并对已打开日志做 copytruncate 轮转，仅对失活层先清理旧进程再重新拉起；单层重启失败只记录并在下一轮重试。收到 SIGINT/SIGTERM 时按 `sidecar → 核心 → 原生 daemon` 停止全部服务后退出。它持有 `cli.lock`，与 login/up/down 互斥。
 
-`login/up/down` 在服务器上带互斥锁（`<stateDir>/run/cli.lock`，600），并发调用会被拒绝；异常退出遗留的死进程锁会自动清理。启动失败时，本次新拉起的 daemon / sidecar / 核心会按逆序回滚停止，不会留下半套服务（已在运行的服务不受影响）。CLI 写入配置、token 文件采用同目录临时文件 + rename 原子替换；核心自身也用 `<dataDir>/wx-bridge.lock` 防止同一数据目录被两个核心同时调度。核心管理端口需要远程访问时，只通过 HTTPS 反向代理暴露核心端口（CLI 全栈默认 `:8789`），不要暴露 `18990`（原生内核）、`18991`（sidecar）或 `18992`（登录页）。CLI 的 core / sidecar / native-core 日志在每次启动前按 10 MiB 阈值轮转，保留最近 3 份 `.1/.2/.3`。
+`login/up/down` 在服务器上带互斥锁（`<stateDir>/run/cli.lock`，600），并发调用会被拒绝；异常退出遗留的死进程锁会自动清理。启动失败时，本次新拉起的 daemon / sidecar / 核心会按逆序回滚停止，不会留下半套服务（已在运行的服务不受影响）。CLI 写入配置、token 文件采用同目录临时文件 + rename 原子替换；核心自身也用 `<dataDir>/wx-bridge.lock` 防止同一数据目录被两个核心同时调度。核心管理端口需要远程访问时，只通过 HTTPS 反向代理暴露核心端口（CLI 全栈默认 `:8789`），不要暴露 `18990`（原生内核）、`18991`（sidecar）或 `18992`（登录页）。CLI 的 core / sidecar / native-core 日志在每次启动前按 10 MiB 阈值轮转，保留最近 3 份 `.1/.2/.3`；`wx-bridge serve` 长期运行时每次巡检还会用 copytruncate 方式轮转已打开的日志（不打断子进程文件描述符）。
 
 **服务端标准环境变量**：CLI 启动核心时兼容 `WX_BRIDGE_HOST`、`WX_BRIDGE_PORT`、`WX_BRIDGE_DATA_DIR` 与 `WX_BRIDGE_ADMIN_TOKEN`（`WX_BRIDGE_CORE_PORT` 仍为 CLI 专用覆盖项且优先级更高）。这些覆盖只在本次进程内存生效，不会写回配置文件，令牌也不会落盘到 CLI 配置。读取旧版/部分配置时会自动补全缺失字段并校验端口，损坏的配置会直接报错而不是静默用错值。
 
@@ -332,7 +332,7 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 ## 测试
 
 ```bash
-npm run test:cli     # 30 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置/环境变量/旧配置补全、fake 核心发送、db path、users、onebot、agent、图片/语音/视频发送、status JSON、doctor、systemd、命令锁、启动回滚、日志轮转、远程核心、重定向拒绝、serve 自愈守护、help/version）
+npm run test:cli     # 31 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置/环境变量/旧配置补全、fake 核心发送、db path、users、onebot、agent、图片/语音/视频发送、status JSON、doctor、systemd、命令锁、启动回滚、日志轮转、远程核心、重定向拒绝、serve 自愈守护、help/version）
 cd sidecars/native_core && python3 -m unittest -v test_sidecar.py   # 28 项 sidecar 测试
 npm test             # 119 项服务端测试
 npm run typecheck
