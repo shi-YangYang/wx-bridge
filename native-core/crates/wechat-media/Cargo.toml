@@ -11,7 +11,7 @@ readme = "README.md"
 description = "Image inspection and decoding support for wx-bridge-native"
 keywords = ["wechat", "protocol", "profile"]
 categories = ["network-programming"]
-include = ["src/**", "tests/**", "examples/**", "README.md", "LICENSE", "NOTICE", "build.rs", "fixtures/**", "vendor/silk/**"]
+include = ["src/**", "tests/**", "examples/**", "README.md", "build.rs", "fixtures/**", "vendor/silk/**"]
 
 [lints]
 workspace = true

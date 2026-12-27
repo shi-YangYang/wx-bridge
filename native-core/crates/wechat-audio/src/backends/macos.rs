@@ -1,4 +1,4 @@
-// VoiceProcessingIO and HAL audio device setup adapted from sys-voice; see THIRD-PARTY.md.
+// VoiceProcessingIO and HAL audio device setup adapted from sys-voice.
 use super::{parse_macos_device_id, DeviceBackend, NATIVE_RATE};
 use crate::{AecStatus, AudioConfig, AudioDevice, AudioError, PlaybackHandle};
 use coreaudio::audio_unit::macos_helpers::{

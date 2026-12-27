@@ -726,7 +726,6 @@ pub(crate) async fn dispatch(
         } => return event_commands(r, command, after, watch, json).await,
         Command::Version
         | Command::Feedback { .. }
-        | Command::Licenses
         | Command::Completions { .. }
         | Command::Config { .. }
         | Command::Serve { .. }

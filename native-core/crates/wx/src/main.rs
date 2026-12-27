@@ -151,8 +151,6 @@ enum Command {
         #[arg(long)]
         open: bool,
     },
-    /// Show bundled third-party license notices.
-    Licenses,
     /// Generate shell completion scripts for wx.
     Completions {
         /// Shell to generate completions for.

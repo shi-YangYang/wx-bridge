@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "wx-bridge command line interface for the wx-bridge Native Core protocol stack",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "MIT",
   "bin": {
     "wx-bridge": "bin/wx-bridge.mjs",
     "wxbr": "bin/wx-bridge.mjs"

@@ -10,7 +10,7 @@ readme = "README.md"
 description = "WeChat voice session and media building blocks, PCM pacing, mixing and native Opus"
 keywords = ["wechat", "audio", "opus", "voip"]
 categories = ["multimedia::audio", "network-programming"]
-include = ["src/**", "examples/**", "README.md", "LICENSE", "NOTICE.md", "LICENSE-OPUS", "LICENSE-OPUSIC"]
+include = ["src/**", "examples/**", "README.md"]
 publish = ["crates-io"]
 
 [lints]

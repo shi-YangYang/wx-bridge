@@ -1,4 +1,4 @@
-//! Bounded independent SILK SDK wrapper. Public source/license pins are under
+//! Bounded independent SILK SDK wrapper. Public source pins are under
 //! vendor/silk; no WeChat codec library is linked or loaded.
 //!
 //! Framing constants, [`is_silk`], [`validate_framing`], and [`wav`] are always

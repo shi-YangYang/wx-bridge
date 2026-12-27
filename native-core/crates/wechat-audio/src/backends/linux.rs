@@ -1,4 +1,4 @@
-// PulseAudio backend derived from sys-voice; see THIRD-PARTY.md.
+// PulseAudio backend derived from sys-voice.
 // The nonblocking mainloop replaces pa_simple's uninterruptible reads.
 //
 // libpulse is loaded when local audio opens, not linked into the executable:

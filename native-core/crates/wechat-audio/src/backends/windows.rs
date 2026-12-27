@@ -1,4 +1,4 @@
-// WASAPI setup adapted from sys-voice; see THIRD-PARTY.md.
+// WASAPI setup adapted from sys-voice.
 use super::{DeviceBackend, NATIVE_RATE};
 use crate::{AecStatus, AudioConfig, AudioDevice, AudioError, PlaybackHandle};
 use std::sync::mpsc::SyncSender;

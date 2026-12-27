@@ -1,4 +1,4 @@
-// Adapted from sys-voice 0.2.0 and the acpfx fork; see THIRD-PARTY.md.
+// Adapted from sys-voice 0.2.0 and the acpfx fork.
 use crate::AudioError;
 use rubato::{FftFixedIn, Resampler as _};
 

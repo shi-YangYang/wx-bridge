@@ -2,8 +2,6 @@
   "repository": "https://github.com/kn007/silk-v3-decoder",
   "commit": "507be6bca8ce1fb977a061481f1d79e8c610e309",
   "scope": "Public SDK C/header files only; no executables, captures or research artifacts",
-  "sdkLicense": "BSD-style notice retained in every source/header",
-  "projectLicense": "LICENSE-MIT",
   "files": [
     {
       "path": "src/SKP_Silk_A2NLSF.c",

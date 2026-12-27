@@ -2,7 +2,7 @@
 //!
 //! Device access requires an explicit [`AudioSession::open`].
 //! Tests exercise queue/resampling behavior without opening a device. This adapter
-//! derives from the MIT-licensed sys-voice library; see THIRD-PARTY.md.
+//! derives from the sys-voice library.
 
 #[cfg(feature = "native-audio")]
 mod backends;

@@ -77,12 +77,6 @@ pub(crate) async fn local_calls(cli: &Cli) -> Result<bool> {
 /// don't use the HTTP client; the check sits between `version` and
 /// `feedback` to keep its old precedence.
 pub(crate) fn local_command(cli: &Cli, output: Output) -> Result<bool> {
-    if matches!(cli.command, Command::Licenses) {
-        output.print(
-            &json!({"silkProject":include_str!("../../wechat-protocol/vendor/silk/LICENSE-MIT"),"silkSdk":include_str!("../../wechat-protocol/vendor/silk/LICENSE-SDK"),"protocol":include_str!("../../wechat-protocol/NOTICE")}),
-        )?;
-        return Ok(true);
-    }
     if matches!(cli.command, Command::Version) {
         output.print(&wechat_api::version())?;
         return Ok(true);
@@ -96,7 +90,6 @@ pub(crate) fn local_command(cli: &Cli, output: Output) -> Result<bool> {
                 | Command::Profiles { .. }
                 | Command::Version
                 | Command::Feedback { .. }
-                | Command::Licenses
                 | Command::Completions { .. }
         )
     {

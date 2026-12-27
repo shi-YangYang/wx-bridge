@@ -11,7 +11,7 @@ readme = "README.md"
 description = "Readers and checked writers for supported official WeChat profiles"
 keywords = ["wechat", "protocol", "profile"]
 categories = ["network-programming"]
-include = ["src/**", "tests/**", "examples/**", "README.md", "LICENSE", "NOTICE", "build.rs", "fixtures/**", "vendor/silk/**"]
+include = ["src/**", "tests/**", "examples/**", "README.md", "build.rs", "fixtures/**", "vendor/silk/**"]
 
 [lints]
 workspace = true
