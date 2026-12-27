@@ -6405,6 +6405,33 @@ body {
 .wb-media-link.ant-btn { display: block; max-width: 100%; border-radius: 12px; overflow: hidden; }
 .wb-media-link.ant-btn > .wb-media-image { display: block; }
 
+/* 图片/表情触发器：移除 AntD 文本按钮在 hover/active 时注入的 1px 边框、填充与过渡，避免图片抖动 */
+.wb-media-link.ant-btn,
+.wb-media-link.ant-btn:hover,
+.wb-media-link.ant-btn:active,
+.wb-media-link.ant-btn:focus-visible,
+.wb-inline-media-trigger.ant-btn,
+.wb-inline-media-trigger.ant-btn:hover,
+.wb-inline-media-trigger.ant-btn:active,
+.wb-inline-media-trigger.ant-btn:focus-visible,
+.wb-outbox-image-trigger.ant-btn,
+.wb-outbox-image-trigger.ant-btn:hover,
+.wb-outbox-image-trigger.ant-btn:active,
+.wb-outbox-image-trigger.ant-btn:focus-visible,
+.wb-outbox-rich-sticker.ant-btn,
+.wb-outbox-rich-sticker.ant-btn:hover,
+.wb-outbox-rich-sticker.ant-btn:active,
+.wb-moment-media-button.ant-btn,
+.wb-moment-media-button.ant-btn:hover,
+.wb-moment-media-button.ant-btn:active {
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  transform: none !important;
+  transition: none !important;
+}
+
 .wb-sticker-item.ant-btn {
   display: inline-flex;
   align-items: center;
