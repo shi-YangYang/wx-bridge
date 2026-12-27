@@ -2,15 +2,15 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App } from 'antd';
-import { ArrowRightOutlined, InfoCircleOutlined, KeyOutlined } from '@ant-design/icons';
+import { ArrowRightOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
-import type { AgentApiKeysResponse, AgentModelInfo, AgentSettingsResponse, AgentToolsResponse } from '@/lib/types';
+import type { AgentSettingsResponse, AgentToolsResponse } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
 import { ErrorState, NoAccountState } from '@/components/ui';
 import { PageActions } from '@/components/PageChrome';
 import { TOOL_TITLES } from '@/components/AgentViews';
 import {
-  BeAutoComplete, BeButton, BeDivider, BeFlex, BeIconButton, BeInputNumber, BeLink, BePanel,
+  BeButton, BeDivider, BeFlex, BeIconButton, BeInputNumber, BeLink, BePanel,
   BePopconfirm, BeSelect, BeSpin, BeStack, BeTag, BeText, BeTextArea, BeTitle, BeTooltip,
 } from '@/components/beui';
 
@@ -19,8 +19,6 @@ interface SettingsForm {
   temperature: number;
   maxSteps: number;
   historyLimit: number;
-  model: string;
-  reasoningEffort: string;
   maxTokens: number;
   enabledTools: string[];
 }
@@ -30,8 +28,6 @@ const DEFAULT_FORM: SettingsForm = {
   temperature: 0.7,
   maxSteps: 6,
   historyLimit: 30,
-  model: '',
-  reasoningEffort: '',
   maxTokens: 0,
   enabledTools: [],
 };
@@ -42,8 +38,6 @@ function toForm(settings: AgentSettingsResponse): SettingsForm {
     temperature: settings.temperature,
     maxSteps: settings.maxSteps,
     historyLimit: settings.historyLimit,
-    model: settings.model || '',
-    reasoningEffort: settings.reasoningEffort || '',
     maxTokens: settings.maxTokens ?? 0,
     enabledTools: settings.enabledTools ?? [],
   };
@@ -65,7 +59,6 @@ function AgentSettingsContent() {
   const queryClient = useQueryClient();
   const [form, setForm] = useState<SettingsForm>(DEFAULT_FORM);
   const hydratedRef = useRef(false);
-  const autoFetchedRef = useRef<string>('');
 
   const settingsQuery = useQuery({
     queryKey: ['agent', 'settings'],
@@ -75,10 +68,6 @@ function AgentSettingsContent() {
     queryKey: ['agent', 'tools'],
     queryFn: () => api<AgentToolsResponse>('/api/agent/tools'),
   });
-  const apiKeysQuery = useQuery({
-    queryKey: ['agent', 'api-keys'],
-    queryFn: () => api<AgentApiKeysResponse>('/api/agent/api-keys'),
-  });
 
   useEffect(() => {
     if (settingsQuery.data && !hydratedRef.current) {
@@ -87,38 +76,8 @@ function AgentSettingsContent() {
     }
   }, [settingsQuery.data]);
 
-  const models = apiKeysQuery.data?.cachedModels ?? [];
-  const activeProfile = apiKeysQuery.data?.profiles.find((profile) => profile.active) ?? null;
-  const selectedModelInfo = useMemo<AgentModelInfo | undefined>(
-    () => models.find((model) => model.id === form.model),
-    [models, form.model],
-  );
-
-  const modelsMutation = useMutation({
-    mutationFn: (id: string) => api<{ profileId: string; fetchedAt: number; models: AgentModelInfo[] }>(`/api/agent/api-keys/${encodeURIComponent(id)}/models`, { method: 'POST', body: {} }),
-    onSuccess: (result) => {
-      queryClient.setQueryData<AgentApiKeysResponse>(['agent', 'api-keys'], (old) => (
-        old && old.activeId === result.profileId
-          ? { ...old, cachedModels: result.models, modelsFetchedAt: result.fetchedAt }
-          : old
-      ));
-    },
-  });
-
-  // 当前 API 的模型目录与 OpenRouter 思考强度随页面打开隐式获取，不需要用户额外点击。
-  useEffect(() => {
-    const data = apiKeysQuery.data;
-    const active = data?.profiles.find((profile) => profile.active);
-    if (!data || !active || modelsMutation.isPending) return;
-    const fresh = data.cachedModels.length > 0 && data.modelsFetchedAt && Date.now() - data.modelsFetchedAt < 10 * 60_000;
-    if (fresh || autoFetchedRef.current === active.id) return;
-    autoFetchedRef.current = active.id;
-    modelsMutation.mutate(active.id);
-  }, [apiKeysQuery.data, modelsMutation]);
-
   const loaded = Boolean(settingsQuery.data) && !settingsQuery.isError;
   const data = settingsQuery.data;
-  const provider = data?.provider;
   const available = Boolean(data?.available);
 
   const savedForm = useMemo<SettingsForm>(
@@ -131,8 +90,6 @@ function AgentSettingsContent() {
       form.temperature !== savedForm.temperature ||
       form.maxSteps !== savedForm.maxSteps ||
       form.historyLimit !== savedForm.historyLimit ||
-      form.model !== savedForm.model ||
-      form.reasoningEffort !== savedForm.reasoningEffort ||
       form.maxTokens !== savedForm.maxTokens ||
       !sameTools(form.enabledTools, savedForm.enabledTools)
     ),
@@ -148,12 +105,6 @@ function AgentSettingsContent() {
       queryClient.setQueryData<AgentSettingsResponse>(['agent', 'settings'], next);
       queryClient.setQueryData<AgentToolsResponse>(['agent', 'tools'], (old) => (old ? { ...old, autoReply: next.autoReply } : old));
       setForm(toForm(next));
-      if (next.provider) {
-        queryClient.setQueryData<AgentApiKeysResponse>(['agent', 'api-keys'], (old) => (old ? {
-          ...old,
-          envFallback: { ...old.envFallback, model: old.activeId ? old.envFallback.model : next.provider.model },
-        } : old));
-      }
       toast.success('已保存，将在下一次 Agent 运行时生效');
     },
     onError: (error) => toast.error(errorMessage(error)),
@@ -205,8 +156,6 @@ function AgentSettingsContent() {
       temperature: form.temperature,
       maxSteps: Math.round(form.maxSteps),
       historyLimit: Math.round(form.historyLimit),
-      model: form.model.trim(),
-      reasoningEffort: selectedModelInfo ? (selectedModelInfo.reasoning ? form.reasoningEffort : '') : form.reasoningEffort,
       maxTokens: Math.max(0, Math.round(form.maxTokens)),
       enabledTools: form.enabledTools,
     });
@@ -214,19 +163,8 @@ function AgentSettingsContent() {
 
   const statusText = available ? 'Agent 可用' : data?.configured ? 'Agent 不可用' : 'Agent 未启用';
   const unavailableHint = data?.configured
-    ? 'Agent 暂不可用，请检查服务端模型配置或前往 API Key 配置。仍可提前保存这里的设置。'
+    ? 'Agent 暂不可用，请检查 API Key 页面的模型配置。仍可提前保存这里的设置。'
     : 'Agent 尚未启用，请先在服务端启用并配置模型。仍可提前保存这里的设置。';
-
-  const effortValues = selectedModelInfo?.reasoning
-    ? (selectedModelInfo.reasoningEfforts.length ? selectedModelInfo.reasoningEfforts : ['low', 'medium', 'high'])
-    : [];
-  const effortOptions = [
-    { value: '', label: '自动（不指定）' },
-    ...effortValues.map((effort) => ({ value: effort, label: `思考强度 · ${effort}` })),
-    ...(form.reasoningEffort && !effortValues.includes(form.reasoningEffort) ? [{ value: form.reasoningEffort, label: `当前值 · ${form.reasoningEffort}` }] : []),
-  ];
-  const modelOptions = models.map((model) => ({ value: model.id, label: `${model.id} · ${model.name}` }));
-  const modelFetching = modelsMutation.isPending || apiKeysQuery.isFetching;
 
   return (
     <>
@@ -262,16 +200,7 @@ function AgentSettingsContent() {
                 <BeText as="span" className={`wb-settings-status ${available ? 'is-ready' : 'is-warn'}`}>
                   <BeText as="span" className="wb-settings-status-dot" aria-hidden="true" />{statusText}
                 </BeText>
-                <BeText as="span" className="wb-settings-model" title={`${provider?.name || '未配置'} / ${provider?.model || '未配置'}`}>
-                  <BeText as="span" className="wb-settings-model-label">模型</BeText>
-                  <strong>{provider?.name || '—'} / {provider?.model || '—'}</strong>
-                </BeText>
-                {data.reasoningEffort ? <BeTag color="purple">思考强度 {data.reasoningEffort}</BeTag> : null}
-                {data.maxTokens > 0 ? <BeTag>输出 ≤ {data.maxTokens}</BeTag> : null}
               </BeFlex>
-              <BeLink className="wb-settings-exceptions" onClick={() => navigate('/api-keys')}>
-                <KeyOutlined /> API Key 配置
-              </BeLink>
               <BeLink className="wb-settings-exceptions" onClick={() => navigate('/reply-settings')}>
                 回复管理 <ArrowRightOutlined />
               </BeLink>
@@ -283,7 +212,7 @@ function AgentSettingsContent() {
 
             <BePanel className="wb-settings-section" aria-labelledby="wb-agent-custom-title">
               <BeStack className="wb-settings-section-heading" gap={0}>
-                <BeTitle id="wb-agent-custom-title">提示词与模型</BeTitle>
+                <BeTitle id="wb-agent-custom-title">提示词与运行参数</BeTitle>
                 <BeText as="p">保存后，在下一次 Agent 运行时生效。</BeText>
               </BeStack>
 
@@ -323,69 +252,7 @@ function AgentSettingsContent() {
                 <BeDivider />
 
                 <BeStack className="wb-settings-subgroup" gap={14}>
-                  <BeFlex align="center" justify="space-between" gap={10} wrap="wrap">
-                    <BeTitle className="wb-settings-subtitle">模型与服务</BeTitle>
-                    <BeRowOfKeyInfo activeName={activeProfile?.name} activeUrl={activeProfile?.baseUrl} loading={modelFetching} modelCount={models.length} onOpenApiKeys={() => navigate('/api-keys')} />
-                  </BeFlex>
-                  <BeFlex className="wb-agent-model-grid" gap={14} wrap="wrap" align="flex-start">
-                    <BeStack className="wb-agent-param-item wb-agent-model-item" gap={6}>
-                      <BeText as="label" strong>模型 ID</BeText>
-                      <BeAutoComplete
-                        value={form.model}
-                        options={modelOptions}
-                        allowClear
-                        filterOption={(input, option) => `${option?.value ?? ''} ${option?.label ?? ''}`.toLowerCase().includes(input.toLowerCase())}
-                        style={{ width: '100%' }}
-                        disabled={settingsMutation.isPending}
-                        placeholder="选择或输入模型 ID"
-                        onChange={(value) => {
-                          const next = String(value || '');
-                          const info = models.find((model) => model.id === next);
-                          setForm((current) => ({
-                            ...current,
-                            model: next,
-                            reasoningEffort: info?.reasoning
-                              ? (info.reasoningEfforts.includes(current.reasoningEffort) ? current.reasoningEffort : (info.defaultReasoningEffort || info.reasoningEfforts[0] || ''))
-                              : '',
-                          }));
-                        }}
-                      />
-                      <BeText as="span" className="wb-form-hint">
-                        {activeProfile
-                          ? `随当前 API（${activeProfile.name}）自动读取 ${models.length} 个模型${models.some((model) => model.reasoning) ? '及思考强度' : ''}。`
-                          : '当前使用环境变量备用模型；可在 API Key 配置中添加并切换。'}
-                      </BeText>
-                    </BeStack>
-                    <BeStack className="wb-agent-param-item wb-agent-effort-item" gap={6}>
-                      <BeText as="label" strong>思考强度</BeText>
-                      <BeSelect
-                        value={form.reasoningEffort}
-                        options={effortOptions}
-                        disabled={settingsMutation.isPending || !selectedModelInfo?.reasoning}
-                        placeholder={selectedModelInfo?.reasoning ? '自动（不指定）' : '当前模型未提供思考强度'}
-                        style={{ width: '100%' }}
-                        onChange={(value) => setForm((current) => ({ ...current, reasoningEffort: String(value || '') }))}
-                      />
-                      <BeText as="span" className="wb-form-hint">
-                        {selectedModelInfo?.reasoning && effortValues.length > 0
-                          ? `OpenRouter 已隐式返回：${effortValues.join(' / ')}`
-                          : '从 OpenRouter 模型元数据隐式获取，无需单独点击。'}
-                      </BeText>
-                    </BeStack>
-                  </BeFlex>
-                  {selectedModelInfo?.reasoning ? (
-                    <BeFlex align="center" gap={6} wrap="wrap">
-                      <BeText as="span" type="secondary">该模型支持：</BeText>
-                      {effortValues.map((effort) => <BeTag key={effort} color="purple">{effort}</BeTag>)}
-                      {selectedModelInfo.contextLength ? <BeTag>{Math.round(selectedModelInfo.contextLength / 1000)}K 上下文</BeTag> : null}
-                    </BeFlex>
-                  ) : null}
-                </BeStack>
-
-                <BeDivider />
-
-                <BeStack className="wb-settings-subgroup" gap={14}>
-                  <BeTitle className="wb-settings-subtitle">模型参数</BeTitle>
+                  <BeTitle className="wb-settings-subtitle">运行参数</BeTitle>
                   <BeFlex className="wb-agent-param-grid" gap={16} wrap="wrap" align="flex-start">
                     <BeStack className="wb-agent-param-item" gap={6}>
                       <BeText as="label" strong>随机性（Temperature）</BeText>
@@ -482,24 +349,5 @@ function AgentSettingsContent() {
         )}
       </BeStack>
     </>
-  );
-}
-
-function BeRowOfKeyInfo({
-  activeName, activeUrl, loading, modelCount, onOpenApiKeys,
-}: {
-  activeName?: string;
-  activeUrl?: string;
-  loading: boolean;
-  modelCount: number;
-  onOpenApiKeys: () => void;
-}) {
-  return (
-    <BeFlex align="center" gap={8} wrap="wrap" className="wb-agent-model-source">
-      <BeTag color={activeName ? 'processing' : 'default'}>{activeName ? `API · ${activeName}` : '环境变量模型'}</BeTag>
-      {loading ? <BeTag color="processing">正在同步模型与思考强度…</BeTag> : modelCount > 0 ? <BeTag>{modelCount} 个模型可选</BeTag> : null}
-      {activeUrl ? <BeText as="span" type="secondary" title={activeUrl}>{activeUrl.replace(/^https?:\/\//, '')}</BeText> : null}
-      <BeButton size="small" type="link" onClick={onOpenApiKeys}>配置 API Key</BeButton>
-    </BeFlex>
   );
 }

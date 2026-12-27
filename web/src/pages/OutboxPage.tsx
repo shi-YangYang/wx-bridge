@@ -7,11 +7,10 @@ import { api, errorMessage } from '@/lib/api';
 import { formatDateTime, formatRelative, formatShort, outboxDisplayStatus, outboxStatusMeta, reasonText, SOURCE_LABEL, truncate } from '@/lib/format';
 import type { OutboxDisplayStatus } from '@/lib/format';
 import type { ConversationSummary, OutboxItem, OutboxStatus } from '@/lib/types';
-import { useImagePreview } from '@/components/ImagePreview';
 import { useAppState } from '@/state/AppState';
 import { EmptyState, ErrorState, LoadingBlock, NoAccountState } from '@/components/ui';
 import { PageActions } from '@/components/PageChrome';
-import { OutboxRichContent } from '@/components/OutboxRichContent';
+import { OutboxListContent, OutboxRichContent } from '@/components/OutboxRichContent';
 import { BeButton, BeFileInput, BeInput, BeLink, BeModal, BePanel, BePopconfirm, BeRow, BeSegmented, BeStack, BeTag, BeText, BeTitle, BeTooltip } from '@/components/beui';
 
 type FilterKey = 'all' | OutboxDisplayStatus;
@@ -42,7 +41,6 @@ export function OutboxPage() {
 }
 
 function OutboxContent({ accountId }: { accountId: string }) {
-  const { openImage } = useImagePreview();
   const { message: toast } = App.useApp();
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState<FilterKey>('all');
@@ -139,49 +137,16 @@ function OutboxContent({ accountId }: { accountId: string }) {
     {
       title: '内容',
       dataIndex: 'content',
-      render: (value: string, item) => (
+      render: (_value: string, item) => (
         <BeRow align="center" gap={6} wrap="nowrap" className="wb-outbox-content-cell">
-          {item.kind === 'image' && item.mediaPath ? (
-            <BeButton
-              type="text"
-              title="查看图片预览"
-              aria-label="查看图片大图"
-              className="wb-outbox-image-trigger"
-              onClick={(event) => {
-                const image = event.currentTarget.querySelector('img');
-                openImage(
-                  `/api/outbox/${encodeURIComponent(item.id)}/media`,
-                  '图片预览',
-                  { width: image?.naturalWidth, height: image?.naturalHeight },
-                );
-              }}
-            >
-              <img
-                src={`/api/outbox/${encodeURIComponent(item.id)}/media`}
-                alt="图片预览"
-                loading="lazy"
-                style={{ width: 44, height: 44, objectFit: 'cover', borderRadius: 8, border: '1px solid rgba(127,127,127,0.2)' }}
-                onError={(event) => {
-                  const image = event.currentTarget as HTMLImageElement;
-                  image.style.display = 'none';
-                  image.parentElement?.style.setProperty('display', 'none');
-                }}
-              />
-            </BeButton>
-          ) : null}
-          {item.kind !== 'text' ? (
-            <BeTag color={MEDIA_KIND_META[item.kind].color} bordered={false} className="wb-outbox-kind-tag">
-              {MEDIA_KIND_META[item.kind].label}
-            </BeTag>
-          ) : null}
           <BeButton
             type="text"
             className="wb-outbox-content-trigger"
-            aria-label={`查看详细内容：${truncate(value.replace(/\n/g, ' '), 36)}`}
+            aria-label={`查看${item.kind === 'text' ? '消息' : MEDIA_KIND_META[item.kind].label}详情`}
             title="点击查看详细内容"
             onClick={() => setDetailItem(item)}
           >
-            <BeText as="span" strong className="wb-outbox-content-text">{truncate(value.replace(/\n/g, ' ↵ '), 46)}</BeText>
+            <OutboxListContent item={item} />
           </BeButton>
           {item.kind === 'file' && item.mediaPath ? (
             <BeLink href={`/api/outbox/${encodeURIComponent(item.id)}/file`} className="wb-link wb-outbox-download">

@@ -122,7 +122,7 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
             kind={record.conversationType === 'group' ? 'group' : 'contact'}
             target={record.conversationId}
           />
-          <BeStack className="wb-reply-conversation-info" gap={3} align="flex-start">
+          <BeStack className="wb-reply-conversation-info" gap={3} align="start">
             <BeText as="span" strong className="wb-reply-conversation-name">{record.name}</BeText>
             <BeTag bordered={false} color={record.conversationType === 'group' ? 'green' : 'default'} className="wb-reply-type-tag">
               {record.conversationType === 'group' ? '群聊' : '私聊'}

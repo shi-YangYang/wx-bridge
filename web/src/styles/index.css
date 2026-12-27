@@ -6794,3 +6794,297 @@ body {
   .wb-apikey-page .wb-apikey-models-empty { min-height: 68px; }
   .wb-apikey-top-actions { flex-wrap: wrap; justify-content: flex-end; }
 }
+
+/* ============================================================
+   交互统一：悬浮只变色，不位移、不切换边框/阴影；菜单与会话不抖动
+   ============================================================ */
+.ant-btn {
+  transition: color .16s ease, background-color .16s ease, border-color .16s ease !important;
+}
+.ant-btn:not(:disabled):hover,
+.ant-btn:not(:disabled):active { transform: none !important; }
+.ant-btn-primary:not(:disabled):hover {
+  transform: none !important;
+  box-shadow: 0 1px 1px rgba(12, 19, 111, .16) !important;
+}
+.wb-nav-item {
+  transition: background-color .16s ease, color .16s ease, box-shadow .18s ease !important;
+}
+.wb-nav-item:hover,
+.wb-nav-item:active { transform: none !important; }
+.wb-nav-group-toggle.ant-btn {
+  transition: background-color .16s ease, color .16s ease !important;
+}
+.wb-nav-group-toggle.ant-btn:hover,
+.wb-nav-group-toggle.ant-btn:active { transform: none !important; }
+
+/* 会话列表：只切换背景/文字色 */
+.wb-conv.ant-btn {
+  transition: background-color .16s ease, color .16s ease !important;
+}
+.wb-conv.ant-btn:hover {
+  background: #eff0f8;
+  border-color: transparent;
+  box-shadow: none;
+  transform: none;
+}
+.wb-conv.ant-btn.active:hover { background: #e2e3f3; }
+
+/* 发送队列：内容触发器只让文字变色；不出现背景块/边框/位移 */
+.wb-outbox-content-trigger.ant-btn {
+  border-radius: 0;
+  background: transparent;
+  transition: color .16s ease !important;
+}
+.wb-outbox-content-trigger.ant-btn:hover,
+.wb-outbox-content-trigger.ant-btn:focus-visible {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  transform: none;
+  color: var(--wb-accent);
+}
+.wb-outbox-content-trigger.ant-btn:hover .wb-outbox-content-text,
+.wb-outbox-content-trigger.ant-btn:focus-visible .wb-outbox-content-text { color: var(--wb-accent) !important; }
+.wb-outbox-content-trigger.ant-btn .wb-outbox-content-text { transition: color .16s ease; }
+.wb-outbox-content-trigger.ant-btn .wb-outbox-list-content { min-width: 0; max-width: 100%; display: inline-flex; align-items: center; gap: 8px; }
+.wb-outbox-list-content .wb-outbox-content-text { display: inline-block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; font-weight: 550; color: var(--wb-ink); }
+.wb-outbox-content-trigger.ant-btn:hover .wb-outbox-list-content .wb-outbox-content-text { color: var(--wb-accent) !important; }
+
+/* 发送队列内容列缩略图 */
+.wb-outbox-content-cell { max-width: 100%; min-width: 0; }
+.wb-table-surface-body .wb-outbox-content-cell { min-height: 44px; }
+.wb-outbox-thumb {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 9px;
+  background: #eef0f8;
+  color: var(--wb-accent-ink);
+  font-size: 20px;
+  line-height: 1;
+}
+.wb-outbox-thumb img,
+.wb-outbox-thumb video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 9px;
+  object-fit: cover;
+}
+.wb-outbox-thumb.is-sticker { background: transparent; border-radius: 10px; }
+.wb-outbox-thumb.is-sticker img,
+.wb-outbox-thumb.is-sticker video { object-fit: contain; background: transparent; }
+.wb-outbox-thumb.is-file { background: #e9eaf5; color: #171e7a; }
+.wb-outbox-thumb.is-video { background: #15182f; color: #fff; font-size: 22px; }
+.wb-outbox-thumb.is-voice { background: #e6f0ff; color: #2b5faf; }
+.wb-outbox-thumb.is-image.is-image { background: #eef0f8; }
+.wb-outbox-thumb.is-image:has(img) { background: transparent; }
+.wb-outbox-thumb.is-sticker img[src] { cursor: inherit; }
+
+/* 表格行：悬浮只变背景色，不加边框/阴影/位移 */
+.wb-table-surface-body .ant-table-tbody > tr.ant-table-row { transition: background-color .16s ease; }
+.wb-table-surface-body .ant-table-tbody > tr.ant-table-row:hover > td,
+.wb-table-surface-body .ant-table-tbody > tr.ant-table-row.ant-table-row-selected > td,
+.wb-reply-table-card .ant-table-tbody > tr.ant-table-row:hover > td {
+  border-bottom-color: var(--wb-line) !important;
+  box-shadow: none !important;
+}
+
+/* 其他可点击项：保留颜色/背景反馈，不因 hover 出现边框、阴影或上移 */
+.wb-account-card:hover,
+.wb-moment-card:hover {
+  transform: none;
+  border-color: var(--wb-line);
+  box-shadow: 0 1px 2px rgba(15, 16, 30, .02);
+  background: #fbfbff;
+}
+.wb-sticker-item.ant-btn:hover:not(:disabled) {
+  transform: none;
+  border-color: var(--wb-line);
+  background: #f8f9ff;
+}
+.wb-apikey-preset.ant-btn:hover {
+  border-color: var(--wb-line);
+  background: #f7f8ff;
+  color: var(--wb-accent-ink);
+}
+.wb-apikey-preset.is-active.ant-btn:hover {
+  border-color: #a5b4fc;
+  background: var(--wb-accent-soft);
+  color: var(--wb-accent-ink);
+}
+.wb-apikey-page .wb-apikey-model-row.ant-btn:hover {
+  border-color: var(--wb-line);
+  background: #f7f8ff;
+}
+.wb-apikey-page .wb-apikey-model-row.is-selected.ant-btn:hover {
+  border-color: #a5b4fc;
+  background: #f1f3ff;
+}
+.wb-video-center.ant-btn:hover { transform: translate(-50%, -50%); }
+.wb-icon-button.ant-btn:hover,
+.wb-be-icon-button.ant-btn:hover { transform: none; }
+
+/* 会话与群聊：名称和类型标签统一左对齐 */
+.wb-reply-conversation-info {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start !important;
+  justify-content: flex-start;
+  gap: 3px;
+  min-width: 0;
+}
+.wb-reply-conversation-info .wb-reply-conversation-name { text-align: left; align-self: flex-start; }
+.wb-reply-conversation-info .wb-reply-type-tag.ant-tag { align-self: flex-start; margin-left: 0 !important; margin-inline-start: 0; }
+
+/* ============================================================
+   悬浮反馈最终收口：覆盖 Ant Design 动态 hover 边框/填充，只保留颜色变化
+   ============================================================ */
+.wb-outbox-content-trigger.ant-btn,
+.wb-outbox-content-trigger.ant-btn:hover,
+.wb-outbox-content-trigger.ant-btn:focus-visible,
+.wb-outbox-content-trigger.ant-btn:active {
+  height: auto !important;
+  margin-left: -5px !important;
+  padding: 3px 5px !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  transform: none !important;
+  box-sizing: border-box !important;
+}
+.wb-outbox-content-trigger.ant-btn:hover,
+.wb-outbox-content-trigger.ant-btn:focus-visible { color: var(--wb-accent) !important; }
+.wb-outbox-content-trigger.ant-btn:hover .wb-outbox-content-text,
+.wb-outbox-content-trigger.ant-btn:hover .wb-outbox-list-content .wb-outbox-content-text { color: var(--wb-accent) !important; }
+
+.wb-conv.ant-btn,
+.wb-conv.ant-btn:hover,
+.wb-conv.ant-btn:active {
+  height: auto !important;
+  padding: 9px 10px !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  transform: none !important;
+  box-sizing: border-box !important;
+}
+.wb-conv.ant-btn:hover { background: #eff0f8 !important; color: inherit !important; }
+.wb-conv.ant-btn.active { background: var(--wb-accent-soft) !important; color: inherit !important; }
+.wb-conv.ant-btn.active:hover { background: #e2e3f3 !important; }
+
+.wb-nav-group-toggle.ant-btn {
+  border: 0 !important;
+  background: transparent !important;
+  color: #aeb9d0 !important;
+  box-shadow: none !important;
+  transform: none !important;
+  box-sizing: border-box !important;
+}
+.wb-nav-group-toggle.ant-btn:hover {
+  background: rgba(255, 255, 255, .07) !important;
+  color: #f8faff !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  transform: none !important;
+}
+.wb-nav-group-toggle.active-parent.ant-btn,
+.wb-nav-group-toggle.active-parent.ant-btn:hover {
+  background: rgba(255, 255, 255, .06) !important;
+  color: #f8faff !important;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .05) !important;
+}
+.wb-nav-group-toggle.active-parent.ant-btn:hover .wb-nav-caret,
+.wb-nav-group-toggle.ant-btn:hover .wb-nav-caret { color: #e0e7ff !important; }
+.wb-nav-item:hover { transform: none !important; }
+
+.wb-contact-row.ant-btn:hover {
+  background: #f7f8ff !important;
+  border: 0 !important;
+  border-bottom: 1px solid var(--wb-line-2) !important;
+  box-shadow: none !important;
+  transform: none !important;
+}
+.wb-social-side-item.ant-btn:hover {
+  background: #f8f8fb !important;
+  border: 0 !important;
+  border-bottom: 1px solid var(--wb-line-2) !important;
+  box-shadow: none !important;
+  transform: none !important;
+}
+.wb-compose-media-tile.ant-btn:hover:not(:disabled) {
+  border-color: #d6d7e6 !important;
+  background: #f6f6fb !important;
+  color: #151a5e !important;
+  transform: none !important;
+}
+.wb-sticker-item.ant-btn:hover:not(:disabled) {
+  border-color: var(--wb-line) !important;
+  background: #f8f9ff !important;
+  transform: none !important;
+}
+.wb-apikey-preset.ant-btn:hover {
+  border-color: var(--wb-line) !important;
+  background: #f7f8ff !important;
+  color: var(--wb-accent-ink) !important;
+  transform: none !important;
+}
+.wb-apikey-preset.is-active.ant-btn:hover {
+  border-color: #a5b4fc !important;
+  background: var(--wb-accent-soft) !important;
+  color: var(--wb-accent-ink) !important;
+}
+.wb-apikey-page .wb-apikey-model-row.ant-btn:hover {
+  border-color: var(--wb-line) !important;
+  background: #f7f8ff !important;
+  transform: none !important;
+}
+.wb-apikey-page .wb-apikey-model-row.is-selected.ant-btn:hover {
+  border-color: #a5b4fc !important;
+  background: #f1f3ff !important;
+}
+.wb-icon-button.ant-btn:hover,
+.wb-be-icon-button.ant-btn:hover { transform: none !important; }
+
+/* 表情包缩略图保持横向比例，不压成一条细线 */
+.wb-outbox-thumb.is-sticker {
+  flex: 0 0 110px;
+  width: 110px;
+  max-width: 110px;
+  height: 44px;
+  justify-items: start;
+  background: transparent;
+}
+.wb-outbox-thumb.is-sticker img,
+.wb-outbox-thumb.is-sticker video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: left center;
+}
+
+/* 表情包按原始宽高比自适应：横向表情不再固定窄宽，方形表情不超过 44px 高 */
+.wb-outbox-thumb.is-sticker {
+  flex: 0 0 auto;
+  width: auto;
+  max-width: 200px;
+  height: 44px;
+  justify-items: center;
+  background: transparent;
+}
+.wb-outbox-thumb.is-sticker img,
+.wb-outbox-thumb.is-sticker video {
+  width: auto;
+  height: auto;
+  max-width: 200px;
+  max-height: 44px;
+  border-radius: 8px;
+  object-fit: contain;
+  object-position: center;
+}

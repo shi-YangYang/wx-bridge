@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { AudioOutlined, FileTextOutlined } from '@ant-design/icons';
+import { AudioOutlined, FileTextOutlined, PictureOutlined, PlayCircleOutlined, SmileOutlined } from '@ant-design/icons';
+import { truncate } from '@/lib/format';
 import type { OutboxItem } from '@/lib/types';
 import { useImagePreview } from '@/components/ImagePreview';
 import { VideoPlayer } from '@/components/VideoPlayer';
 import { WeChatEmojiText } from '@/components/WeChatEmoji';
-import { BeButton, BeLink, BeText } from '@/components/beui';
+import { BeButton, BeFlex, BeLink, BeText } from '@/components/beui';
 
 interface OutboxMediaMeta {
   name: string;
@@ -232,5 +233,106 @@ export function OutboxRichContent({ item }: { item: OutboxItem }) {
         {caption ? <div className="wb-media-caption"><WeChatEmojiText text={caption} /></div> : null}
       </div>
     </div>
+  );
+}
+
+
+// ---------- 发送队列表格：紧凑富内容预览（不显示 `[图片] 文件名` 等占位） ----------
+
+function listCaption(item: OutboxItem, displayName = ''): string {
+  const caption = captionText(item, displayName);
+  return caption ? truncate(caption.replace(/\n/g, ' ↵ '), 46) : '';
+}
+
+function ListIconThumb({ icon, variant }: { icon: React.ReactNode; variant: string }) {
+  return <span className={`wb-outbox-thumb is-${variant}`} aria-hidden="true">{icon}</span>;
+}
+
+function ListImageThumb({ item }: { item: OutboxItem }) {
+  const [failed, setFailed] = useState(false);
+  if (!item.mediaPath || failed) return <ListIconThumb icon={<PictureOutlined />} variant="image" />;
+  return (
+    <span className="wb-outbox-thumb is-image">
+      <img
+        src={`/api/outbox/${encodeURIComponent(item.id)}/media`}
+        alt="图片"
+        loading="lazy"
+        draggable={false}
+        onError={() => setFailed(true)}
+      />
+    </span>
+  );
+}
+
+function ListStickerThumb({ item }: { item: OutboxItem }) {
+  const [mode, setMode] = useState<'image' | 'video' | 'failed'>('image');
+  const sticker = readStickerMeta(item);
+  if (!sticker || mode === 'failed') return <ListIconThumb icon={<SmileOutlined />} variant="sticker" />;
+  const src = `/api/stickers/${encodeURIComponent(sticker.id)}/preview?accountId=${encodeURIComponent(item.accountId)}`;
+  return (
+    <span className="wb-outbox-thumb is-sticker">
+      {mode === 'video' ? (
+        <video src={src} autoPlay loop muted playsInline preload="metadata" onError={() => setMode('failed')} />
+      ) : (
+        <img src={src} alt="表情" loading="lazy" draggable={false} onError={() => setMode('video')} />
+      )}
+    </span>
+  );
+}
+
+/** 发送队列内容列：图片显示图片，表情显示表情，视频/语音显示媒体图标，文件显示文件名；占位文本不再出现。 */
+export function OutboxListContent({ item }: { item: OutboxItem }) {
+  if (item.kind === 'text') {
+    return (
+      <BeFlex className="wb-outbox-list-content" align="center" gap={8} wrap="nowrap">
+        <BeText as="span" strong className="wb-outbox-content-text">
+          <WeChatEmojiText text={truncate(item.content.replace(/\n/g, ' ↵ '), 46)} />
+        </BeText>
+      </BeFlex>
+    );
+  }
+  if (item.kind === 'image') {
+    const caption = listCaption(item);
+    return (
+      <BeFlex className="wb-outbox-list-content" align="center" gap={8} wrap="nowrap">
+        <ListImageThumb item={item} />
+        {caption ? <BeText as="span" strong className="wb-outbox-content-text">{caption}</BeText> : null}
+      </BeFlex>
+    );
+  }
+  if (item.kind === 'sticker') {
+    const caption = listCaption(item);
+    return (
+      <BeFlex className="wb-outbox-list-content" align="center" gap={8} wrap="nowrap">
+        <ListStickerThumb item={item} />
+        {caption ? <BeText as="span" strong className="wb-outbox-content-text">{caption}</BeText> : null}
+      </BeFlex>
+    );
+  }
+  if (item.kind === 'video') {
+    const caption = listCaption(item);
+    return (
+      <BeFlex className="wb-outbox-list-content" align="center" gap={8} wrap="nowrap">
+        <ListIconThumb icon={<PlayCircleOutlined />} variant="video" />
+        {caption ? <BeText as="span" strong className="wb-outbox-content-text">{caption}</BeText> : null}
+      </BeFlex>
+    );
+  }
+  if (item.kind === 'voice') {
+    const caption = listCaption(item);
+    return (
+      <BeFlex className="wb-outbox-list-content" align="center" gap={8} wrap="nowrap">
+        <ListIconThumb icon={<AudioOutlined />} variant="voice" />
+        {caption ? <BeText as="span" strong className="wb-outbox-content-text">{caption}</BeText> : null}
+      </BeFlex>
+    );
+  }
+  const media = readMediaMeta(item);
+  const fileName = media.displayName || media.name || item.content.replace(/^\[文件\]\s*/, '').trim() || '文件';
+  return (
+    <BeFlex className="wb-outbox-list-content" align="center" gap={8} wrap="nowrap">
+      <ListIconThumb icon={<FileTextOutlined />} variant="file" />
+      <BeText as="span" strong className="wb-outbox-content-text" title={fileName}>{truncate(fileName, 46)}</BeText>
+    </BeFlex>
   );
 }

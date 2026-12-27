@@ -39,8 +39,8 @@ export function BeButton({ disabled, loading, whileTap, whileHover, transition, 
       disabled={disabled}
       loading={loading}
       className={cn('wb-be-button', className)}
-      whileHover={!disabled && !loading ? (whileHover ?? { y: -1 }) : undefined}
-      whileTap={!disabled && !loading ? (whileTap ?? { scale: 0.97 }) : undefined}
+      whileHover={!disabled && !loading ? whileHover : undefined}
+      whileTap={!disabled && !loading ? whileTap : undefined}
       transition={transition ?? { duration: 0.16, ease: EASE_OUT }}
     />
   );
