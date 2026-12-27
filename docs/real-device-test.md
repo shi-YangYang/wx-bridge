@@ -320,3 +320,26 @@ curl -X POST http://127.0.0.1:8789/api/v1/messages \
 - 桌面回归 12 个路由：概览、消息、社交四项、账号（含添加账号弹窗）、API Key、Agent 设置、回复管理、发送队列（含详情弹窗）、风控均加载正常、无横向溢出、无控制台错误/JS 异常。
 - 移动端 390×844 复验 API Key、回复管理、Agent 设置、发送队列均无横向溢出；独立移动端截图确认二级菜单无竖线、卡片/按钮可读。
 - 最终构建资源：`index-D8oipnCo.js` / `index-Bf0E_lNA.css`；`npm run typecheck`、`npm run build`、`npm test` 均通过。
+
+
+## 10. 2026-12-27 发送详情按默认消息格式展示富内容
+
+### 改动
+
+- 新增 `web/src/components/OutboxRichContent.tsx`，发送队列详情不再显示纯文本原文，而是复用消息页的默认消息视觉：
+  - **文本 / emoji**：与默认消息相同的淡紫气泡（`#cfd1f3` / `#12153b`）与 `WeChatEmojiText` 替换；`[微笑]`→😊、`[强]`→👍，Unicode emoji（如 🥵）原样显示，多行与长文本自动换行。
+  - **图片**：内联展示 `GET /api/outbox/:id/media` 的实际图片，支持点击查看大图；小尺寸测试图在详情内至少 96px（移动端 84px）可见；有自定义说明时在图片下方以 caption 展示，`[图片] 文件名` 占位不再重复输出。不可预览或加载失败显示 `[图片] 文件名` 回退。
+  - **表情包**：通过 outbox `meta.sticker.id` 调用 `GET /api/stickers/:id/preview?accountId=` 内联展示表情包；加载失败先尝试视频表情，再回退 `[表情]`。
+  - **视频**：复用消息页 `VideoPlayer`，读取 `GET /api/outbox/:id/media`（新增 HTTP Range 支持），保留播放、静音、全屏、进度条能力；加载失败回退 `[视频] 点击打开`。
+  - **语音**：内联音频播放器（`GET /api/outbox/:id/media`，新增音频 MIME 与 Range 支持），显示文件名并支持浏览器可解码的 wav/mp3/m4a/ogg；silk/amr 等浏览器不支持的格式仍显示播放器与文件名，无法解码时由浏览器降级。
+  - **文件**：复用消息文件卡（文件图标、文件名、大小、点击下载），下载走 `GET /api/outbox/:id/file`；保留自定义说明。
+- 详情元信息删除「创建时间」「尝试次数」与底部「查看图片预览」按钮/重复下载行；保留会话、状态、类型/来源、发送时间、计划发送时间（待发送时）与最近错误。
+- 服务端 `GET /api/outbox/:id/media` 从仅图片扩展为图片/视频/语音白名单；`resolveSendableMedia` 仍强制校验目录、扩展名、内容签名与大小上限；文件附件不通过 `/media` 暴露，文本/表情记录仍返回 404，未认证仍 401。
+
+### 验证
+
+- 新增 `server/test/outbox-media.test.ts`：视频完整响应 + `Range: bytes=0-4` 206/Content-Range/Length + 越界 416；语音 MIME 与后缀 Range；文件/文本 `/media` 404、未认证 401。服务端全套 **118/118 通过**。
+- 真实线上数据桌面验收（1440×1000）：文本链接气泡；图片「wx-bridge v8 图片预览测试」自然像素 1×1、详情实际渲染 96×96 且加载成功并显示 caption；`[图片]` 无 caption 图片；表情包预览 200 image/png 内联渲染（180×44）；文件卡显示文件名/大小/说明且链接带 `download`。五类详情模态框均不含「创建时间」「尝试次数」「查看图片预览」，无控制台错误/异常。
+- 隔离夹具浏览器验收：文本 `[微笑][强] 🥵` 渲染为 `😊👍 🥵` 且 `.wb-wechat-emoji` 两个；WAV 语音 `audio.readyState=4, duration=0.5, content-type=audio/wav`；视频 `video.readyState=4, duration=1.25, 64×64, content-type=video/mp4`，`Range: bytes=0-99` 返回 206/100 字节，自定义播放器正常显示。
+- 移动端 390×844：详情模态框宽 374px、图片 84×84、无横向溢出，详情元信息精简后正常显示。
+- 最终线上资源：`index-_QwYBoDj.js` / `index-gAkJJTt5.css`。
