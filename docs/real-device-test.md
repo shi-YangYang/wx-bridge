@@ -419,3 +419,13 @@ curl -X POST http://127.0.0.1:8789/api/v1/messages \
 - 补充服务器无桌面扫码步骤：登录页仅监听 `127.0.0.1:18992`，通过 `ssh -N -L 18992:127.0.0.1:18992 user@server` 转发到本地浏览器，或复制服务器 `~/.local/state/wx-bridge/login/qr.png`；不暴露 `18990/18991/18992` 到公网，核心只经 HTTPS 反向代理对外。
 - 同步更新 `AGENTS.md`（加入服务器 CLI 命令、服务端开发与网络边界约束）、`cli/README.md`（服务器部署、无桌面扫码、更新测试基线为 117/13/28）与 `docs/deployment.md`（第 5 节服务器 CLI 管理、端口差异与扫码说明）。
 - 验证：README 中英文相对链接检查均无缺失，`git diff --check` 通过；本轮只改文档与开发约束，无运行时代码变更，沿用最近一次 117/117 服务端、13/13 CLI、28/28 sidecar 测试结果。
+
+
+## 16. 2026-12-27 CLI / 核心服务端化补强：标准环境变量、状态 JSON、doctor 与日志轮转
+
+- **标准服务端环境变量接入 CLI**：`loadConfig` 支持 `WX_BRIDGE_HOST`（监听地址）、`WX_BRIDGE_PORT`、`WX_BRIDGE_DATA_DIR`（相对仓库根解析）与 `WX_BRIDGE_ADMIN_TOKEN`（≥16 字符）；`WX_BRIDGE_CORE_PORT` 仍为优先级更高的 CLI 专用覆盖。环境覆盖只作用于内存配置，不写回 `config.json`，令牌不会落盘；`adminApi` 与核心启动统一经 `adminTokenFor` 取得令牌。监听 `0.0.0.0` 时 CLI 客户端仍访问 `127.0.0.1`。
+- **`wx-bridge status --json`**：新增监控友好的结构化状态（`ok`、`core`、`native`、`sidecar`、`account`、`onebot`、`agent`）；原有人类可读输出与退出码保持不变。
+- **`wx-bridge doctor [--json]`**：上线前/排障自检，覆盖 Node ≥24、平台、`server/dist`、`web/dist`、原生 `wx` 可执行文件、sidecar 脚本、Python 运行时、配置/数据/状态/核心/原生内核/日志目录及可写/700 权限、密钥文件 600、管理令牌来源、默认 Web 密码风险、回环/非回环绑定、核心/daemon/sidecar 端口健康或可用性、登录页端口、核心管理 API 鉴权。只有 fail 项使退出码为 1，warn 不阻断。
+- **日志轮转**：`spawnDetached` 每次启动前按 10 MiB 阈值轮转 `native-core.log` / `sidecar.log` / `core.log`，保留 `.1/.2/.3` 三份备份，避免服务器长期运行单文件日志无限增长。
+- **文档/约束同步**：`cli/README.md` 增补服务器命令、标准环境变量、doctor/status JSON、日志轮转与 systemd 示例；`docs/deployment.md` 增补 doctor、JSON 状态、环境变量覆盖、CLI 全栈 systemd `Type=oneshot` + `RemainAfterExit` 示例；README/AGENTS 加入 doctor 命令。
+- **验证**：CLI 新增 4 项测试（环境变量覆盖与不落盘、`status --json`、`doctor --json`、日志轮转），共 **17/17** 通过；真实运行环境只读执行 `doctor` 得到 19 通过 / 3 警告 / 0 失败，`status --json` 在服务停止时输出合法 JSON 并按约定返回 1。服务端测试 **117/117**、sidecar **28/28** 沿用最近一次通过结果；无真实凭据写入文件或输出。

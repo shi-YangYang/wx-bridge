@@ -100,7 +100,8 @@ npm install
 npm run build
 bash scripts/build-native-core.sh     # 需要 Rust ≥1.93.1、cmake；从仓库源码编译安装
 npm run cli -- login                  # 首次扫码，并启动原生 daemon / sidecar / 核心
-npm run cli -- status                 # 查看三层服务与微信账号状态
+npm run cli -- status                 # 查看三层服务与微信账号状态（--json 供监控解析）
+npm run cli -- doctor                 # 上线前自检：构建/原生内核/目录权限/端口/核心鉴权
 npm run cli -- up                     # 服务器重启后启用全部服务，复用已保存登录态
 npm run cli -- down                   # 停止 CLI 管理的服务
 ```
@@ -148,7 +149,7 @@ Agent 工具描述统一使用简短英文用途说明：发送工具明确只�
 | 检查 | 结果 |
 | --- | --- |
 | 服务端测试 | **117 / 117** 通过（`npm test`） |
-| CLI 测试 | **13 / 13** 通过（`npm run test:cli`） |
+| CLI 测试 | **17 / 17** 通过（`npm run test:cli`） |
 | 原生 sidecar 测试 | **28 / 28** 通过（`cd sidecars/native_core && python3 -m unittest test_sidecar.py`） |
 | 类型检查与构建 | `npm run typecheck`、`npm run build` 通过 |
 

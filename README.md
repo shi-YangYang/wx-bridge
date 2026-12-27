@@ -100,7 +100,8 @@ npm install
 npm run build
 bash scripts/build-native-core.sh     # requires Rust >= 1.93.1 and cmake; builds from in-repo source
 npm run cli -- login                  # first QR login; starts native daemon, sidecar and core
-npm run cli -- status                 # check all three services and the WeChat account
+npm run cli -- status                 # check all three services and the WeChat account (--json for monitoring)
+npm run cli -- doctor                 # preflight: build, native kernel, permissions, ports, core auth
 npm run cli -- up                     # restart everything after a reboot; reuses saved login
 npm run cli -- down                   # stop CLI-managed services
 ```
@@ -148,7 +149,7 @@ Tool descriptions are concise, plain-English purpose statements. Send tools clea
 | Check | Result |
 | --- | --- |
 | Server tests | **117 / 117** passing (`npm test`) |
-| CLI tests | **13 / 13** passing (`npm run test:cli`) |
+| CLI tests | **17 / 17** passing (`npm run test:cli`) |
 | Native sidecar tests | **28 / 28** passing (`cd sidecars/native_core && python3 -m unittest test_sidecar.py`) |
 | Type check and build | `npm run typecheck` and `npm run build` passing |
 

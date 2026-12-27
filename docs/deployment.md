@@ -138,11 +138,42 @@ CLI 与核心按服务端部署开发：在运行原生内核与 sidecar 的同�
 
 ```bash
 # 以下命令在服务器仓库根目录执行
-npm run cli -- login     # 首次扫码并拉起三层服务；之后复用保存的设备信任
-npm run cli -- up        # 服务器重启后启动全部服务
-npm run cli -- status    # 检查三层在线与账号状态
-npm run cli -- down      # 停止 CLI 管理的服务
+npm run cli -- login            # 首次扫码并拉起三层服务；之后复用保存的设备信任
+npm run cli -- doctor           # 上线前/排障自检：构建、内核、目录权限、端口、鉴权
+npm run cli -- up               # 服务器重启后启动全部服务
+npm run cli -- status --json    # 监控友好的 JSON 状态
+npm run cli -- down             # 停止 CLI 管理的服务
 ```
+
+`doctor` 会检查 Node 版本、`server/dist` / `web/dist`、原生 `wx`、sidecar 脚本与 Python、配置/数据/日志目录与 600 密钥权限、绑定地址、端口可用性及核心管理鉴权；失败项返回非零退出码，警告不阻断。CLI 的 core / sidecar / native-core 日志在每次启动前按 10 MiB 轮转，保留 3 份备份。
+
+**标准服务端环境变量**：CLI 启动核心时兼容 `WX_BRIDGE_HOST`、`WX_BRIDGE_PORT`、`WX_BRIDGE_DATA_DIR` 与 `WX_BRIDGE_ADMIN_TOKEN`；`WX_BRIDGE_CORE_PORT` 是 CLI 专用覆盖项，优先级高于 `WX_BRIDGE_PORT`。这些覆盖仅在进程内存生效，不写回 CLI 配置文件，环境令牌不落盘。若把 `WX_BRIDGE_HOST` 设为 `0.0.0.0`，CLI 自身仍以 `127.0.0.1` 访问核心；对外必须加 HTTPS 反向代理和防火墙限制。
+
+**systemd（CLI 全栈，服务器重启自动恢复）**：先用 `npm run cli -- login` 完成一次扫码，再启用服务。示例（按实际路径、用户和 Node 路径修改）：
+
+```ini
+[Unit]
+Description=wx-bridge server CLI stack
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=wxbridge
+Group=wxbridge
+WorkingDirectory=/opt/wx-bridge
+Environment=WX_BRIDGE_TZ=Asia/Shanghai
+Environment=WX_BRIDGE_ADMIN_PASSWORD=change-me
+ExecStart=/usr/bin/node /opt/wx-bridge/cli/bin/wx-bridge.mjs up
+ExecStop=/usr/bin/node /opt/wx-bridge/cli/bin/wx-bridge.mjs down
+TimeoutStartSec=90
+
+[Install]
+WantedBy=multi-user.target
+```
+
+CLI 的 `up` 会启动并写 PID；`down` 会按 `sidecar → 核心 → 原生 daemon` 顺序停止。若更希望由 systemd 直接守护单个核心进程，也可使用上文第 2 节的独立 `npm start` 单元（只运行核心与控制台，默认 `:8787`），但需要另行管理 sidecar 与原生 daemon；不要和 CLI 全栈同时启动。
 
 **服务器上的扫码登录**：一次性登录页只监听 `127.0.0.1:18992`。在本地终端执行 `ssh -N -L 18992:127.0.0.1:18992 user@server` 后打开 `http://127.0.0.1:18992`；或直接复制服务器上的 `~/.local/state/wx-bridge/login/qr.png` 到本地。不要把登录页、sidecar 或原生内核端口暴露到公网。
 
