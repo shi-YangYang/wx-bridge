@@ -62,60 +62,41 @@ CLI / 控制台 / Bot API / OneBot v11 / Webhook
 
 ## 快速开始
 
-需要 Node.js ≥ 24 与 npm。真实微信能力还需要 Python 3 与自行编译的 Rust 原生内核（目前已在 macOS arm64 验证）。核心与 CLI 均按**服务端部署**设计，默认只监听 `127.0.0.1`，可直接运行在无桌面界面的服务器上。
+需要 Node.js ≥ 24 与 npm。真实微信能力还需要 Python 3 与自行编译的 Rust 原生内核（目前已在 macOS arm64 验证）。所有内部服务默认只监听 `127.0.0.1`，可直接运行在无桌面界面的服务器上。
 
-### 标准启动命令（与 AGENTS.md 一致）
-
-| 场景 | 命令 |
-| --- | --- |
-| 本地开发 | `npm install` → `npm run dev`（核心 :8787 + Vite 控制台 :5173） |
-| 服务器 / 生产 | `npm install` → `npm run build` → `npm start`（核心 :8787，同时托管 `web/dist`） |
-| 演示环境 | `npm install` → `npm run build` → `npm run demo`（临时数据 + 模拟账号，不连微信） |
-| 检查 | `npm test`、`npm run typecheck` |
+### 唯一启动入口：`npm run dev`
 
 ```bash
 npm install
-npm run build
-npm start            # node server/dist/index.js，默认 http://127.0.0.1:8787
+bash scripts/build-native-core.sh   # 首次且尚未安装原生内核时执行
+npm run dev
 ```
 
-首次启动会自动生成管理令牌并写入 `<dataDir>/admin-token.txt`（权限 0600）。控制台默认管理密码为 `1234`（`WX_BRIDGE_ADMIN_PASSWORD`），API/CLI 使用管理令牌。服务端常用环境变量：`WX_BRIDGE_HOST`（默认 `127.0.0.1`）、`WX_BRIDGE_PORT`（默认 `8787`）、`WX_BRIDGE_DATA_DIR`（默认 `./data`）、`WX_BRIDGE_ADMIN_TOKEN`、`WX_BRIDGE_TZ`。生产部署建议使用 systemd 或 Docker，并放在 HTTPS 反向代理之后，详见[部署与运维](docs/deployment.md)。
+`npm run dev` 统一启动真实全栈，不再有第二套核心：
 
-### Docker
+1. 自动重新构建最新的 `web` + `server` 产物；
+2. 调用 CLI 登录流程：优先复用已保存的微信设备登录态；失效或首次使用时自动打开一次性扫码登录页（`127.0.0.1:18992`）并打印 URL/二维码路径；
+3. 启动原生内核 daemon（`127.0.0.1:18990`）、native_core sidecar（`127.0.0.1:18991`）、核心（`127.0.0.1:8789`）与 Vite 控制台（`127.0.0.1:5173`，`/api` 与 `/api/events` 代理到同一个核心）；
+4. 收到 `Ctrl+C` / `SIGTERM` 时先停止 Vite，再按顺序停止三层服务。
 
-```bash
-docker compose up -d --build
-docker compose exec wx-bridge cat /data/admin-token.txt
-```
+本地开发请打开 **http://127.0.0.1:5173**；同一核心也直接托管最新构建的控制台 **http://127.0.0.1:8789**。登录态、SQLite 数据、配置与日志统一保存在 CLI 的 XDG 目录（`~/.config/wx-bridge`、`~/.local/share/wx-bridge`、`~/.local/state/wx-bridge`）。仓库内 `./data` 与旧的独立 `:8787` 开发核心不再使用；`npm start` 已禁用，运行会提示改用 `npm run dev`。
 
-Docker 只运行核心与管理控制台；原生内核 daemon、sidecar 和 CLI 运行在宿主机上。跨机连接 sidecar 时只使用私有网络，并启用 sidecar API Key/TLS。
-
-### 服务器 CLI 全栈（真实微信）
-
-CLI 与核心按服务端运行方式开发：在运行原生内核和 sidecar 的同一台服务器上通过 SSH 使用，不需要本机桌面浏览器。CLI 调度的是同一份 `server/dist` 核心，并额外编排原生 daemon、sidecar 与账号；CLI 默认核心端口为 `8789`（`WX_BRIDGE_CORE_PORT`），独立 `npm start` 默认端口为 `8787`。两种入口不要同时启动，也不要共用同一数据目录。
-
-```bash
-# 以下命令在服务器仓库根目录执行
-npm install
-npm run build
-bash scripts/build-native-core.sh     # 需要 Rust ≥1.93.1、cmake；从仓库源码编译安装
-npm run cli -- login                  # 首次扫码，并启动原生 daemon / sidecar / 核心
-npm run cli -- status                 # 查看三层服务与微信账号状态（--json 供监控解析）
-npm run cli -- doctor                 # 上线前自检：构建/原生内核/目录权限/端口/核心鉴权
-npm run cli -- up                     # 服务器重启后启用全部服务，复用已保存登录态
-npm run cli -- down                   # 停止 CLI 管理的服务
-```
-
-CLI 也可生成 systemd 单元（`npm run cli -- systemd --output ./wx-bridge.service`，或 `--mode serve` 生成带自动重启的自愈单元）；若只在服务器上部署核心，可在另一台机器设置 `WX_BRIDGE_CORE_URL` + `WX_BRIDGE_ADMIN_TOKEN` 远程执行 `status` / `doctor` / `send`（媒体会经 `/api/media` 上传）/ `messages` / `users` / `rules` / `agent` / `onebot`，`login/up/down` 等本机管理命令保持仅同机。
-
-**无桌面服务器的扫码登录**：登录页只监听 `127.0.0.1:18992`。可在本地终端建立 SSH 端口转发后打开登录页，或直接读取服务器上保存的二维码图片：
+**无桌面服务器的扫码登录**：一次性登录页只监听 `127.0.0.1:18992`。可在本地终端建立 SSH 端口转发后打开登录页，或直接读取服务器上保存的二维码图片：
 
 ```bash
 ssh -N -L 18992:127.0.0.1:18992 user@server   # 本地执行，然后打开 http://127.0.0.1:18992
 scp user@server:~/.local/state/wx-bridge/login/qr.png ./   # 或复制二维码图片到本地
 ```
 
-不要把 `18990`（原生内核）、`18991`（sidecar）或 `18992`（登录页）暴露到公网。CLI 配置、登录态与运行状态位于服务器上的 `~/.config/wx-bridge`、`~/.local/share/wx-bridge` 与 `~/.local/state/wx-bridge`；长期运行建议由 systemd 等进程管理器调用 `npm run cli -- up`。常用命令包括 `send`、`messages`、`chats`、`users`、`rules`、`logs`、`db`、`agent` 和 `onebot`，详见 [CLI 文档](cli/README.md)。
+不要把 `18990`（原生内核）、`18991`（sidecar）或 `18992`（登录页）暴露到公网。日常管理仍可用 `npm run cli -- status --json`、`doctor`、`send`、`messages`、`users`、`rules`、`agent`、`onebot` 操作同一套全栈，详见 [CLI 文档](cli/README.md)。本地与服务器都统一使用该入口，不要再同时运行 workspace 子服务（`-w server` / `-w web`）或独立核心。
+
+### 测试与检查
+
+```bash
+npm test             # 服务端测试
+npm run test:cli     # CLI 测试
+npm run typecheck    # server + web 类型检查
+```
 
 ## 模型与 Agent 配置
 
@@ -170,14 +151,14 @@ Agent 工具描述统一使用简短英文用途说明：发送工具明确只�
 | [OneBot v11](docs/onebot.md) | HTTP/WS、事件、动作、ID 映射与限制 |
 | [Sidecar Protocol](docs/sidecar-protocol.md) | sidecar 协议与接入方式 |
 | [原生内核](docs/native-core-protocol.md) · [sidecar 指南](sidecars/native_core/README.md) | Rust 原生内核、能力扩展、构建与登录探测 |
-| [部署与运维](docs/deployment.md) | Docker、systemd、反向代理、备份恢复与排障 |
+| [部署与运维](docs/deployment.md) | 统一 `npm run dev` 入口、systemd、反向代理、备份恢复与排障 |
 | [真实设备测试](docs/real-device-test.md) | 已执行/未执行清单、步骤与验收记录 |
 | [方案调研](docs/research.md) | 个人微信机器人的方案背景与取舍 |
 
 ## 开发与测试
 
 ```bash
-npm run dev            # 核心 :8787 + 控制台 :5173
+npm run dev            # 唯一入口：真实全栈 + 核心 :8789 + Vite 控制台 :5173
 npm run build          # 构建 web 与 server
 npm run typecheck      # server 与 web 类型检查
 npm test               # 服务端测试

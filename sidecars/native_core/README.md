@@ -2,7 +2,7 @@
 
 本目录把 wx-bridge 自有原生协议内核 [`native-core/`](../../native-core/) 的 `wx` CLI/daemon 翻译成 Sidecar Protocol v1.1（兼容 v1），是 `wx-bridge` 的默认本机适配器。协议的 Rust 源码、构建脚本与扩展均在仓库内维护；初始代码的 MIT 许可见 [`native-core/LICENSE`](../../native-core/LICENSE) 与 [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md)。
 
-> 日常使用直接运行 `npm run cli -- login` / `npm run cli -- up`，由 [wx-bridge CLI](../../cli/README.md) 管理原生内核、sidecar、核心、账号与持久登录态；下文保留手动启动与排障步骤。
+> 日常使用在仓库根目录运行唯一启动入口 `npm run dev`：它会自动构建、复用或完成扫码登录，并拉起原生内核、sidecar、核心（`127.0.0.1:8789`）与 Vite 控制台（`127.0.0.1:5173`）；持久登录态保存在 XDG 目录。下文保留手动启动与排障步骤，不要与 `npm run dev` 同时运行。
 
 ## 文件与版本
 

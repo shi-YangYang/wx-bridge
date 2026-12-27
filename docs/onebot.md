@@ -4,7 +4,7 @@ wx-bridge 内置 **OneBot v11 兼容网关**：微信账号可以像 OneBot 机�
 
 ## 1. 连接地址与鉴权
 
-默认核心端口为 `8787`（用 `wx-bridge` CLI 启动时为 `8789`，地址会随 `wx-bridge status` 打印）：
+统一入口 `npm run dev` 启动的核心端口为 `8789`（`WX_BRIDGE_CORE_PORT`；地址会随 `npm run cli -- status` 打印）：
 
 | 传输 | 地址 |
 | --- | --- |

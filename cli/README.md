@@ -1,6 +1,6 @@
 # wx-bridge CLI
 
-`wx-bridge` 是 wx-bridge 的终端主入口，按**服务端部署**开发：在无桌面界面的 Linux / macOS 服务器上通过 SSH 完成扫码登录、保存登录态、启动原生协议栈、发消息、看消息、管理规则和查看日志。
+`wx-bridge` 是 wx-bridge 的终端管理与排障入口（唯一启动入口为仓库根目录的 `npm run dev`），按**服务端部署**开发：在无桌面界面的 Linux / macOS 服务器上通过 SSH 完成扫码登录、保存登录态、启动原生协议栈、发消息、看消息、管理规则和查看日志。
 
 核心服务（Fastify + SQLite，负责 outbox、SendGovernor、规则与消息存储）与 CLI 部署在同一台服务器上，默认不需要打开桌面浏览器。所有**外发**仍必须经过 outbox → Governor → sidecar → wx-bridge 原生内核协议。
 
@@ -13,65 +13,63 @@ wx-bridge CLI（服务器）
 
 ## 快速开始
 
-环境要求：Node.js ≥ 24、Python 3.9+；如果没有安装 wx-bridge 原生内核，先运行仓库的安装/校验脚本。
+环境要求：Node.js ≥ 24、Python 3.9+；如果没有安装 wx-bridge 原生内核，首次运行仓库脚本构建。
 
 ```bash
 npm install
-npm run build
-bash scripts/build-native-core.sh     # 已安装可跳过；固定 v4.15.0 并校验 SHA-256
+bash scripts/build-native-core.sh   # 已安装可跳过
 
-# 首次登录（终端里会打印本机登录页 URL 与二维码图片路径）
-npm run cli -- login
+# 唯一启动入口：真实微信全栈 + 控制台（本地与服务器统一使用）
+npm run dev
+```
 
-# 查看状态
-npm run cli -- status
+`npm run dev` 会自动完成：
+
+1. 重新构建最新 `web` + `server` 产物；
+2. 执行 CLI 登录流程：复用已保存的设备登录态，失效或首次使用时打开一次性扫码登录页；
+3. 拉起原生内核 daemon（`127.0.0.1:18990`）、native_core sidecar（`127.0.0.1:18991`）、核心（`127.0.0.1:8789`）；
+4. 启动 Vite 控制台（`http://127.0.0.1:5173`），`/api` 与 `/api/events` 代理到同一个核心；
+5. 收到 `Ctrl+C` / `SIGTERM` 时停止 Vite 并清理全部三层服务。
+
+核心同时直接托管最新构建的控制台 `http://127.0.0.1:8789`。登录态、数据库与配置统一保存在下面的 XDG 目录；不再使用仓库 `./data` 或独立 `:8787` 核心，`npm start` 已禁用并会提示改用 `npm run dev`。
+
+`wx-bridge` CLI 仍保留用于管理、排障与自动化（底层 `login/up/down/serve` 由统一启动器调用，不再作为独立启动入口）：
+
+```bash
+npm run cli -- status          # 核心/原生协议/sidecar/账号状态
+npm run cli -- status --json   # 供监控解析
+npm run cli -- doctor          # 部署自检：运行时/构建/内核/权限/端口/鉴权/就绪探针
+npm run cli -- logs sidecar --follow
+npm run cli -- send <会话ID> <文本...>
 ```
 
 `npm run cli -- <命令>` 等价于 `node cli/bin/wx-bridge.mjs <命令>`；执行 `npm install` 后也可以使用 `npx wx-bridge <命令>`（workspace bin 链接）。
 
-## 服务器部署
+## 统一运行方式（本地 / 服务器）
 
-CLI 与核心同机运行在服务器上，默认只监听回环地址；不需要桌面 GUI 或本机浏览器。开发/生产也可使用仓库 AGENTS.md 中的标准命令 `npm install`、`npm run build`、`npm start` 单独启动核心与控制台（核心默认 `:8787`，数据目录默认 `./data`）。CLI 全栈会额外拉起原生 daemon 与 sidecar，默认核心端口为 `:8789`，数据与登录态保存在服务器上的 XDG 目录；两种入口不要同时启动或共用同一数据目录。
+本地和服务器都只用 `npm run dev` 启动，默认仅监听回环地址；不需要桌面 GUI。`npm run dev` 通过 CLI 拉起真实三层服务，并与 Vite 开发控制台共用同一个核心与登录态；不再提供第二套独立核心或 `./data` 入口。
 
 ```bash
-# 在服务器仓库根目录执行
+# 仓库根目录
 npm install
-npm run build
-bash scripts/build-native-core.sh
-npm run cli -- login    # 首次扫码，并拉起原生 daemon / sidecar / 核心
-npm run cli -- status
-npm run cli -- status --json   # 监控可解析的结构化状态
-npm run cli -- doctor          # 服务器部署自检（运行时/构建/内核/权限/端口/鉴权）
-npm run cli -- up       # 服务器重启后复用已保存设备信任
-npm run cli -- down
+npm run dev
 ```
 
-**无桌面服务器扫码**：登录页仅监听 `127.0.0.1:18992`，不会直接暴露到公网。
+**无桌面服务器扫码登录**：一次性登录页仅监听 `127.0.0.1:18992`，不会直接暴露到公网。`npm run dev` 在登录态失效或首次使用时自动打开该页面并打印二维码路径：
 
 ```bash
-# 本地终端建立 SSH 转发，然后在本地浏览器打开 http://127.0.0.1:18992
+# 本地终端建立 SSH 转发，然后打开 http://127.0.0.1:18992
 ssh -N -L 18992:127.0.0.1:18992 user@server
 
 # 或直接把服务器生成的二维码图片复制到本地
 scp user@server:~/.local/state/wx-bridge/login/qr.png ./
 ```
 
-长期运行建议由 systemd 等进程管理器在服务器上执行 `npm run cli -- up`，停止时执行 `npm run cli -- down`。可直接生成与当前仓库/用户/Node 路径匹配的 systemd 单元：
+`login` 会先尝试 `saved-device`（不要求扫码），成功后会复用设备信任并在约 2 秒内恢复微信在线；只有微信使设备信任失效或显式 `--force-qr` 时才需要重新扫码。登录态、设备信任与账号数据保存在 `~/.local/share/wx-bridge/native-core/data`。
 
-```bash
-npm run cli -- systemd --name wx-bridge --user wxbridge --output ./wx-bridge.service
-# 可选：--node /usr/bin/node、--env-file /etc/wx-bridge/wx-bridge.env（权限 600）、--mode oneshot|serve、--force 覆盖已有输出
-# 不传 --output 时把单元内容打印到 stdout；确认后安装到 /etc/systemd/system/ 并 enable --now
-# 默认 oneshot 用 up/down；--mode serve 生成 Type=simple，ExecStart 为 wx-bridge serve 并 Restart=on-failure
-```
+**服务端标准环境变量**：CLI 启动核心时兼容 `WX_BRIDGE_HOST`、`WX_BRIDGE_PORT`、`WX_BRIDGE_DATA_DIR` 与 `WX_BRIDGE_ADMIN_TOKEN`（`WX_BRIDGE_CORE_PORT` 仍为 CLI 专用覆盖项且优先级更高）。这些覆盖只在本次进程内存生效，不会写回配置文件，令牌也不会落盘到 CLI 配置。读取旧版/部分配置时会自动补全缺失字段并校验端口，损坏的配置会直接报错而不是静默用错值。`npm run dev` 自动构建后会调用同一套 CLI 全栈，因此 `npm run cli -- doctor` / `status` 看到的服务与登录态就是 `npm run dev` 正在使用的这一套。
 
-`wx-bridge serve [--interval 5000]` 是前台自愈守护（也可用 `WX_BRIDGE_SUPERVISE_INTERVAL_MS`，范围 200–600000ms）：启动前要求微信已登录，持续探测原生 daemon / sidecar / 核心并对已打开日志做 copytruncate 轮转，仅对失活层先清理旧进程再重新拉起；单层重启失败只记录并在下一轮重试。收到 SIGINT/SIGTERM 时按 `sidecar → 核心 → 原生 daemon` 停止全部服务后退出。它持有 `cli.lock`，与 login/up/down 互斥。
-
-`login/up/down` 在服务器上带互斥锁（`<stateDir>/run/cli.lock`，600），并发调用会被拒绝；异常退出遗留的死进程锁会自动清理。启动失败时，本次新拉起的 daemon / sidecar / 核心会按逆序回滚停止，不会留下半套服务（已在运行的服务不受影响）。CLI 写入配置、token 文件采用同目录临时文件 + rename 原子替换；核心自身也用 `<dataDir>/wx-bridge.lock` 防止同一数据目录被两个核心同时调度。核心管理端口需要远程访问时，只通过 HTTPS 反向代理暴露核心端口（CLI 全栈默认 `:8789`），不要暴露 `18990`（原生内核）、`18991`（sidecar）或 `18992`（登录页）。CLI 的 core / sidecar / native-core 日志在每次启动前按 10 MiB 阈值轮转，保留最近 3 份 `.1/.2/.3`；`wx-bridge serve` 长期运行时每次巡检还会用 copytruncate 方式轮转已打开的日志（不打断子进程文件描述符）。
-
-**服务端标准环境变量**：CLI 启动核心时兼容 `WX_BRIDGE_HOST`、`WX_BRIDGE_PORT`、`WX_BRIDGE_DATA_DIR` 与 `WX_BRIDGE_ADMIN_TOKEN`（`WX_BRIDGE_CORE_PORT` 仍为 CLI 专用覆盖项且优先级更高）。这些覆盖只在本次进程内存生效，不会写回配置文件，令牌也不会落盘到 CLI 配置。读取旧版/部分配置时会自动补全缺失字段并校验端口，损坏的配置会直接报错而不是静默用错值。
-
-**远程核心模式**：如果核心单独部署在服务器上，可在任意机器设置 `WX_BRIDGE_CORE_URL`（仅 `http(s)`，不允许 URL 内嵌凭证/查询串/hash）与 `WX_BRIDGE_ADMIN_TOKEN` 让 CLI 远程管理。远程模式不会读取或发送本地 `admin.token`，鉴权请求默认拒绝 3xx 重定向以防止令牌被转发。
+**远程核心模式（仅管理）**：如果核心由其他机器上的 `npm run dev` 托管，可在管理机设置 `WX_BRIDGE_CORE_URL`（仅 `http(s)`，不允许 URL 内嵌凭证/查询串/hash）与 `WX_BRIDGE_ADMIN_TOKEN` 让 CLI 远程管理。远程模式不会读取或发送本地 `admin.token`，鉴权请求默认拒绝 3xx 重定向以防止令牌被转发；`login/up/down/serve/db/chats/logs/systemd` 等本机命令在远程模式被拒绝。
 
 ```bash
 WX_BRIDGE_CORE_URL='https://bridge.example.com' \
@@ -79,43 +77,34 @@ WX_BRIDGE_ADMIN_TOKEN='<server-admin-token>' \
   npm run cli -- status --json
 ```
 
-- 远程可用：`status [--json]`、`doctor [--json]`、`send`（文本；媒体会经 `/api/media` Base64 上传后入队）、`messages`、`users`、`rules`、`agent`、`onebot`。
-- 仅同机：`login`、`up`、`down`、`db`、`chats`、`logs`、`systemd`（远程调用会被明确拒绝）。
+- 远程可用：`status [--json]`、`doctor [--json]`、`send`（文本与媒体经 `/api/media` Base64 上传）、`messages`、`users`、`rules`、`agent`、`onebot`。
 - 公网远程核心请使用 HTTPS；私有 CA 可通过 Node 标准环境变量 `NODE_EXTRA_CA_CERTS=/path/ca.pem` 指定。
 
 ### 登录与“保存”
 
-`wx-bridge login` 的行为：
+`npm run dev` 内部调用的登录流程：
 
 1. 需要时启动 wx-bridge 原生内核协议 daemon；
 2. 先尝试用已保存的设备登录状态恢复（`saved-device`，不要求扫码）；
 3. 如果没有可用登录态，则启动一次性登录页并打印 URL，调用 `wx auth login --strategy qr` 展示二维码：
-   - 登录页只监听 `127.0.0.1`；在服务器上通过上面的 SSH 端口转发或复制二维码图片完成扫码，本次扫码期间可刷新/收藏书签；
+   - 登录页只监听 `127.0.0.1`；在服务器上通过上面的 SSH 端口转发或复制二维码图片完成扫码；
    - 二维码 PNG 保存到配置的登录目录（默认 `~/.local/state/wx-bridge/login/qr.png`，自动刷新时生成 `qr-1.png` 等）；
-   - 手机确认后，wx-bridge 原生内核会把设备信任与账号数据保存到 `~/.local/share/wx-bridge/native-core/data`；
+   - 手机确认后，原生内核会把设备信任与账号数据保存到 `~/.local/share/wx-bridge/native-core/data`；
 4. 启动 sidecar 与核心服务（若尚未运行）；
-5. 自动创建或更新 wx-bridge 的 sidecar 账号，等待上线。
+5. 自动创建或更新 wx-bridge 的 sidecar 账号，等待上线；随后由 `npm run dev` 启动 Vite 控制台。
 
-之后直接运行：
-
-```bash
-npm run cli -- up      # 启动全部服务，复用已保存登录态，不重新扫码
-npm run cli -- status
-npm run cli -- down    # 停止由 CLI 启动的服务
-```
-
-已在本机验证：执行 `down` 后再次 `up` 约 2 秒内自动恢复微信在线，没有重新扫码。只有微信使设备登录失效、或显式传 `--force-qr` 时才需要再次扫码。
+平时只需重新运行 `npm run dev`：它会重新构建、复用已保存的登录态并启动同一套核心与控制台，不再需要单独执行 `login/up`。只有微信使设备登录失效或显式传 `--force-qr`（`npm run dev -- --force-qr`）时才需要再次扫码。
 
 ## 命令
 
 | 命令 | 说明 |
 | --- | --- |
-| `wx-bridge login [--force-qr] [--timeout 900]` | 恢复或扫码登录，并确保 sidecar、核心、账号在线；`--force-qr` 强制重新扫码。 |
-| `wx-bridge up` / `start` | 启动 wx-bridge 原生内核 daemon、sidecar、核心，并创建/更新 sidecar 账号（不重新扫码）。 |
+| `wx-bridge login [--force-qr] [--timeout 900]` | （`npm run dev` 内部调用）恢复或扫码登录，并确保 sidecar、核心、账号在线；`--force-qr` 强制重新扫码。 |
+| `wx-bridge up` / `start` | （底层低阶命令，不作为启动入口；统一使用 `npm run dev`）启动 wx-bridge 原生内核 daemon、sidecar、核心，并创建/更新 sidecar 账号。 |
 | `wx-bridge status [--json]` | 检查核心（含 `/readyz` 的 `core.ready`/`core.checks` 数据库与调度器状态）、原生协议、sidecar 与微信账号的在线状态，并打印 OneBot v11 HTTP/WS 地址与 Agent 启用状态；`--json` 输出含 `mode`（local/remote）的结构化状态，全部正常退出码 0，核心未就绪返回 1。 |
 | `wx-bridge doctor [--json]` | 服务器部署自检：Node 版本、构建产物、原生 `wx` 与 sidecar、Python、持久目录与密钥权限、核心实例锁、绑定地址、端口占用、核心管理鉴权与 `/readyz`；远程模式下检查远程 URL/TLS/令牌/核心健康与就绪/账号/Agent；只有失败项使退出码为 1，警告不阻断。 |
-| `wx-bridge serve [--interval 5000]` | 前台自愈守护：启动并持续探测三层服务，异常退出自动重启单层；SIGINT/SIGTERM 优雅停止全部；要求已完成登录扫码。 |
-| `wx-bridge systemd [选项]` | 生成 systemd 全栈服务单元（`--name`、`--user`、`--node`、`--env-file`、`--mode oneshot|serve`、`--output`、`--force`、`--json`），不直接写系统目录。 |
+| `wx-bridge serve [--interval 5000]` | （底层自愈运行器，不是用户启动入口）前台探测并在异常时重启失活单层，SIGINT/SIGTERM 清理全部；日常统一使用 `npm run dev`。 |
+| `wx-bridge systemd [选项]` | 低阶 systemd 模板生成器（旧 `up/serve` 路径，不作为统一入口文档推荐；服务器长期运行请把 `npm run dev` 交给进程管理器）。 |
 | `wx-bridge onebot [--show-token] [--json]` | 查看 OneBot v11 的 HTTP API、正向 WS 地址与 Access Token 文件；`--show-token` 或 `--json` 输出 token 明文。 |
 | `wx-bridge agent [status\|tools] [--json]` | 查看服务端 Agent 启用状态、provider/model、工具列表。 |
 | `wx-bridge agent chat <会话ID> <文本...> [--send] [--sender wxid] [--name 昵称] [--account ID] [--timeout 180] [--json]` | 同步运行一次 Agent；`--send` 将最终回复入队发送到该会话，`--json` 输出原始结果。 |
@@ -124,7 +113,7 @@ npm run cli -- down    # 停止由 CLI 启动的服务
 | `wx-bridge agent reset <sessionId>` | 删除 Agent 会话及其消息/运行记录。 |
 | `wx-bridge agent run <runId>` | 查看单次 Agent 运行状态、outbox 与投递错误。 |
 | `wx-bridge agent runs [--account ID] [--session ID] [--limit 30] [--json]` | 查看最近的 Agent 运行记录（状态、输入、答复、投递错误）。 |
-| `wx-bridge down` / `stop` | 停止由 CLI 启动的 sidecar、核心、daemon（清理 pid 文件）。 |
+| `wx-bridge down` / `stop` | （`npm run dev` 退出时内部调用）停止 sidecar、核心、daemon（清理 pid 文件）。 |
 | `wx-bridge send <会话ID> <文本...>` | 经 Bot API 入队，轮询 outbox 到终态并打印结果；支持 `--no-wait`、`--timeout <秒>`、`--idempotency-key <key>`。 |
 | `wx-bridge send <会话ID> --image <路径> [--text 说明] [--no-wait]` | 把图片复制到核心私有媒体目录后以 `kind=image` 入队；支持 jpg/jpeg/png/gif/webp。 |
 | `wx-bridge send <会话ID> --file <路径> [--text 说明] [--no-wait]` | 把文件复制到核心私有媒体目录后以 `kind=file` 入队；可执行/脚本扩展名会被拒绝。 |
@@ -242,7 +231,7 @@ curl -s http://127.0.0.1:8789/onebot/v11/get_login_info \
 核心内置 `AgentService`，CLI 启动核心时会继承当前环境变量；配置 `WX_BRIDGE_AGENT_API_KEY`（或显式 `WX_BRIDGE_AGENT_ENABLED=1`）即可启用：
 
 ```bash
-WX_BRIDGE_AGENT_API_KEY='<模型 API Key>' npm run cli -- up
+WX_BRIDGE_AGENT_API_KEY='<模型 API Key>' npm run dev
 npm run cli -- status          # 显示 Agent 是否启用、provider/model 与工具数
 curl -s http://127.0.0.1:8789/api/agent/tools \
   -H "Authorization: Bearer <admin-token>"
@@ -324,10 +313,10 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 
 ## 启动/停止行为的边界
 
-- `up` / `login` 会检查已有服务：端口/健康检查已通过就直接复用；不是由当前 CLI 启动的进程不会被 `down` 擅自杀掉（没有对应 pid 文件时只报告未运行）。
-- `down` 按 `sidecar → 核心 → 原生协议 daemon` 顺序 SIGTERM，等待退出后清理 pid 文件；若进程不退出再 SIGKILL。
-- 停止/重启后再次 `up`，wx-bridge 原生内核会根据保存的设备信任自动恢复登录；wx-bridge 核心继续使用原来的 SQLite 数据（规则、消息、outbox 状态保留）。
-- 默认单账号 `wxbridge`；多账号/多实例可通过不同 `WX_BRIDGE_CLI_CONFIG_DIR`、端口来隔离。
+- 统一由 `npm run dev` 管理生命周期：启动时先构建最新 web+server，再调用 CLI 登录并拉起三层服务与 Vite；Ctrl+C / SIGTERM 时先停止 Vite，再按 `sidecar → 核心 → 原生协议 daemon` 顺序停止并清理 pid 文件（不退出则 SIGKILL）。
+- 复用已有服务时会先校验核心 `/readyz` 与管理鉴权；不是由当前 CLI 启动且没有对应 pid 文件的进程不会被 `down` 擅自杀掉。
+- 停止后再次运行 `npm run dev`，wx-bridge 原生内核会根据保存的设备信任自动恢复登录；核心继续使用原来的 SQLite 数据（规则、消息、outbox 状态保留）。
+- 默认单账号 `wxbridge`；不要运行独立 `:8787` 核心、workspace 子服务或其他核心入口。
 
 ## 测试
 

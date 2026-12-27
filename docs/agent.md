@@ -10,8 +10,7 @@ Agent 默认不启用；配置模型 API Key 后自动启用（或显式设置 `
 export WX_BRIDGE_AGENT_API_KEY='<model-api-key>'
 export WX_BRIDGE_AGENT_MODEL='deepseek-chat'                # 默认值
 # 可选：export WX_BRIDGE_AGENT_BASE_URL='https://api.deepseek.com/v1'
-npm run build
-npm start                                                   # 或 npm run cli -- up（会继承当前环境变量）
+npm run dev                                                 # 唯一启动入口：自动构建并启动真实全栈（会继承当前环境变量）
 ```
 
 | 环境变量 | 默认 | 说明 |
@@ -203,7 +202,7 @@ wx_moments, wx_groups, wx_native_protocol
 
 ```bash
 WX_BRIDGE_AGENT_TOOLS='all' \
-  npm start
+  npm run dev
 # 或显式列出包含 bash 的完整工具列表
 ```
 

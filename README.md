@@ -62,60 +62,41 @@ There is only one send path: adapters only transport, routes only validate input
 
 ## Quick start
 
-Requires Node.js ≥ 24 and npm. Real WeChat use also needs Python 3 and the locally built Rust native kernel (verified on macOS arm64). Both the core and CLI are designed for **server deployment**: services bind to `127.0.0.1` by default and run on a headless server.
+Requires Node.js ≥ 24 and npm. Real WeChat use also needs Python 3 and the locally built Rust native kernel (verified on macOS arm64). Services bind to `127.0.0.1` by default and run on a headless server.
 
-### Standard commands (aligned with AGENTS.md)
-
-| Scenario | Commands |
-| --- | --- |
-| Local development | `npm install` → `npm run dev` (core :8787 + Vite console :5173) |
-| Server / production | `npm install` → `npm run build` → `npm start` (core :8787, serves `web/dist`) |
-| Demo | `npm install` → `npm run build` → `npm run demo` (temporary data + mock account, no WeChat) |
-| Checks | `npm test`, `npm run typecheck` |
+### The only startup command: `npm run dev`
 
 ```bash
 npm install
-npm run build
-npm start            # node server/dist/index.js, default http://127.0.0.1:8787
+bash scripts/build-native-core.sh   # once, if the native kernel is not installed yet
+npm run dev
 ```
 
-The first start generates an admin token at `<dataDir>/admin-token.txt` (mode 0600). The console's default admin password is `1234` (`WX_BRIDGE_ADMIN_PASSWORD`); API and CLI calls use the admin token. Common server variables: `WX_BRIDGE_HOST` (default `127.0.0.1`), `WX_BRIDGE_PORT` (default `8787`), `WX_BRIDGE_DATA_DIR` (default `./data`), `WX_BRIDGE_ADMIN_TOKEN`, `WX_BRIDGE_TZ`. For production use systemd or Docker behind an HTTPS reverse proxy; see [Deployment](docs/deployment.md).
+`npm run dev` is the single entry point for the real full stack:
 
-### Docker
+1. Automatically rebuilds the latest `web` + `server` artifacts.
+2. Runs the CLI login flow: reuses an existing saved WeChat login when valid; otherwise opens the one-time QR login page (`127.0.0.1:18992`) and prints its URL/QR path.
+3. Starts the native kernel daemon (`127.0.0.1:18990`), native_core sidecar (`127.0.0.1:18991`), core (`127.0.0.1:8789`) and Vite console (`127.0.0.1:5173`, proxying `/api` and `/api/events` to the same core).
+4. On `Ctrl+C` / `SIGTERM`, stops Vite and shuts down all three services in order.
 
-```bash
-docker compose up -d --build
-docker compose exec wx-bridge cat /data/admin-token.txt
-```
+Open **http://127.0.0.1:5173** for the development console. The same core also serves the freshly built console at **http://127.0.0.1:8789**. Login state, SQLite data, configuration and logs live under the CLI XDG directories (`~/.config/wx-bridge`, `~/.local/share/wx-bridge`, `~/.local/state/wx-bridge`). The repository-level `./data` and the former standalone `:8787` development core are no longer used; `npm start` is disabled and exits with a pointer to `npm run dev`.
 
-Docker runs the core and management console only; the native kernel daemon, sidecar and CLI stay on the host. Cross-host sidecar connections must stay on a private network with the sidecar API key/TLS enabled.
-
-### Server CLI stack (real WeChat)
-
-The CLI and core are designed as server-side software: run them on the same server as the native kernel and sidecar, managed over SSH with no desktop browser required. The CLI launches the same `server/dist` core while also orchestrating the native daemon, sidecar and account. Its default core port is `8789` (`WX_BRIDGE_CORE_PORT`), while standalone `npm start` defaults to `8787`. Use one entry point at a time and do not share the same data directory.
-
-```bash
-# Run from the repository root on the server
-npm install
-npm run build
-bash scripts/build-native-core.sh     # requires Rust >= 1.93.1 and cmake; builds from in-repo source
-npm run cli -- login                  # first QR login; starts native daemon, sidecar and core
-npm run cli -- status                 # check all three services and the WeChat account (--json for monitoring)
-npm run cli -- doctor                 # preflight: build, native kernel, permissions, ports, core auth
-npm run cli -- up                     # restart everything after a reboot; reuses saved login
-npm run cli -- down                   # stop CLI-managed services
-```
-
-The CLI can also generate a systemd unit (`npm run cli -- systemd --output ./wx-bridge.service`, or `--mode serve` for a supervised auto-restarting unit). If only the core runs on the server, another machine can set `WX_BRIDGE_CORE_URL` and `WX_BRIDGE_ADMIN_TOKEN` to run `status`, `doctor`, `send` (media uploads through `/api/media`), `messages`, `users`, `rules`, `agent` and `onebot` remotely; `login/up/down` and other machine-local commands remain co-located only.
-
-**Headless QR login:** the login page only listens on `127.0.0.1:18992`. Either forward it over SSH from your workstation, or copy the saved QR image from the server:
+**Headless QR login:** the one-time login page only listens on `127.0.0.1:18992`. Forward it over SSH from your workstation, or copy the saved QR image from the server:
 
 ```bash
 ssh -N -L 18992:127.0.0.1:18992 user@server   # run locally, then open http://127.0.0.1:18992
 scp user@server:~/.local/state/wx-bridge/login/qr.png ./   # or copy the QR image locally
 ```
 
-Never expose `18990` (native kernel), `18991` (sidecar) or `18992` (login page) to the public internet. CLI configuration, login state and runtime state live on the server under `~/.config/wx-bridge`, `~/.local/share/wx-bridge` and `~/.local/state/wx-bridge`; for long-running deployments have systemd or another process manager run `npm run cli -- up`. Common commands include `send`, `messages`, `chats`, `users`, `rules`, `logs`, `db`, `agent` and `onebot`; see the [CLI guide](cli/README.md).
+Never expose `18990` (native kernel), `18991` (sidecar) or `18992` (login page) to the public internet. For remote operations, `npm run cli -- status --json`, `doctor`, `send`, `messages`, `users`, `rules`, `agent`, `onebot` remain available as management commands for the same stack; see the [CLI guide](cli/README.md). Prefer this unified entry point on both local machines and servers; do not launch workspace dev servers (`-w server` / `-w web`) or standalone cores alongside it.
+
+### Tests and checks
+
+```bash
+npm test             # server tests
+npm run test:cli     # CLI tests
+npm run typecheck    # server + web type checks
+```
 
 ## Model and Agent configuration
 
@@ -170,14 +151,14 @@ Send governance uses heuristic pacing based on frequency, gaps and behaviour. It
 | [OneBot v11](docs/onebot.md) | HTTP/WS endpoints, events, actions, ID mapping and limits |
 | [Sidecar Protocol](docs/sidecar-protocol.md) | Sidecar contract and integration details |
 | [Native kernel](docs/native-core-protocol.md) · [sidecar guide](sidecars/native_core/README.md) | Rust kernel, extensions, build and login probes |
-| [Deployment](docs/deployment.md) | Docker, systemd, reverse proxy, backup/restore and troubleshooting |
+| [Deployment](docs/deployment.md) | Unified `npm run dev` entry, systemd, reverse proxy, backup/restore and troubleshooting |
 | [Real-device testing](docs/real-device-test.md) | Done/not-done checklist, procedures and acceptance records |
 | [Research](docs/research.md) | Background and trade-offs for personal WeChat automation |
 
 ## Development and tests
 
 ```bash
-npm run dev            # core :8787 + console :5173
+npm run dev            # single entry: real full stack + core :8789 + Vite console :5173
 npm run build          # build web and server
 npm run typecheck      # type-check server and web
 npm test               # server tests

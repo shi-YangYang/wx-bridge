@@ -22,26 +22,21 @@
 ## 常用命令
 
 ```bash
-npm install            # 安装 server / web 依赖（npm workspaces）
-npm run dev            # 同时启动核心服务（:8787）与控制台（:5173）
-npm run build          # 构建 web 与 server
-npm start              # 生产模式启动，服务同时托管 web/dist
+npm install            # 安装 server / web / cli 依赖（npm workspaces）
+npm run dev            # 唯一启动入口：自动构建、复用/扫码登录，启动原生 daemon + sidecar + 核心(:8789) + Vite(:5173，代理到同一核心)
+npm run build          # 手动重建 web/dist 与 server/dist（npm run dev 会自动执行）
 npm test               # 服务端测试（node:test + tsx）
+npm run test:cli       # CLI 单元与集成测试
 npm run typecheck      # server 与 web 类型检查
-npm run demo           # 使用临时数据目录启动带模拟账号的演示环境
 ```
 
-真实微信全栈在服务器上通过 CLI 管理（与核心同机部署，默认只监听回环地址）：
+全栈统一由 `npm run dev` 拉起（默认只监听回环地址）；CLI 用于管理/排障，不再作为独立启动入口：
 
 ```bash
-npm run cli -- login   # 服务器上首次扫码，并拉起原生 daemon / sidecar / 核心
-npm run cli -- status --json  # 查看三层进程与微信账号状态（可解析 JSON）
-npm run cli -- doctor  # 服务器部署自检：构建/内核/权限/端口/鉴权
-npm run cli -- systemd --output ./wx-bridge.service  # 生成 systemd 全栈单元（--mode serve 可生成自愈单元）
-npm run cli -- serve   # 前台自愈守护（systemd Type=simple 用）
-npm run cli -- up      # 重启全部服务，复用已保存登录态
-npm run cli -- down    # 停止 CLI 管理的服务
-npm run test:cli       # CLI 单元与集成测试
+npm run cli -- status --json  # 查看三层进程、核心就绪状态与微信账号状态
+npm run cli -- doctor         # 自检：构建/内核/权限/端口/鉴权/就绪探针
+npm run cli -- send <会话ID> <文本...>
+npm run cli -- logs sidecar --follow
 ```
 
 ## 硬性约束
@@ -52,5 +47,5 @@ npm run test:cli       # CLI 单元与集成测试
 - 不把真实凭证写入日志、文档或提交；`ADMIN_TOKEN`、Bot 令牌、Webhook 密钥、sidecar API Key 均不入库到仓库。
 - 不创建 git commit 之外的历史改写操作；不 push。
 - 测试与文档必须如实区分「已执行」与「未执行（环境限制）」；真实微信账号测试记录见 `docs/real-device-test.md`。
-- **CLI 与核心按服务端部署开发**：目标运行环境是无桌面界面的 Linux / macOS 服务器，不依赖本机浏览器或桌面 GUI；通过 SSH、systemd、容器或反向代理运维。`npm start` 是核心 + 控制台的标准生产启动命令；CLI 的 `npm run cli -- login/up` 会在服务器本机编排原生 daemon、sidecar 与同一份核心。两者不要同时运行或共用数据目录。
-- **服务端网络边界**：核心、CLI 登录页（`127.0.0.1:18992`）、sidecar（`127.0.0.1:18991`）与原生内核（`127.0.0.1:18990`）默认只监听回环地址；对外只通过 HTTPS 反向代理暴露核心，不要把内部端口暴露到公网。服务器上的扫码登录通过 SSH 端口转发本机访问登录页，或读取保存的二维码图片完成。日志、PID、数据和令牌必须写入可配置的持久目录，不写仓库、不写命令行参数。
+- **唯一启动入口 `npm run dev`**（本地与服务器一致）：自动构建最新 web+server 产物、调用 CLI 登录（复用已保存设备登录态，否则显示扫码登录页）、拉起原生内核 daemon、sidecar、核心（`127.0.0.1:8789`，XDG 数据目录）以及 Vite 控制台（`127.0.0.1:5173`，代理 `/api` 到同一核心）；Ctrl+C/SIGTERM 停止 Vite 并清理全部服务。不要再运行 `npm start`（已禁用并提示改用 dev）、workspace 子服务（`npm run dev -w server` / `-w web`）、`npm run cli -- login/up/serve` 或直接 `node server/dist/index.js` 作为另一套入口；不再使用仓库 `./data` 与独立 `:8787` 开发核心。登录态/配置/SQLite/日志统一在 `~/.config/wx-bridge`、`~/.local/share/wx-bridge`、`~/.local/state/wx-bridge`。
+- **服务端网络边界**：核心（`127.0.0.1:8789`）、Vite 开发控制台（`127.0.0.1:5173`）、CLI 登录页（`127.0.0.1:18992`）、sidecar（`127.0.0.1:18991`）与原生内核（`127.0.0.1:18990`）默认只监听回环地址；对外只通过 HTTPS 反向代理暴露核心，不要把内部端口暴露到公网。服务器上的扫码登录通过 SSH 端口转发访问登录页，或读取保存的二维码图片完成。日志、PID、数据和令牌必须写入可配置的持久目录，不写仓库、不写命令行参数。

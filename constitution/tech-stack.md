@@ -55,22 +55,22 @@ constitution/ specs/ .ai/   SDD 治理结构
 | 命令 | 作用 |
 | --- | --- |
 | `npm install` | 安装 workspaces 依赖 |
-| `npm run dev` | 服务端 `tsx watch`（:8787）+ Vite（:5173，代理 `/api`） |
+| `npm run dev` | 唯一启动入口：自动构建 web+server、复用/扫码登录并拉起原生 daemon + sidecar + 核心（:8789）+ Vite（:5173，代理到同一核心） |
 | `npm run build` | `web` 构建到 `web/dist`，`server` 构建到 `server/dist` |
-| `npm start` | `node server/dist/index.js`，同时托管前端静态资源 |
+| `npm start` | 已禁用并提示改用 `npm run dev` |
 | `npm test` | `node --import tsx --test server/test/*.test.ts` |
 | `npm run typecheck` | `tsc --noEmit`（server + web） |
-| `npm run demo` | 临时数据目录 + 模拟账号演示环境 |
 | `npm run smoke:sidecar` | 校验 sidecar 协议连通性 |
 
 ## 环境变量
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `WX_BRIDGE_PORT` | `8787` | HTTP 端口 |
+| `WX_BRIDGE_CORE_PORT` | `8789` | 统一核心 HTTP 端口（优先于兼容变量 `WX_BRIDGE_PORT`） |
+| `WX_BRIDGE_PORT` | `8789`（回退） | 兼容的 HTTP 端口覆盖 |
 | `WX_BRIDGE_HOST` | `127.0.0.1` | 监听地址；容器内设 `0.0.0.0` |
-| `WX_BRIDGE_DATA_DIR` | `./data` | 数据目录（SQLite、admin-token.txt） |
-| `WX_BRIDGE_ADMIN_TOKEN` | 自动生成 | 管理令牌；未设置时启动生成并写入 `data/admin-token.txt` |
+| `WX_BRIDGE_DATA_DIR` | XDG 核心目录 | 仅运行时覆盖核心 SQLite 数据目录（不使用仓库 `./data`） |
+| `WX_BRIDGE_ADMIN_TOKEN` | 自动生成 | 管理令牌；未设置时使用 CLI 私有 `admin.token` 文件 |
 | `WX_BRIDGE_TZ` | `Asia/Shanghai` | 免打扰与日期边界时区 |
 | `WX_BRIDGE_ENABLE_MOCK` | 非生产为 `1` | 是否允许创建模拟适配器账号（生产默认关闭） |
 | `WX_BRIDGE_ENABLE_DEV_ROUTES` | `0` | 开发路由（模拟入站、注入风控信号）；演示脚本使用 |

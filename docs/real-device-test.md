@@ -449,3 +449,12 @@ curl -X POST http://127.0.0.1:8789/api/v1/messages \
   - 远程 `status --json` 对接隔离真实核心（端口 18783）：`core.ok=true`、`core.ready=true`、`checks={database:true,scheduler:true}`、`auth.ok=true`、`accounts=[]`，因无在线账号按约定返回 1。
   - systemd 单元仅通过生成器测试与 CLI `--json` 断言，未在真实 Linux systemd 宿主上 `systemctl enable --now`（环境为 macOS）；Docker 健康检查冒烟已实际执行。
   - 远程 CLI 对接隔离真实核心（端口 18778）：`doctor --json` 返回 `mode=remote`、`ok=true`、且加入 `/readyz` 后为 8 通过 1 警告 0 失败（警告为尚无微信账号）；`status --json` 返回 `core.ok=true`、`auth.ok=true`、`accounts=[]` 并按约定退出 1；无账号时 `send` 明确报错未入队；`systemd --output` 正确生成单元。未使用任何真实微信账号或凭据。
+
+
+## 18. 2026-12-27 统一启动入口：以后只使用 `npm run dev`
+
+- **问题原因**：仓库同时存在两套独立启动链路：根 `npm run dev` 启动独立 `server` 开发进程（`:8787`、仓库 `./data`、默认 mock）与 Vite（原先 `/api` 代理到 `8787`）；真实微信全栈则由 CLI 在 XDG 目录编排原生 daemon/sidecar/核心 `:8789`。登录信任与账号 SQLite 位于 CLI 的 XDG 数据，因此独立 `npm run dev` 看到的 `./data` 账号数为 0；登录态实际未被删除（原生 `registry.sqlite` 仍保留账号）。
+- **统一改造**：根 `npm run dev` 改为 `scripts/dev.mjs` 唯一启动器：自动构建最新 `web + server` → 调用 CLI 登录流程（复用设备信任或弹出一次性扫码页）→ 启动原生 daemon `18990`、sidecar `18991`、核心 `8789` → 启动 Vite `127.0.0.1:5173`（`/api` 与 `/api/events` 代理到同一核心 `8789`）；Ctrl+C / SIGTERM 先停止 Vite 再按 `sidecar → 核心 → 原生 daemon` 清理全部服务。`npm start` 改为入口保护脚本（退出码 1 并提示使用 `npm run dev`），删除根 `dev:server` / `dev:web` 别名；Vite 代理目标改为环境变量 `WX_BRIDGE_DEV_API_TARGET`（由启动器设为当前核心 URL，默认 `http://127.0.0.1:8789`），并固定回环 `127.0.0.1:5173` + `strictPort`。
+- **登录恢复竞态修复**：原生 daemon 启动后约 1 秒处于 `reconnecting` 并异步恢复 profile；`cmdLogin` 原先立即 `getAuthStatus` 并调用 `saved-device`，会因过早调用得到 `no_usable_saved_trust (exit 5)` 而误进入扫码。现先等待最多 6 秒自动恢复在线，再按需尝试 `saved-device`，最后才进入二维码登录；重新启动 `npm run dev` 已实测无需扫码。
+- **文档同步**：`AGENTS.md`、中英文 README、`cli/README.md`、`docs/deployment.md`（重写）、`docs/agent.md`、`docs/onebot.md`、`docs/architecture.md` 相邻说明、`constitution/tech-stack.md`、`sidecars/native_core/README.md`、`.env.example` 统一为 `npm run dev` 唯一启动入口与 `:8789` 核心/XDG 数据目录；旧 `:8787`、`npm start`、CLI 登录/up 仅保留为废弃或说明性文字。
+- **验证（实际执行）**：停止旧 `npm run dev` 进程组后运行新入口：自动构建 `web/dist` + `server/dist` 成功；原生 daemon `18990`、sidecar `18991`、核心 `8789`、Vite `5173` 均在回环监听；Vite `/api/accounts` 返回 200 且原有 sidecar 账号 `online/connected=true`；`/readyz` 200；`npm run cli -- status --json` 返回 `mode=local, ok=true, core.ready=true, account.online=true`；8787 无监听。SIGINT 测试后四层进程与端口全部退出，输出 sidecar/核心/原生 daemon 已停止。`npm start` 返回退出码 1 并提示只能 `npm run dev`。CLI 测试 **32/32**、服务端 **119/119**、sidecar **28/28**、`npm run typecheck` 与启动器自动构建通过；未输出真实 wxid/令牌。
