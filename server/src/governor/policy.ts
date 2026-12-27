@@ -112,7 +112,7 @@ export const PAUSED_RETRY_MS = 60_000;
 
 /**
  * 纯策略：判断一条待发送任务在 now 时刻应发送、延迟到某时刻、过期还是拦截。
- * 判定顺序与 specs/spec-001 第 4 节一致。不读写数据库、不调用适配器。
+ * 判定顺序与发送治理策略保持一致。不读写数据库、不调用适配器。
  */
 export function evaluateSend(job: PolicyJob, ctx: PolicyContext): PolicyOutcome {
   const { limits, now, warmupFactor: factor } = ctx;

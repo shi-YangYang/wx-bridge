@@ -7,11 +7,10 @@ publish = ["crates-io"]
 rust-version.workspace = true
 repository.workspace = true
 homepage.workspace = true
-readme = "README.md"
 description = "Platform support for the wx-bridge-native protocol and profile libraries"
 keywords = ["wechat", "protocol", "profile"]
 categories = ["network-programming"]
-include = ["src/**", "tests/**", "examples/**", "README.md", "build.rs", "fixtures/**", "vendor/silk/**"]
+include = ["src/**", "tests/**", "examples/**", "build.rs", "fixtures/**", "vendor/silk/**"]
 
 [lints]
 workspace = true

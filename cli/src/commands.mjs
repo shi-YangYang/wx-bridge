@@ -738,7 +738,7 @@ async function cmdDoctor(config, flags) {
   }
   out('');
   out(`结果：${result.summary.pass} 通过 · ${result.summary.warn} 警告 · ${result.summary.fail} 失败`);
-  if (!result.ok) out('根据失败项修复后重新运行 wx-bridge doctor；服务器部署参考 docs/deployment.md。');
+  if (!result.ok) out('根据失败项修复后重新运行 wx-bridge doctor。');
   return result.ok ? 0 : 1;
 }
 

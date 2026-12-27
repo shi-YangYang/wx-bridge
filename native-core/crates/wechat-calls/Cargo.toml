@@ -6,11 +6,10 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 homepage.workspace = true
-readme = "README.md"
 description = "WeChat voice session and media building blocks, PCM pacing, mixing and native Opus"
 keywords = ["wechat", "audio", "opus", "voip"]
 categories = ["multimedia::audio", "network-programming"]
-include = ["src/**", "examples/**", "README.md"]
+include = ["src/**", "examples/**"]
 publish = ["crates-io"]
 
 [lints]
