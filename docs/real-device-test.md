@@ -429,3 +429,18 @@ curl -X POST http://127.0.0.1:8789/api/v1/messages \
 - **日志轮转**：`spawnDetached` 每次启动前按 10 MiB 阈值轮转 `native-core.log` / `sidecar.log` / `core.log`，保留 `.1/.2/.3` 三份备份，避免服务器长期运行单文件日志无限增长。
 - **文档/约束同步**：`cli/README.md` 增补服务器命令、标准环境变量、doctor/status JSON、日志轮转与 systemd 示例；`docs/deployment.md` 增补 doctor、JSON 状态、环境变量覆盖、CLI 全栈 systemd `Type=oneshot` + `RemainAfterExit` 示例；README/AGENTS 加入 doctor 命令。
 - **验证**：CLI 新增 4 项测试（环境变量覆盖与不落盘、`status --json`、`doctor --json`、日志轮转），共 **17/17** 通过；真实运行环境只读执行 `doctor` 得到 19 通过 / 3 警告 / 0 失败，`status --json` 在服务停止时输出合法 JSON 并按约定返回 1。服务端测试 **117/117**、sidecar **28/28** 沿用最近一次通过结果；无真实凭据写入文件或输出。
+
+
+## 17. 2026-12-27 持续一小时迭代（服务端化第二阶段）：远程管理、启动回滚、实例锁与自愈守护
+
+- **配置与服务端稳健性**：`loadConfig` 对旧版/缺失字段配置自动补全（端口 1–65535 校验，损坏配置报错）；`saveConfig`/私有令牌改为同目录临时文件 + rename 原子写入，不把 `core.remote` 或环境令牌写入配置。CLI 命令 `login/up/down/serve` 使用 `<stateDir>/run/cli.lock`（O_EXCL，600）互斥，死进程遗留锁自动清理；新增配置字段补全与命令锁测试。
+- **启动清理与事务回滚**：`ensureAgent/ensureSidecar/ensureCore` 启动等待失败会停止本次新拉起的进程；`up/login/serve` 在任一后续步骤失败时通过 `rollbackStarted` 逆序停止本次新启动的服务，不影响此前已经在运行的实例；复用已有核心时先验证管理 API 鉴权，令牌不匹配明确报错而非继续。
+- **远程核心模式（远程 CLI 管理）**：`WX_BRIDGE_CORE_URL`（仅 http/https，不允许凭证/查询串/hash）+ `WX_BRIDGE_ADMIN_TOKEN`。远程模式下 `status [--json]`、`doctor [--json]`、`send`（文本；媒体经 `POST /api/media` Base64 上传返回 `mediaPath` 后入队）、`messages`、`users`、`rules`、`agent`、`onebot` 可用；`login/serve/up/down/db/chats/logs/systemd` 被明确拒绝。远程模式强制环境令牌，绝不读取或发送本地 `admin.token`；HTTP 客户端默认拒绝 3xx 重定向避免令牌外泄。`doctor` 远程分支检查 URL/TLS/环境令牌/`/healthz`/管理鉴权/账号/Agent（不读取本地服务状态）。
+- **systemd 单元生成**：`wx-bridge systemd` 输出 `Type=oneshot`（默认，`up`/`down`）或 `--mode serve`（`Type=simple` + `Restart=on-failure`），支持 `--name/--user/--node/--env-file/--output/--force/--json`；只写指定输出路径，不直接操作系统目录。
+- **前台自愈守护 `wx-bridge serve`**：要求登录态在线后启动三层服务；`StackSupervisor` 每 `--interval`/`WX_BRIDGE_SUPERVISE_INTERVAL_MS`（200–600000ms，默认 5000）探测原生 daemon/sidecar/核心，仅对失活层先清理再重启，单层失败下轮重试，SIGINT/SIGTERM 优雅停止全部服务并释放命令锁。
+- **核心实例锁与优雅退出**：`server/src/instance-lock.ts` 在 `<dataDir>/wx-bridge.lock` 用 O_EXCL + PID 写入保证同一数据目录只允许一个核心进程，死进程遗留锁自动清理；启动/构建失败释放锁；SIGINT/SIGTERM 关闭 app 后释放锁，15s 超时强制退出；`doctor` 本地分支报告核心实例锁状态（活跃/陈旧/未持有），远程分支不检查本地锁。
+- **验证（已执行）**：
+  - `npm run test:cli`：**28/28** 通过（新增配置补全、systemd 生成/模式、命令锁、启动回滚、远程核心、重定向拒绝、serve/supervisor、远程 URL 安全校验、已有核心令牌不匹配测试）。saveConfig 仅屏蔽确实被环境变量覆盖的字段，保留运行时合法修改（如切换测试核心 URL）。
+  - `npm test`：**118/118** 通过（新增核心实例锁测试）；`npm run typecheck` 通过。
+  - 隔离真实核心冒烟（端口 18777、独立临时数据目录、`WX_BRIDGE_ADMIN_TOKEN` 临时值）：`/healthz` 返回 `{ok:true,name:"wx-bridge",version:"0.1.0"}`；第二核心同数据目录启动退出码 1，报“另一个 wx-bridge 核心已在使用该数据目录”；锁文件权限 600；SIGTERM 后核心退出且锁文件删除。
+  - 远程 CLI 对接隔离真实核心（端口 18778）：`doctor --json` 返回 `mode=remote`、`ok=true`、7 通过 1 警告 0 失败（警告为尚无微信账号）；`status --json` 返回 `core.ok=true`、`auth.ok=true`、`accounts=[]` 并按约定退出 1；无账号时 `send` 明确报错未入队；`systemd --output` 正确生成单元。未使用任何真实微信账号或凭据。

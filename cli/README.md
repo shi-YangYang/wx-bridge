@@ -56,9 +56,32 @@ ssh -N -L 18992:127.0.0.1:18992 user@server
 scp user@server:~/.local/state/wx-bridge/login/qr.png ./
 ```
 
-长期运行建议由 systemd 等进程管理器在服务器上执行 `npm run cli -- up`，停止时执行 `npm run cli -- down`（systemd 示例见 [docs/deployment.md](../docs/deployment.md)）。核心管理端口需要远程访问时，只通过 HTTPS 反向代理暴露核心端口（CLI 全栈默认 `:8789`），不要暴露 `18990`（原生内核）、`18991`（sidecar）或 `18992`（登录页）。CLI 的 core / sidecar / native-core 日志在每次启动前按 10 MiB 阈值轮转，保留最近 3 份 `.1/.2/.3`。
+长期运行建议由 systemd 等进程管理器在服务器上执行 `npm run cli -- up`，停止时执行 `npm run cli -- down`。可直接生成与当前仓库/用户/Node 路径匹配的 systemd 单元：
 
-**服务端标准环境变量**：CLI 启动核心时兼容 `WX_BRIDGE_HOST`、`WX_BRIDGE_PORT`、`WX_BRIDGE_DATA_DIR` 与 `WX_BRIDGE_ADMIN_TOKEN`（`WX_BRIDGE_CORE_PORT` 仍为 CLI 专用覆盖项且优先级更高）。这些覆盖只在本次进程内存生效，不会写回配置文件，令牌也不会落盘到 CLI 配置。
+```bash
+npm run cli -- systemd --name wx-bridge --user wxbridge --output ./wx-bridge.service
+# 可选：--node /usr/bin/node、--env-file /etc/wx-bridge/wx-bridge.env（权限 600）、--mode oneshot|serve、--force 覆盖已有输出
+# 不传 --output 时把单元内容打印到 stdout；确认后安装到 /etc/systemd/system/ 并 enable --now
+# 默认 oneshot 用 up/down；--mode serve 生成 Type=simple，ExecStart 为 wx-bridge serve 并 Restart=on-failure
+```
+
+`wx-bridge serve [--interval 5000]` 是前台自愈守护（也可用 `WX_BRIDGE_SUPERVISE_INTERVAL_MS`，范围 200–600000ms）：启动前要求微信已登录，持续探测原生 daemon / sidecar / 核心，仅对失活层先清理旧进程再重新拉起；单层重启失败只记录并在下一轮重试。收到 SIGINT/SIGTERM 时按 `sidecar → 核心 → 原生 daemon` 停止全部服务后退出。它持有 `cli.lock`，与 login/up/down 互斥。
+
+`login/up/down` 在服务器上带互斥锁（`<stateDir>/run/cli.lock`，600），并发调用会被拒绝；异常退出遗留的死进程锁会自动清理。启动失败时，本次新拉起的 daemon / sidecar / 核心会按逆序回滚停止，不会留下半套服务（已在运行的服务不受影响）。CLI 写入配置、token 文件采用同目录临时文件 + rename 原子替换；核心自身也用 `<dataDir>/wx-bridge.lock` 防止同一数据目录被两个核心同时调度。核心管理端口需要远程访问时，只通过 HTTPS 反向代理暴露核心端口（CLI 全栈默认 `:8789`），不要暴露 `18990`（原生内核）、`18991`（sidecar）或 `18992`（登录页）。CLI 的 core / sidecar / native-core 日志在每次启动前按 10 MiB 阈值轮转，保留最近 3 份 `.1/.2/.3`。
+
+**服务端标准环境变量**：CLI 启动核心时兼容 `WX_BRIDGE_HOST`、`WX_BRIDGE_PORT`、`WX_BRIDGE_DATA_DIR` 与 `WX_BRIDGE_ADMIN_TOKEN`（`WX_BRIDGE_CORE_PORT` 仍为 CLI 专用覆盖项且优先级更高）。这些覆盖只在本次进程内存生效，不会写回配置文件，令牌也不会落盘到 CLI 配置。读取旧版/部分配置时会自动补全缺失字段并校验端口，损坏的配置会直接报错而不是静默用错值。
+
+**远程核心模式**：如果核心单独部署在服务器上，可在任意机器设置 `WX_BRIDGE_CORE_URL`（仅 `http(s)`，不允许 URL 内嵌凭证/查询串/hash）与 `WX_BRIDGE_ADMIN_TOKEN` 让 CLI 远程管理。远程模式不会读取或发送本地 `admin.token`，鉴权请求默认拒绝 3xx 重定向以防止令牌被转发。
+
+```bash
+WX_BRIDGE_CORE_URL='https://bridge.example.com' \
+WX_BRIDGE_ADMIN_TOKEN='<server-admin-token>' \
+  npm run cli -- status --json
+```
+
+- 远程可用：`status [--json]`、`doctor [--json]`、`send`（文本；媒体会经 `/api/media` Base64 上传后入队）、`messages`、`users`、`rules`、`agent`、`onebot`。
+- 仅同机：`login`、`up`、`down`、`db`、`chats`、`logs`、`systemd`（远程调用会被明确拒绝）。
+- 公网远程核心请使用 HTTPS；私有 CA 可通过 Node 标准环境变量 `NODE_EXTRA_CA_CERTS=/path/ca.pem` 指定。
 
 ### 登录与“保存”
 
@@ -90,7 +113,9 @@ npm run cli -- down    # 停止由 CLI 启动的服务
 | `wx-bridge login [--force-qr] [--timeout 900]` | 恢复或扫码登录，并确保 sidecar、核心、账号在线；`--force-qr` 强制重新扫码。 |
 | `wx-bridge up` / `start` | 启动 wx-bridge 原生内核 daemon、sidecar、核心，并创建/更新 sidecar 账号（不重新扫码）。 |
 | `wx-bridge status [--json]` | 检查核心、原生协议、sidecar 与微信账号的在线状态，并打印 OneBot v11 HTTP/WS 地址与 Agent 启用状态；`--json` 输出供监控解析的结构化状态；全部正常退出码 0。 |
-| `wx-bridge doctor [--json]` | 服务器部署自检：Node 版本、构建产物、原生 `wx` 与 sidecar、Python、持久目录与密钥权限、绑定地址、端口占用、核心管理鉴权；只有失败项使退出码为 1，警告不阻断。 |
+| `wx-bridge doctor [--json]` | 服务器部署自检：Node 版本、构建产物、原生 `wx` 与 sidecar、Python、持久目录与密钥权限、核心实例锁、绑定地址、端口占用、核心管理鉴权；远程模式下检查远程 URL/TLS/令牌/核心/账号/Agent；只有失败项使退出码为 1，警告不阻断。 |
+| `wx-bridge serve [--interval 5000]` | 前台自愈守护：启动并持续探测三层服务，异常退出自动重启单层；SIGINT/SIGTERM 优雅停止全部；要求已完成登录扫码。 |
+| `wx-bridge systemd [选项]` | 生成 systemd 全栈服务单元（`--name`、`--user`、`--node`、`--env-file`、`--mode oneshot|serve`、`--output`、`--force`、`--json`），不直接写系统目录。 |
 | `wx-bridge onebot [--show-token] [--json]` | 查看 OneBot v11 的 HTTP API、正向 WS 地址与 Access Token 文件；`--show-token` 或 `--json` 输出 token 明文。 |
 | `wx-bridge agent [status\|tools] [--json]` | 查看服务端 Agent 启用状态、provider/model、工具列表。 |
 | `wx-bridge agent chat <会话ID> <文本...> [--send] [--sender wxid] [--name 昵称] [--account ID] [--timeout 180] [--json]` | 同步运行一次 Agent；`--send` 将最终回复入队发送到该会话，`--json` 输出原始结果。 |
@@ -285,6 +310,7 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 - 可执行文件：`WX_BRIDGE_WX_BIN`、`WX_BRIDGE_PYTHON`；
 - 端口：`WX_BRIDGE_AGENT_PORT`（默认 18990）、`WX_BRIDGE_SIDECAR_PORT`（默认 18991）、`WX_BRIDGE_CORE_PORT`（默认 8789；兼容 `WX_BRIDGE_PORT`，CLI 专用项优先）、`WX_BRIDGE_LOGIN_PORT`（默认 18992）。
 - 服务端核心：`WX_BRIDGE_HOST`（监听地址，默认 `127.0.0.1`，设为 `0.0.0.0` 时 CLI 仍通过 `127.0.0.1` 访问）、`WX_BRIDGE_PORT`、`WX_BRIDGE_DATA_DIR`（默认 CLI 的 XDG core 目录；相对路径相对仓库根目录）、`WX_BRIDGE_ADMIN_TOKEN`（≥16 字符，优先于 CLI `admin.token`；不写配置文件）。
+- 远程核心：`WX_BRIDGE_CORE_URL`（http/https）必须与 `WX_BRIDGE_ADMIN_TOKEN` 一起使用；远程模式不读取本地令牌文件。
 
 安全说明：
 
@@ -306,7 +332,7 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 ## 测试
 
 ```bash
-npm run test:cli     # 17 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置、fake 核心发送、db path、users、onebot、agent、图片/语音/视频发送、help/version）
+npm run test:cli     # 28 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置/环境变量/旧配置补全、fake 核心发送、db path、users、onebot、agent、图片/语音/视频发送、status JSON、doctor、systemd、命令锁、启动回滚、日志轮转、远程核心、重定向拒绝、serve 自愈守护、help/version）
 cd sidecars/native_core && python3 -m unittest -v test_sidecar.py   # 28 项 sidecar 测试
 npm test             # 117 项服务端测试
 npm run typecheck

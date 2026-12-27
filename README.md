@@ -106,6 +106,8 @@ npm run cli -- up                     # restart everything after a reboot; reuse
 npm run cli -- down                   # stop CLI-managed services
 ```
 
+The CLI can also generate a systemd unit (`npm run cli -- systemd --output ./wx-bridge.service`, or `--mode serve` for a supervised auto-restarting unit). If only the core runs on the server, another machine can set `WX_BRIDGE_CORE_URL` and `WX_BRIDGE_ADMIN_TOKEN` to run `status`, `doctor`, `send` (media uploads through `/api/media`), `messages`, `users`, `rules`, `agent` and `onebot` remotely; `login/up/down` and other machine-local commands remain co-located only.
+
 **Headless QR login:** the login page only listens on `127.0.0.1:18992`. Either forward it over SSH from your workstation, or copy the saved QR image from the server:
 
 ```bash
@@ -148,8 +150,8 @@ Tool descriptions are concise, plain-English purpose statements. Send tools clea
 
 | Check | Result |
 | --- | --- |
-| Server tests | **117 / 117** passing (`npm test`) |
-| CLI tests | **17 / 17** passing (`npm run test:cli`) |
+| Server tests | **118 / 118** passing (`npm test`) |
+| CLI tests | **28 / 28** passing (`npm run test:cli`) |
 | Native sidecar tests | **28 / 28** passing (`cd sidecars/native_core && python3 -m unittest test_sidecar.py`) |
 | Type check and build | `npm run typecheck` and `npm run build` passing |
 

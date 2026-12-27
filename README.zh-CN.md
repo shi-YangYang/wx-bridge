@@ -106,6 +106,8 @@ npm run cli -- up                     # 服务器重启后启用全部服务，�
 npm run cli -- down                   # 停止 CLI 管理的服务
 ```
 
+CLI 也可生成 systemd 单元（`npm run cli -- systemd --output ./wx-bridge.service`，或 `--mode serve` 生成带自动重启的自愈单元）；若只在服务器上部署核心，可在另一台机器设置 `WX_BRIDGE_CORE_URL` + `WX_BRIDGE_ADMIN_TOKEN` 远程执行 `status` / `doctor` / `send`（媒体会经 `/api/media` 上传）/ `messages` / `users` / `rules` / `agent` / `onebot`，`login/up/down` 等本机管理命令保持仅同机。
+
 **无桌面服务器的扫码登录**：登录页只监听 `127.0.0.1:18992`。可在本地终端建立 SSH 端口转发后打开登录页，或直接读取服务器上保存的二维码图片：
 
 ```bash
@@ -148,8 +150,8 @@ Agent 工具描述统一使用简短英文用途说明：发送工具明确只�
 
 | 检查 | 结果 |
 | --- | --- |
-| 服务端测试 | **117 / 117** 通过（`npm test`） |
-| CLI 测试 | **17 / 17** 通过（`npm run test:cli`） |
+| 服务端测试 | **118 / 118** 通过（`npm test`） |
+| CLI 测试 | **28 / 28** 通过（`npm run test:cli`） |
 | 原生 sidecar 测试 | **28 / 28** 通过（`cd sidecars/native_core && python3 -m unittest test_sidecar.py`） |
 | 类型检查与构建 | `npm run typecheck`、`npm run build` 通过 |
 

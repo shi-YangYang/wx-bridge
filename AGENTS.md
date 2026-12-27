@@ -37,6 +37,8 @@ npm run demo           # 使用临时数据目录启动带模拟账号的演示�
 npm run cli -- login   # 服务器上首次扫码，并拉起原生 daemon / sidecar / 核心
 npm run cli -- status --json  # 查看三层进程与微信账号状态（可解析 JSON）
 npm run cli -- doctor  # 服务器部署自检：构建/内核/权限/端口/鉴权
+npm run cli -- systemd --output ./wx-bridge.service  # 生成 systemd 全栈单元（--mode serve 可生成自愈单元）
+npm run cli -- serve   # 前台自愈守护（systemd Type=simple 用）
 npm run cli -- up      # 重启全部服务，复用已保存登录态
 npm run cli -- down    # 停止 CLI 管理的服务
 npm run test:cli       # CLI 单元与集成测试

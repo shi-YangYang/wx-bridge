@@ -173,12 +173,25 @@ TimeoutStartSec=90
 WantedBy=multi-user.target
 ```
 
-CLI 的 `up` 会启动并写 PID；`down` 会按 `sidecar → 核心 → 原生 daemon` 顺序停止。若更希望由 systemd 直接守护单个核心进程，也可使用上文第 2 节的独立 `npm start` 单元（只运行核心与控制台，默认 `:8787`），但需要另行管理 sidecar 与原生 daemon；不要和 CLI 全栈同时启动。
+CLI 的 `up` 会启动并写 PID；`down` 会按 `sidecar → 核心 → 原生 daemon` 顺序停止。`login/up/down` 通过 `<stateDir>/run/cli.lock` 互斥，失败时回滚本次新拉起的服务；配置/令牌原子写入，核心使用 `<dataDir>/wx-bridge.lock` 防止双实例共用数据目录。
+
+也可直接用 CLI 生成 systemd 单元：
+
+```bash
+npm run cli -- systemd --name wx-bridge --user wxbridge --env-file /etc/wx-bridge/wx-bridge.env --output ./wx-bridge.service
+sudo install -m 644 ./wx-bridge.service /etc/systemd/system/wx-bridge.service
+sudo systemctl daemon-reload && sudo systemctl enable --now wx-bridge
+```
+
+环境文件应保存 `WX_BRIDGE_AGENT_API_KEY`、`WX_BRIDGE_ADMIN_PASSWORD` 等敏感变量并保持 600 权限，不提交到仓库。
+
+**自愈模式（可选）**：`npm run cli -- systemd --mode serve --output ./wx-bridge.service` 生成 `Type=simple` + `ExecStart=… serve` + `Restart=on-failure` 的单元。`serve` 在前台持锁运行，每 5s（`--interval` / `WX_BRIDGE_SUPERVISE_INTERVAL_MS`，200–600000ms）探测三层服务，仅清理并重启失活的一层，单次失败下一轮重试；系统停止服务时收到 SIGTERM 会按 `sidecar → 核心 → 原生 daemon` 优雅停止。首次启用前必须先 `wx-bridge login` 保存登录态；如果尚未登录，`serve` 会启动失败并回滚本次新拉起的进程。若更希望由 systemd 直接守护单个核心进程，也可使用上文第 2 节的独立 `npm start` 单元（只运行核心与控制台，默认 `:8787`），但需要另行管理 sidecar 与原生 daemon；不要和 CLI 全栈同时启动。
 
 **服务器上的扫码登录**：一次性登录页只监听 `127.0.0.1:18992`。在本地终端执行 `ssh -N -L 18992:127.0.0.1:18992 user@server` 后打开 `http://127.0.0.1:18992`；或直接复制服务器上的 `~/.local/state/wx-bridge/login/qr.png` 到本地。不要把登录页、sidecar 或原生内核端口暴露到公网。
 
 - **同机（推荐）**：CLI 与 sidecar、原生 daemon 部署在同一台服务器并保持 `127.0.0.1` 绑定；CLI 自动生成并保存 600 权限 token，sidecar 通过 `--api-key-file` 读取密钥。对外只经 HTTPS 反向代理暴露核心（独立 `npm start` 默认 `:8787`；CLI 全栈默认 `:8789`）。
 - **跨机 / 远程**：核心经过 HTTP + SSE 连接 sidecar；若必须跨机，只通过 Tailscale/WireGuard 等私有网络并启用 sidecar API Key / TLS 反向代理，不要暴露到公网。
+- **远程 CLI 管理**：核心经 HTTPS 反向代理对外后，可在另一台机器设置 `WX_BRIDGE_CORE_URL=https://bridge.example.com` 与 `WX_BRIDGE_ADMIN_TOKEN` 使用 `status`、`doctor`、`send`（媒体经 `/api/media` 上传）、`messages`、`users`、`rules`、`agent`、`onebot`；`login/up/down/db/chats/logs/systemd` 仅同机可用。远程模式强制环境令牌、不读取本地 `admin.token`，HTTP 客户端拒绝重定向。
 - sidecar 参数与手动启动方式见 [`sidecars/native_core/README.md`](../sidecars/native_core/README.md)；登录态与数据路径见 [cli/README.md](../cli/README.md)。
 
 ## 6. 备份、恢复与升级
