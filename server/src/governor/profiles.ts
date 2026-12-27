@@ -31,12 +31,7 @@ export interface GovernorLimits {
     timezone: string;
   };
   warmup: { days: number; curve: number[] };
-  content: {
-    maxChars: number;
-    duplicateWindowMs: number;
-    broadcastWindowMs: number;
-    broadcastDistinctConversations: number;
-  };
+  content: { maxChars: number };
   retry: { maxAttempts: number; backoffMs: number };
   pause: { baseMs: number; factor: number; maxMs: number; resetAfterMs: number };
   pacing: { typingBaseMs: number; typingPerCharMs: number; typingMinMs: number; typingMaxMs: number };
@@ -93,12 +88,7 @@ export const governorLimitsSchema: z.ZodType<GovernorLimits> = z.object({
     days: z.number().int().min(0).max(60),
     curve: z.array(z.number().min(0.01).max(1)).min(1).max(30),
   }),
-  content: z.object({
-    maxChars: positiveInt.max(10_000),
-    duplicateWindowMs: nonNegativeMs,
-    broadcastWindowMs: nonNegativeMs,
-    broadcastDistinctConversations: positiveInt.max(1000),
-  }),
+  content: z.object({ maxChars: positiveInt.max(10_000) }),
   retry: z.object({ maxAttempts: z.number().int().min(1).max(10), backoffMs: nonNegativeMs }),
   pause: z.object({
     baseMs: positiveInt.min(1000),
@@ -124,15 +114,6 @@ export const protectionSettingsSchema = z.object({
     start: timeString,
     end: timeString,
   }).strict(),
-  duplicateGuard: z.object({
-    enabled: z.boolean(),
-    windowMinutes: z.number().int().min(1).max(1440),
-  }).strict(),
-  broadcastGuard: z.object({
-    enabled: z.boolean(),
-    conversations: z.number().int().min(2).max(50),
-    windowMinutes: z.number().int().min(1).max(1440),
-  }).strict(),
   requireMention: z.boolean(),
 }).strict().superRefine((value, ctx) => {
   if (value.quietHours.enabled && value.quietHours.start === value.quietHours.end) {
@@ -154,15 +135,6 @@ export function protectionSettingsFromLimits(limits: GovernorLimits): Protection
       start: quietEnabled ? limits.window.quietStart : QUIET_DEFAULT_START,
       end: quietEnabled ? limits.window.quietEnd : QUIET_DEFAULT_END,
     },
-    duplicateGuard: {
-      enabled: limits.content.duplicateWindowMs > 0,
-      windowMinutes: limits.content.duplicateWindowMs > 0 ? Math.max(1, Math.round(limits.content.duplicateWindowMs / 60_000)) : 10,
-    },
-    broadcastGuard: {
-      enabled: limits.content.broadcastWindowMs > 0,
-      conversations: Math.max(2, limits.content.broadcastDistinctConversations),
-      windowMinutes: limits.content.broadcastWindowMs > 0 ? Math.max(1, Math.round(limits.content.broadcastWindowMs / 60_000)) : 10,
-    },
     requireMention: limits.group.requireMention,
   };
 }
@@ -177,7 +149,6 @@ export function applyProtectionSettings(limits: GovernorLimits, settings: Protec
   const next: GovernorLimits = {
     ...limits,
     window: { ...limits.window },
-    content: { ...limits.content },
     group: { ...limits.group },
   };
   if (settings.quietHours.enabled) {
@@ -187,9 +158,6 @@ export function applyProtectionSettings(limits: GovernorLimits, settings: Protec
     next.window.quietStart = '00:00';
     next.window.quietEnd = '00:00';
   }
-  next.content.duplicateWindowMs = settings.duplicateGuard.enabled ? settings.duplicateGuard.windowMinutes * 60_000 : 0;
-  next.content.broadcastWindowMs = settings.broadcastGuard.enabled ? settings.broadcastGuard.windowMinutes * 60_000 : 0;
-  next.content.broadcastDistinctConversations = settings.broadcastGuard.conversations;
   next.group.requireMention = settings.requireMention;
   return next;
 }
@@ -207,7 +175,7 @@ function baseLimits(): GovernorLimits {
     proactive: { perDay: 50 },
     window: { replyWindowMs: 120_000, replyTtlMs: 300_000, quietStart: '23:00', quietEnd: '07:30', timezone: 'Asia/Shanghai' },
     warmup: { days: 5, curve: [0.2, 0.4, 0.6, 0.8, 1.0] },
-    content: { maxChars: 1800, duplicateWindowMs: 600_000, broadcastWindowMs: 600_000, broadcastDistinctConversations: 5 },
+    content: { maxChars: 1800 },
     retry: { maxAttempts: 3, backoffMs: 5000 },
     pause: { baseMs: 3_600_000, factor: 4, maxMs: 86_400_000, resetAfterMs: 604_800_000 },
     pacing: { typingBaseMs: 800, typingPerCharMs: 45, typingMinMs: 1200, typingMaxMs: 5000 },

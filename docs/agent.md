@@ -182,7 +182,7 @@ curl -s -X POST http://127.0.0.1:8789/api/agent/chat \
 | `wx_get_group_members` | 读取群成员（id、显示名、昵称、@名称） |
 | `wx_recall_message` | 撤回当前账号已发出的消息（按核心 message_id 定位） |
 
-所有发送（最终回答、`wx_send_message`/`wx_reply_message`、`wx_send_sticker` 以及 `wx_send_image`/`wx_send_file`/`wx_send_voice`/`wx_send_video`）都只调用 `OutboxService.enqueue(source="api")`，不会绕过 `SendScheduler` / `SendGovernor`。outbox 的 `meta_json.agent` 记录 `runId / sessionId / replyToMessageId` 等上下文，便于审计。若账号暂停、重复/群发守卫拦截等导致入队失败，运行记录仍为 completed，但 `delivery_error` 保存原因，不会重试直发。
+所有发送（最终回答、`wx_send_message`/`wx_reply_message`、`wx_send_sticker` 以及 `wx_send_image`/`wx_send_file`/`wx_send_voice`/`wx_send_video`）都只调用 `OutboxService.enqueue(source="api")`，不会绕过 `SendScheduler` / `SendGovernor`。outbox 的 `meta_json.agent` 记录 `runId / sessionId / replyToMessageId` 等上下文，便于审计。若账号暂停、停用、内容超长或媒体校验失败导致入队失败，运行记录仍为 completed，但 `delivery_error` 保存原因，不会重试直发。
 
 默认工具集（`WX_BRIDGE_AGENT_TOOLS` 为空，共 32 个；`all` 加上 `bash` 后共 33 个）：
 
@@ -196,6 +196,8 @@ wx_set_chat_state, wx_get_group_members, wx_recall_message,
 wx_social_capabilities, wx_contacts, wx_contact_labels, wx_friend_requests,
 wx_moments, wx_groups, wx_native_protocol
 ```
+
+**工具描述规范（2026-12-27）**：全部 33 个工具及其参数 `description` 统一为简短英文用途说明（顶层 ≤500 字符），不出现 `SendGovernor` / `outbox` / `wx-bridge` / `sidecar` / `opaque` / `outcomeUnknown` 等内部实现术语，也不写「5 分钟内最多 N 条」这类短窗口配额；全部发送工具以 `Queue` 开头说明只负责入队、自动排队、不要重复调用；默认系统提示同步精简为最终回答自动发当前会话、主动外发只排队不重发、群聊遵守 @、仅操作工作目录文件。`server/test/agent-tool-descriptions.test.ts` 对全部工具与参数描述做非空、长度、术语、发送工具前缀校验。
 
 `bash` 需要显式开启：
 
@@ -211,12 +213,12 @@ WX_BRIDGE_AGENT_TOOLS='all' \
 
 **长文本分段**：发送前按账号有效策略的 `content.maxChars`（默认 1800）切分，优先在段落/换行/句末/空格断开，不拆开 emoji 代理对；默认最多 4 段，超出部分在最后一段附 `…（内容较长，已截断）`。每段独立入队，outbox `meta.format = {"part":1,"parts":N,"source":"agent-text"}`，通过按序号递减的优先级保持顺序，仍受 Governor 的会话间隔/配额约束。`wx_send_message` 同样走格式化与分段。
 
-**媒体/表情外发与角色**：图片/文件/语音/视频经 `OutboxService.enqueue({kind:"image"|"file"|"voice"|"video", mediaPath, content:caption})`；表情包经 `outbox.enqueue({kind:"sticker", content:caption})` 且必须在 `meta.sticker.id` 提供稳定 ID（`meta.sticker.pack` 可选），不携带 mediaPath，同样经过防重/群发守卫、Governor 与 outbox。 进入统一治理（图片/文件由 Agent 工具、CLI、API 与 OneBot 使用；语音/视频由 OneBot record/video 段使用）：
+**媒体/表情外发与角色**：图片/文件/语音/视频经 `OutboxService.enqueue({kind:"image"|"file"|"voice"|"video", mediaPath, content:caption})`；表情包经 `outbox.enqueue({kind:"sticker", content:caption})` 且必须在 `meta.sticker.id` 提供稳定 ID（`meta.sticker.pack` 可选），不携带 mediaPath，同样经过入队校验、Governor 与 outbox。 进入统一治理（图片/文件由 Agent 工具、CLI、API 与 OneBot 使用；语音/视频由 OneBot record/video 段使用）：
 
 - 只允许 Agent 工作目录或 `WX_BRIDGE_MEDIA_DIR` 内存在的普通文件（realpath 后校验，拒绝路径穿越与 symlink 越界）；
 - 大小必须为 1..`WX_BRIDGE_MEDIA_MAX_BYTES`；图片仅 jpg/jpeg/png/gif/webp 且校验文件头魔数（伪装成图片的文本会被拒绝）；文件拒绝 `.exe/.bat/.cmd/.msi/.ps1/.sh/.js/.py/.app/.dmg/.apk/.jar` 等可执行/脚本扩展名，并拦截 MZ/ELF/Mach-O 二进制与 `#!` 脚本签名；语音仅 silk/amr/mp3/wav/m4a/ogg；视频仅 mp4；
-- `sha256` 写入 outbox `meta.media`；同一会话窗口内相同哈希 → `duplicate_content`；相同哈希跨会话达到群发阈值 → `broadcast_pattern`（修改 caption 不能绕过）；
-- 媒体项 `content` 保存占位文本（如 `[图片] 文件名`），供 outbox/messages 展示与侧车协议参数；**提供 caption 时，caption 会作为独立文本消息由 `OutboxService.enqueue` 同时入队**（优先级比媒体低 1，独立经过全部静态守卫与 Governor 限流），其 ID 写入媒体项 `meta.captionOutboxId`；caption 被拦截时撤销刚入队的媒体项并返回错误；媒体行 `meta.caption` 保留原说明；
+- `sha256` 写入 outbox `meta.media` 供审计与媒体元数据记录；同一内容或媒体可再次排队，不再做重复/群发硬拦截；
+- 媒体项 `content` 保存占位文本（如 `[图片] 文件名`），供 outbox/messages 展示与侧车协议参数；**提供 caption 时，caption 会作为独立文本消息由 `OutboxService.enqueue` 同时入队**（优先级比媒体低 1，独立经过入队校验与 Governor 限流），其 ID 写入媒体项 `meta.captionOutboxId`；caption 入队失败时撤销刚入队的媒体项并返回错误；媒体行 `meta.caption` 保留原说明；
 - 媒体和文本共用账号/会话额度、免打扰、风控熔断；带 `humanDelay` 的媒体在文本打字延迟外再加 1.5 秒（图片）/ 3 秒（文件、语音）/ 4 秒（视频）；
 - sidecar 通过 `POST /messages` 收到 `kind=image|file|voice|video` 与 `mediaPath`（表情包为 `kind=sticker` + `stickerId`，走 `wx stickers send --to <thread> <id>`）（表情包为 `kind=sticker` + `stickerId`，走 `wx stickers send --to <thread> <id>`）（表情包为 `kind=sticker` + `stickerId`，走 `wx stickers send --to <thread> <id>`），调用 wx-bridge 原生内核 `wx messages send <thread> --image <path>` / `--file <path>` / `--voice <path>` / `--video <path>`（带幂等键）；媒体请求超时放宽到 45 秒。caption 由独立的文本 outbox 项投递，不随媒体请求发送。调度器在 `MessageService.recordOutbound` 时检查 outbox `meta.agent`：Agent 运行产生的最终回答与主动工具外发在本地 `messages.role` 写入 `agent`（人工发送/CLI/规则为 `user`）；消息页用同一个时间线展示真实消息与 Agent 消息，并用 Agent 标签区分。迁移 v13 为既有消息回填 `role=agent`（依据历史 outbox `meta.agent`），并新增 `meta_json` 保存引用块、文件元数据、聊天记录预览等结构化信息。
 

@@ -7088,3 +7088,9 @@ body {
   object-fit: contain;
   object-position: center;
 }
+
+/* 发送保护精简为 3 项（移除拦截指标） */
+.wb-ov-protect-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 760px) {
+  .wb-ov-protect-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

@@ -57,13 +57,13 @@ function readTool(workspace: string): AgentToolDefinition {
   return {
     name: 'read',
     description:
-      'Read a UTF-8 text file and return line-numbered content. Paths are resolved inside the agent workspace.',
+      'Read a UTF-8 text file inside the agent workspace and return numbered lines. Use offset and limit to page through long files.',
     parameters: {
       type: 'object',
       properties: {
-        file_path: { type: 'string', description: 'Path to read, resolved inside the agent workspace.' },
-        offset: { type: 'number', description: '1-based first line to return. Defaults to 1.' },
-        limit: { type: 'number', description: 'Maximum number of lines to return. Defaults to 2000.' },
+        file_path: { type: 'string', description: 'File path inside the agent workspace (relative paths resolve from the workspace root).' },
+        offset: { type: 'number', description: '1-based line to start reading. Defaults to 1.' },
+        limit: { type: 'number', description: 'Maximum lines to return. Defaults to 2000.' },
       },
       required: ['file_path'],
     },
@@ -107,12 +107,12 @@ function writeTool(workspace: string): AgentToolDefinition {
   return {
     name: 'write',
     description:
-      'Create or fully replace a UTF-8 text file inside the agent workspace. Read an existing file before overwriting it.',
+      'Create or fully replace a UTF-8 text file inside the agent workspace. Read an existing file first; use edit for targeted changes.',
     parameters: {
       type: 'object',
       properties: {
-        file_path: { type: 'string', description: 'Path to write, resolved inside the agent workspace. Provide file_path before content.' },
-        content: { type: 'string', description: 'Full UTF-8 text content to write.' },
+        file_path: { type: 'string', description: 'File path inside the agent workspace.' },
+        content: { type: 'string', description: 'Complete UTF-8 file content.' },
       },
       required: ['file_path', 'content'],
     },
@@ -132,14 +132,14 @@ function writeTool(workspace: string): AgentToolDefinition {
 function editTool(workspace: string): AgentToolDefinition {
   return {
     name: 'edit',
-    description: 'Edit an existing UTF-8 text file by replacing literal text inside the agent workspace.',
+    description: 'Replace literal text in an existing UTF-8 file inside the agent workspace. By default old_string must match exactly once.',
     parameters: {
       type: 'object',
       properties: {
-        file_path: { type: 'string', description: 'Path to edit, resolved inside the agent workspace. Provide file_path before old_string and new_string.' },
-        old_string: { type: 'string', description: 'Literal text to replace.' },
-        new_string: { type: 'string', description: 'Literal replacement text. Use an empty string to delete the match.' },
-        replace_all: { type: 'boolean', description: 'Replace all matches. Defaults to false; when false, old_string must appear exactly once.' },
+        file_path: { type: 'string', description: 'File path inside the agent workspace.' },
+        old_string: { type: 'string', description: 'Exact text to replace.' },
+        new_string: { type: 'string', description: 'Replacement text; use an empty string to delete the match.' },
+        replace_all: { type: 'boolean', description: 'Replace every match instead of requiring exactly one. Defaults to false.' },
       },
       required: ['file_path', 'old_string', 'new_string'],
     },
@@ -302,14 +302,14 @@ function applyPatchTool(workspace: string): AgentToolDefinition {
   return {
     name: 'apply_patch',
     description:
-      'Apply a patch to files inside the agent workspace. Supports Add File, Update File (+ optional Move to), and Delete File with context/add/remove hunks. The whole patch is checked and applied atomically in memory before writing.',
+      'Apply one patch that can add, update, move, or delete files inside the agent workspace. The patch is validated in memory and applied atomically.',
     parameters: {
       type: 'object',
       properties: {
         input: {
           type: 'string',
           description:
-            'Patch text beginning with *** Begin Patch and ending with *** End Patch. File sections use *** Add File: path, *** Update File: path (optional *** Move to: path), or *** Delete File: path; hunks use leading space (context), - (remove), + (add), and optional @@ headers.',
+            'Patch wrapped by *** Begin Patch and *** End Patch. Use *** Add File:, *** Update File: (optionally followed by *** Move to:), or *** Delete File:. Prefix added lines with +, removed lines with -, and context lines with a space.',
         },
       },
       required: ['input'],
@@ -393,16 +393,16 @@ function globTool(workspace: string): AgentToolDefinition {
   return {
     name: 'glob',
     description:
-      'Find files, not directories, whose paths match a glob pattern inside the agent workspace. Returns up to 100 paths in modification-time order.',
+      'Find files inside the agent workspace whose paths match a glob pattern. Returns up to 100 paths, newest first.',
     parameters: {
       type: 'object',
       properties: {
         pattern: {
           type: 'string',
           description:
-            'Glob pattern to match file paths against (e.g. "**/*.ts", "src/**/*.test.js"). A pattern with no "/" matches the basename at any depth.',
+            'Glob pattern such as **/*.ts or src/**/*.test.js. Patterns without / match the file name at any depth.',
         },
-        path: { type: 'string', description: 'Directory to search in. Defaults to the agent workspace; relative paths resolve against it.' },
+        path: { type: 'string', description: 'Directory to search, inside the agent workspace. Defaults to the workspace root.' },
       },
       required: ['pattern'],
     },
@@ -437,13 +437,13 @@ function globTool(workspace: string): AgentToolDefinition {
 function grepTool(workspace: string): AgentToolDefinition {
   return {
     name: 'grep',
-    description: 'Search UTF-8 file contents with a regular expression inside the agent workspace. Returns matching lines with line numbers.',
+    description: 'Search UTF-8 text files inside the agent workspace with a regular expression. Returns matching lines with file paths and line numbers.',
     parameters: {
       type: 'object',
       properties: {
         pattern: { type: 'string', description: 'Regular expression to search for.' },
         path: { type: 'string', description: 'File or directory to search. Defaults to the agent workspace.' },
-        include: { type: 'string', description: 'One glob filter for which files to search (e.g. "*.ts", "*.{js,jsx}").' },
+        include: { type: 'string', description: 'Optional glob filter for file names, such as *.ts or *.{js,jsx}.' },
       },
       required: ['pattern'],
     },
@@ -493,12 +493,12 @@ function bashTool(workspace: string): AgentToolDefinition {
   return {
     name: 'bash',
     description:
-      'Execute a bash command (bash -c) inside the agent workspace and return stdout/stderr. Each call runs in a fresh shell; prefer workdir over cd. Before any delete or move, verify the resolved absolute path.',
+      'Run a bash command inside the agent workspace and return stdout, stderr, and the exit code. Prefer read and edit for file changes.',
     parameters: {
       type: 'object',
       properties: {
-        description: { type: 'string', description: 'Clear, concise description of what this command does in active voice, 5-10 words.' },
-        command: { type: 'string', description: 'The bash command to execute.' },
+        description: { type: 'string', description: 'Short description of what the command does, in active voice.' },
+        command: { type: 'string', description: 'Bash command to execute.' },
         timeoutMs: { type: 'number', description: 'Timeout in milliseconds (default 15000, max 60000).' },
         workdir: { type: 'string', description: 'Working directory inside the agent workspace. Defaults to the workspace root.' },
       },
@@ -541,11 +541,11 @@ function bashTool(workspace: string): AgentToolDefinition {
 function webFetchTool(): AgentToolDefinition {
   return {
     name: 'web_fetch',
-    description: 'Fetch the content of a specific HTTP(S) URL and return it decoded to text (bounded, HTML reduced to readable text).',
+    description: 'Fetch an HTTP(S) URL and return decoded text. HTML is reduced to readable text and output is truncated if needed.',
     parameters: {
       type: 'object',
       properties: {
-        url: { type: 'string', description: 'The HTTP(S) URL to fetch.' },
+        url: { type: 'string', description: 'HTTP or HTTPS URL to fetch.' },
       },
       required: ['url'],
     },

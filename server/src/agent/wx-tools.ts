@@ -82,15 +82,15 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
   const sendMessage: AgentToolDefinition = {
     name: 'wx_send_message',
     description:
-      'Send a text message through wx-bridge to a conversation (wxid for private chat or group ID). Supports quoting an existing message and @mentioning group members. The final assistant answer is already delivered to the current conversation; use this only for proactive or cross-conversation sending.',
+      'Queue a text message to a conversation for automatic paced delivery. Use only for proactive or cross-conversation messages: the final answer is already delivered to the current chat. Optionally quote a message or mention group members.',
     parameters: {
       type: 'object',
       properties: {
-        conversation_id: { type: 'string', description: 'Target conversation ID: peer wxid or group conversation ID.' },
-        text: { type: 'string', description: 'Text content to enqueue through outbox and SendGovernor.' },
-        reply_to_message_id: { type: 'string', description: 'Optional wx-bridge message_id (from wx_get_messages) to quote in this conversation.' },
-        mentions: { type: 'array', items: { type: 'string' }, description: 'Optional group member account IDs to @mention (max 20).' },
-        mention_all: { type: 'boolean', description: 'Optional: @all group members (subject to account permission).' },
+        conversation_id: { type: 'string', description: 'Target conversation ID: a contact wxid or a group ID.' },
+        text: { type: 'string', description: 'Text to send.' },
+        reply_to_message_id: { type: 'string', description: 'Optional ID of a message in this conversation to quote.' },
+        mentions: { type: 'array', items: { type: 'string' }, description: 'Optional group member IDs to @mention (up to 20).' },
+        mention_all: { type: 'boolean', description: 'Optionally @all in a group when the account allows it.' },
       },
       required: ['conversation_id', 'text'],
     },
@@ -141,11 +141,11 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
 
   const listConversations: AgentToolDefinition = {
     name: 'wx_list_conversations',
-    description: 'List recent wx-bridge conversations (private chats and groups) with their last message.',
+    description: 'List recent private and group conversations with their latest message.',
     parameters: {
       type: 'object',
       properties: {
-        limit: { type: 'number', description: 'Maximum number of conversations to return (1-50, default 20).' },
+        limit: { type: 'number', description: 'Maximum conversations to return (1–50, default 20).' },
       },
     },
     source: 'wx-bridge',
@@ -169,13 +169,13 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
 
   const getMessages: AgentToolDefinition = {
     name: 'wx_get_messages',
-    description: 'Read recent wx-bridge messages. Defaults to the current conversation; supports filtering by keyword.',
+    description: 'Read recent messages from the current or a specified conversation, optionally filtered by keyword.',
     parameters: {
       type: 'object',
       properties: {
-        conversation_id: { type: 'string', description: 'Conversation ID to read. Defaults to the current conversation.' },
-        search: { type: 'string', description: 'Optional keyword to filter message content or sender name.' },
-        limit: { type: 'number', description: 'Maximum number of messages (1-100, default 20).' },
+        conversation_id: { type: 'string', description: 'Conversation ID. Defaults to the current chat.' },
+        search: { type: 'string', description: 'Optional keyword to filter message text or sender name.' },
+        limit: { type: 'number', description: 'Maximum messages to return (1–100, default 20).' },
       },
     },
     source: 'wx-bridge',
@@ -207,11 +207,11 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
   const getMedia: AgentToolDefinition = {
     name: 'wx_get_media',
     description:
-      'Download the attachment of a non-text message (image/sticker/file/voice/video) into the agent workspace inbox using a message_id from wx_get_messages. Requires a sidecar account; size is capped by the media limit. The returned saved_path is relative to the workspace and can be sent with wx_send_image/wx_send_file when appropriate.',
+      'Download a non-text message attachment (image, sticker, file, voice, or video) into the agent workspace and return its saved path. Use a message ID from wx_get_messages.',
     parameters: {
       type: 'object',
       properties: {
-        message_id: { type: 'string', description: 'wx-bridge message_id returned by wx_get_messages.' },
+        message_id: { type: 'string', description: 'Message ID returned by wx_get_messages.' },
       },
       required: ['message_id'],
     },
@@ -303,11 +303,11 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
 
   const getUserProfile: AgentToolDefinition = {
     name: 'wx_get_user_profile',
-    description: 'Get the current sender\'s wx-bridge profile, tags, note and saved memories.',
+    description: 'Get the current sender\'s profile, tags, note, and saved memories.',
     parameters: {
       type: 'object',
       properties: {
-        wxid: { type: 'string', description: 'Optional; only the current sender is allowed (defaults to the sender).' },
+        wxid: { type: 'string', description: 'Only the current sender is supported; omit this field.' },
       },
     },
     source: 'wx-bridge',
@@ -322,12 +322,12 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
 
   const remember: AgentToolDefinition = {
     name: 'wx_remember',
-    description: 'Save a memory for the current sender (optional key updates an existing keyed memory).',
+    description: 'Save a memory about the current sender. Reuse the same key to update an existing memory.',
     parameters: {
       type: 'object',
       properties: {
-        content: { type: 'string', description: 'Memory content to save.' },
-        key: { type: 'string', description: 'Optional key (letters, digits, _ . -; max 64 chars); same key updates the memory.' },
+        content: { type: 'string', description: 'Memory text to save.' },
+        key: { type: 'string', description: 'Optional key (letters, digits, and _ . -; up to 64 characters).' },
       },
       required: ['content'],
     },
@@ -342,13 +342,13 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
 
   const updateProfile: AgentToolDefinition = {
     name: 'wx_update_profile',
-    description: 'Update the current sender\'s profile (note, tags and/or JSON profile attributes).',
+    description: 'Update the current sender\'s note, tags, or extended profile attributes. Provide at least one field.',
     parameters: {
       type: 'object',
       properties: {
-        note: { type: 'string', description: 'Profile note/remark (empty string clears it).' },
-        tags: { type: 'array', items: { type: 'string' }, description: 'Full replacement list of tags.' },
-        profile: { type: 'object', description: 'Full replacement JSON object for extended profile attributes (max 8KB).' },
+        note: { type: 'string', description: 'New note; an empty string clears it.' },
+        tags: { type: 'array', items: { type: 'string' }, description: 'Replacement tag list.' },
+        profile: { type: 'object', description: 'Replacement JSON object for extended attributes (up to 8 KB).' },
       },
     },
     source: 'wx-bridge',
@@ -383,19 +383,19 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
     const configs = {
       image: {
         name: 'wx_send_image', arg: 'image_path',
-        description: 'Send an image file from the agent workspace to a conversation. Defaults to the current conversation. Supported: jpg/jpeg/png/gif/webp within size limits; enqueued through outbox and SendGovernor.',
+        description: 'Queue an image from the agent workspace to the current or a specified conversation. Formats: jpg, jpeg, png, gif, webp. An optional caption is queued as a separate text message.',
       },
       file: {
         name: 'wx_send_file', arg: 'file_path',
-        description: 'Send a file attachment from the agent workspace to a conversation. Defaults to the current conversation. Executable/script extensions are blocked; enqueued through outbox and SendGovernor.',
+        description: 'Queue a file from the agent workspace as an attachment. Executable and script files are rejected. An optional caption is queued as a separate text message.',
       },
       voice: {
         name: 'wx_send_voice', arg: 'voice_path',
-        description: 'Send a voice file from the agent workspace to a conversation. Defaults to the current conversation. Supported: silk/amr/mp3/wav/m4a/ogg within size limits; enqueued through outbox and SendGovernor.',
+        description: 'Queue a voice clip from the agent workspace. Formats: silk, amr, mp3, wav, m4a, ogg. An optional caption is queued as a separate text message.',
       },
       video: {
         name: 'wx_send_video', arg: 'video_path',
-        description: 'Send an mp4 video from the agent workspace to a conversation. Defaults to the current conversation; enqueued through outbox and SendGovernor.',
+        description: 'Queue an MP4 video from the agent workspace. An optional caption is queued as a separate text message.',
       },
     } as const;
     const config = configs[kind];
@@ -407,10 +407,10 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
         properties: {
           [config.arg]: {
             type: 'string',
-            description: `Path to the ${kind} file inside the agent workspace (relative paths resolve against the workspace).`,
+            description: `Path to the ${kind} file inside the agent workspace.`,
           },
-          conversation_id: { type: 'string', description: 'Target conversation ID (peer wxid or group ID). Defaults to the current conversation.' },
-          caption: { type: 'string', description: 'Optional caption; enqueued as a separate governed text message by the core.' },
+          conversation_id: { type: 'string', description: 'Target conversation ID. Defaults to the current chat.' },
+          caption: { type: 'string', description: 'Optional text to send as a separate queued message.' },
         },
         required: [config.arg],
       },
@@ -446,11 +446,11 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
 
   const listStickers: AgentToolDefinition = {
     name: 'wx_list_stickers',
-    description: 'List saved WeChat stickers (stable sticker_id, optional caption/pack) that can be sent with wx_send_sticker. Read-only.',
+    description: 'List saved stickers available to send with wx_send_sticker.',
     parameters: {
       type: 'object',
       properties: {
-        limit: { type: 'number', description: 'Maximum number of stickers to return (1-200, default 50).' },
+        limit: { type: 'number', description: 'Maximum stickers to return (1–200, default 50).' },
       },
     },
     source: 'wx-bridge',
@@ -465,14 +465,14 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
 
   const sendSticker: AgentToolDefinition = {
     name: 'wx_send_sticker',
-    description: 'Send a saved WeChat sticker by sticker_id from wx_list_stickers. Defaults to the current conversation. Enqueued as outbox kind sticker and delivered through SendGovernor.',
+    description: 'Queue a saved sticker to the current or a specified conversation. Use a sticker ID from wx_list_stickers.',
     parameters: {
       type: 'object',
       properties: {
-        sticker_id: { type: 'string', description: 'Stable sticker ID returned by wx_list_stickers.' },
-        conversation_id: { type: 'string', description: 'Target conversation ID. Defaults to the current conversation.' },
-        sticker_pack: { type: 'string', description: 'Optional pack identity if the sticker comes from an added official pack.' },
-        caption: { type: 'string', description: 'Optional caption sent as a separate governed text message.' },
+        sticker_id: { type: 'string', description: 'Sticker ID returned by wx_list_stickers.' },
+        conversation_id: { type: 'string', description: 'Target conversation ID. Defaults to the current chat.' },
+        sticker_pack: { type: 'string', description: 'Optional pack identifier if the sticker belongs to an added pack.' },
+        caption: { type: 'string', description: 'Optional text to send as a separate queued message.' },
       },
       required: ['sticker_id'],
     },
@@ -510,11 +510,11 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
 
   const replyMessage: AgentToolDefinition = {
     name: 'wx_reply_message',
-    description: 'Reply to a specific wx-bridge message (from wx_get_messages) in the same conversation, quoting it in WeChat. Text is enqueued through outbox and SendGovernor.',
+    description: 'Queue a quoted text reply to a specific message in its conversation. Use a message ID from wx_get_messages.',
     parameters: {
       type: 'object',
       properties: {
-        message_id: { type: 'string', description: 'wx-bridge message_id to quote.' },
+        message_id: { type: 'string', description: 'Message ID to quote.' },
         text: { type: 'string', description: 'Reply text.' },
       },
       required: ['message_id', 'text'],
@@ -547,11 +547,11 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
 
   const getChatInfo: AgentToolDefinition = {
     name: 'wx_get_chat_info',
-    description: 'Read live WeChat chat metadata (display name, kind, unread count, muted/pinned flags) via sidecar.',
+    description: 'Read chat metadata such as display name, type, unread count, and mute or pin state. Defaults to the current chat.',
     parameters: {
       type: 'object',
       properties: {
-        conversation_id: { type: 'string', description: 'Conversation ID. Defaults to the current conversation.' },
+        conversation_id: { type: 'string', description: 'Conversation ID. Defaults to the current chat.' },
       },
     },
     source: 'wx-bridge',
@@ -568,12 +568,12 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
   const CHAT_ACTIONS = ['read', 'unread', 'mute', 'unmute', 'pin', 'unpin'] as const;
   const setChatState: AgentToolDefinition = {
     name: 'wx_set_chat_state',
-    description: 'Change a WeChat chat state via sidecar: read, unread, mute, unmute, pin or unpin. Defaults to the current conversation.',
+    description: 'Change a chat\'s state: mark read or unread, mute or unmute, or pin or unpin. Defaults to the current chat.',
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: [...CHAT_ACTIONS], description: 'State action to apply.' },
-        conversation_id: { type: 'string', description: 'Conversation ID. Defaults to the current conversation.' },
+        action: { type: 'string', enum: [...CHAT_ACTIONS], description: 'State change to apply.' },
+        conversation_id: { type: 'string', description: 'Conversation ID. Defaults to the current chat.' },
       },
       required: ['action'],
     },
@@ -593,12 +593,12 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
 
   const getGroupMembers: AgentToolDefinition = {
     name: 'wx_get_group_members',
-    description: 'List members of a WeChat group (id, display name, nickname, mention name) via sidecar. Defaults to the current conversation.',
+    description: 'List members of a group with their IDs, display names, nicknames, and mention names. Defaults to the current chat.',
     parameters: {
       type: 'object',
       properties: {
-        conversation_id: { type: 'string', description: 'Group conversation ID. Defaults to the current conversation.' },
-        limit: { type: 'number', description: 'Maximum members to return (1-200, default 100).' },
+        conversation_id: { type: 'string', description: 'Group conversation ID. Defaults to the current chat.' },
+        limit: { type: 'number', description: 'Maximum members to return (1–200, default 100).' },
       },
     },
     source: 'wx-bridge',
@@ -615,11 +615,11 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
 
   const recallMessage: AgentToolDefinition = {
     name: 'wx_recall_message',
-    description: 'Recall a message sent by this account (from wx_get_messages) using its wx-bridge message_id. Only own outgoing messages can be recalled.',
+    description: 'Recall a message sent by this account. Use a message ID from wx_get_messages; only your own outgoing messages can be recalled.',
     parameters: {
       type: 'object',
       properties: {
-        message_id: { type: 'string', description: 'wx-bridge message_id of an outgoing message.' },
+        message_id: { type: 'string', description: 'Message ID of an outgoing message.' },
       },
       required: ['message_id'],
     },
@@ -639,7 +639,7 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
 
   const socialCapabilities: AgentToolDefinition = {
     name: 'wx_social_capabilities',
-    description: 'Read which social extensions the bound account supports: contacts, contact_labels, friend_requests, moments, groups and live social event names. Read-only.',
+    description: 'Check which social features and event types the current account supports, such as contacts, labels, friend requests, moments, and groups.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     source: 'wx-bridge',
     async execute(_args: JsonObject, context: AgentToolContext): Promise<string> {
@@ -670,12 +670,12 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
     actions: readonly string[],
   ): AgentToolDefinition => ({
     name,
-    description: `${description} Actions: ${actions.join(', ')}. Pass action plus an optional payload object matching the wx-bridge social API; writes are audited and return action_id.`,
+    description: `${description} Provide an optional payload with action-specific fields; media paths must be inside the agent workspace.`,
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: [...actions], description: 'Social action to invoke.' },
-        payload: { type: 'object', additionalProperties: true, description: 'Action payload; paths for uploaded media must stay inside the Agent workspace.' },
+        action: { type: 'string', enum: [...actions], description: 'Action to invoke.' },
+        payload: { type: 'object', additionalProperties: true, description: 'Action-specific fields. Media paths must be inside the agent workspace.' },
       },
       required: ['action'],
     },
@@ -711,40 +711,40 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
 
   const contactsTool = socialTool(
     'wx_contacts', 'contacts',
-    'Read and manage WeChat contacts: list/find/get/search/lookup/refresh/sync contacts; set privacy flags, remark, description, labels, star/block, remark image; remove a contact. search returns opaque recipientRef candidates for friend requests; remote writes are audited.',
+    'Manage contacts: list, find, get, search, lookup, refresh, or sync; update details, privacy flags, remarks, labels, star or block state; or remove a contact. search returns recipientRef values for friend requests.',
     ['list', 'find', 'get', 'search', 'lookup', 'refresh', 'sync', 'set', 'remove'],
   );
   const contactLabelsTool = socialTool(
     'wx_contact_labels', 'contact-labels',
-    'List, refresh, create, rename or delete contact labels.',
+    'List, refresh, create, rename, or delete contact labels.',
     ['list', 'refresh', 'create', 'rename', 'delete'],
   );
   const friendRequestsTool = socialTool(
     'wx_friend_requests', 'friend-requests',
-    'Inspect incoming/outgoing friend requests, send a request with an opaque recipientRef, accept an exact expectedVersion (optional chatsOnly/hideMyPosts/hideTheirPosts), or reject/cancel/ignore. reject submits the real remote rejection via our native core verifyuser opcode 4 and reports remoteRejected=true only on confirmed acceptance; cancel/ignore are local-only. Legacy binaries fall back to local deletion and report localOnly=true. Writes accept idempotencyKey.',
+    'Read or manage friend requests: list or get; send using a recipientRef from wx_contacts search; accept using the current expectedVersion (optionally set chatsOnly, hideMyPosts, or hideTheirPosts); or reject, cancel, or ignore. cancel and ignore only update local records.',
     ['list', 'get', 'send', 'accept', 'reject', 'cancel', 'ignore'],
   );
   const momentsTool = socialTool(
     'wx_moments', 'moments',
-    'Read/interact with WeChat Moments. list/get/status/read/article/media/download/notices inspect; like/unlike/comment/uncomment/pin/unpin/delete modify; post publishes with text/images/video/link/article/card, onlyMe/visibleTo/hiddenFrom/hiddenFromLabels and mentions. article only reads mp.weixin.qq.com Official Account articles; for other share links return the original URL instead of calling article. comment/post/delete require idempotencyKey and can return outcomeUnknown; do not blindly repost. Images/video must be files in the Agent workspace; use inbox paths from wx_get_media.',
+    'Read or interact with Moments: list, get, status, read, article, media, download, and notices inspect; like, unlike, comment, uncomment, post, delete, pin, or unpin modify. article reads only mp.weixin.qq.com links; for other links return the original URL. comment, post, and delete can have an uncertain outcome—do not retry blindly.',
     ['list', 'get', 'status', 'read', 'article', 'media', 'download', 'notices', 'notices-read', 'like', 'unlike', 'comment', 'uncomment', 'post', 'delete', 'pin', 'unpin'],
   );
   const groupsTool = socialTool(
     'wx_groups', 'groups',
-    'Read and manage WeChat groups: list (with search or find), get/refresh/sync, create (2-40 initial members), rename, remark, my-name, leave, join-approval, announce/clear-announcement, admins add/remove, members list/get/add/remove, pins list/add/remove, qr-code, save-to-contact/remove-from-contacts. Group mutations are audited and idempotencyKey is supported where the native core accepts it.',
+    'Read and manage groups: list or find, get, refresh, sync, create (2–40 initial members), update name or remark, manage admins, members, pins, announcements, join approval, QR codes, leave, or save and remove contacts.',
     ['list', 'find', 'lookup', 'get', 'refresh', 'sync', 'create', 'rename', 'remark', 'my-name', 'leave', 'join-approval', 'announce', 'clear-announcement', 'admins-add', 'admins-remove', 'members-add', 'members-remove', 'members-list', 'members-get', 'pins-list', 'pins-add', 'pins-remove', 'qr-code', 'save-to-contacts', 'remove-from-contacts'],
   );
 
   const nativeProtocolTool: AgentToolDefinition = {
     name: 'wx_native_protocol',
-    description: 'Invoke allowlisted extensions of the owned native core: profile get/set/qr/qr-reset; favorites list/get/tags/article/media/add-text/add-message/remove/star/set-tags/tags-rename/tags-remove; transfers list (read-only); miniprogram info (read-only); messages transcribe/translate/article/reminders/reminder-add/reminder-remove; account-operations get/cancel. Writes are audited with idempotency and unknown-outcome protection; only perform profile/favorites/message mutations when the user explicitly asked. messages/article reads only mp.weixin.qq.com Official Account articles; plain links cannot be fetched through it. Transfers never expose automatic accept/refuse.',
+    description: 'Call allowlisted native WeChat account features. Use only when the user explicitly requests these account, favorites, transfer, mini program, or message actions; article reads only support mp.weixin.qq.com links. Writes may have an uncertain outcome—do not retry blindly.',
     parameters: {
       type: 'object',
       properties: {
-        domain: { type: 'string', enum: ['me', 'favorites', 'transfers', 'miniprogram', 'messages', 'account-operations'] },
-        action: { type: 'string', description: 'Action for the selected domain.' },
-        payload: { type: 'object', additionalProperties: true, description: 'Action payload, e.g. {nickname}, {id, starred}, {ids}, {addTags, removeTags}, {text}, {messageId}, {appId}, {to}, {at}, or {id}.' },
-        idempotency_key: { type: 'string', description: 'Optional idempotency key for write actions.' },
+        domain: { type: 'string', enum: ['me', 'favorites', 'transfers', 'miniprogram', 'messages', 'account-operations'], description: 'Feature domain.' },
+        action: { type: 'string', description: 'Action to call. Allowed values: me: get, set, qr, qr-reset; favorites: list, get, tags, article, media, add-text, add-message, remove, star, set-tags, tags-rename, tags-remove; transfers: list; miniprogram: info; messages: transcribe, translate, article, reminders, reminder-add, reminder-remove; account-operations: get, cancel.' },
+        payload: { type: 'object', additionalProperties: true, description: 'Action-specific fields, such as {nickname}, {id, starred}, {ids}, {addTags, removeTags}, {text}, {messageId}, {appId}, {to}, {at}, or {id}.' },
+        idempotency_key: { type: 'string', description: 'Optional key that prevents duplicate writes.' },
       },
       required: ['domain', 'action'],
     },

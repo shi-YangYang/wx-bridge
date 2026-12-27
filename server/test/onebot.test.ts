@@ -169,7 +169,7 @@ test('OneBot v11 HTTP API：鉴权、身份、列表、发送动作、消息段�
     assert.equal(JSON.parse(String(mixedRows[0].meta_json)).onebot.parts, 2);
     const badMixed = await call('send_private_msg', {
       user_id: friendId,
-      message: [{ type: 'text', data: { text: '回滚文本' } }, { type: 'image', data: { file: `base64://${pngBase64Second}` } }],
+      message: [{ type: 'text', data: { text: '回滚文本' } }, { type: 'image', data: { file: `base64://${pngBase64Second}` } }, { type: 'text', data: { text: '长'.repeat(1900) } }],
     });
     assert.equal(badMixed.json().status, 'failed');
     const rolledBack = ctx.bridge.db.prepare("SELECT status FROM outbox WHERE conversation_id = ? AND content = '回滚文本' ORDER BY rowid DESC LIMIT 1")

@@ -11,7 +11,6 @@ import type { AccountService } from './accounts.js';
 import type { EventBus } from './events.js';
 import { mapOutbox, type Row } from './mappers.js';
 import { resolveSendableMedia, type ResolvedMedia } from './media.js';
-import { extractNormalizedUrls } from './content-guard.js';
 
 export interface EnqueueInput {
   accountId: string;
@@ -41,7 +40,7 @@ const ALL_STATUSES: OutboxStatus[] = ['pending', 'sending', 'sent', 'failed', 'c
 
 /**
  * outbox 状态机与审计记录的归属模块。
- * enqueue 负责静态守卫（长度/重复/群发/幂等）；发送时判定由 SendScheduler + policy 完成。
+ * enqueue 负责入队校验（账号状态/媒体/长度/幂等）；发送节奏与风控由 SendScheduler + policy 完成。
  */
 export class OutboxService {
   constructor(
@@ -120,95 +119,6 @@ export class OutboxService {
       meta.media = { kind: media.kind, path: media.path, name: media.name, ...(displayName && displayName !== media.name ? { displayName } : {}), size: media.size, sha256: media.sha256 };
     }
     if (sticker) meta.sticker = sticker;
-    const queueInput: EnqueueInput = { ...input, content, kind, ...(media ? { mediaPath: media.path } : {}) };
-
-    // 静态守卫 1：同会话重复内容
-    const fingerprint = sticker?.id ?? media?.sha256 ?? '';
-    if (limits.content.duplicateWindowMs > 0) {
-      const duplicate = kind === 'text'
-        ? this.db.prepare(`
-            SELECT id FROM outbox
-            WHERE account_id = ? AND conversation_id = ? AND kind = 'text' AND content = ?
-              AND status IN ('pending', 'sending', 'sent') AND created_at > ?
-            ORDER BY created_at DESC LIMIT 1
-          `).get(account.id, conversationId, content, now - limits.content.duplicateWindowMs) as { id: string } | undefined
-        : kind === 'sticker'
-          ? this.db.prepare(`
-              SELECT id FROM outbox
-              WHERE account_id = ? AND conversation_id = ? AND kind = 'sticker' AND json_extract(meta_json, '$.sticker.id') = ?
-                AND status IN ('pending', 'sending', 'sent') AND created_at > ?
-              ORDER BY created_at DESC LIMIT 1
-            `).get(account.id, conversationId, fingerprint, now - limits.content.duplicateWindowMs) as { id: string } | undefined
-          : this.db.prepare(`
-              SELECT id FROM outbox
-              WHERE account_id = ? AND conversation_id = ? AND kind = ? AND json_extract(meta_json, '$.media.sha256') = ?
-                AND status IN ('pending', 'sending', 'sent') AND created_at > ?
-              ORDER BY created_at DESC LIMIT 1
-            `).get(account.id, conversationId, kind, fingerprint, now - limits.content.duplicateWindowMs) as { id: string } | undefined;
-      if (duplicate) {
-        const blocked = this.recordBlocked(account.id, conversationId, content, queueInput, 'duplicate_content', now, { existingId: duplicate.id }, meta);
-        throw tooMany(
-          'duplicate_content',
-          kind === 'text' ? '相同内容在短时间内重复发送，已拦截' : '相同媒体在短时间内重复发送，已拦截',
-          { outboxId: blocked.id, existingId: duplicate.id },
-        );
-      }
-    }
-
-    // 静态守卫 2：相同内容在窗口内发往多个不同会话 → 疑似群发
-    if (limits.content.broadcastWindowMs > 0) {
-      const row = kind === 'text'
-        ? this.db.prepare(`
-            SELECT COUNT(DISTINCT conversation_id) AS conversations FROM outbox
-            WHERE account_id = ? AND kind = 'text' AND content = ? AND status IN ('pending', 'sending', 'sent') AND created_at > ?
-          `).get(account.id, content, now - limits.content.broadcastWindowMs) as { conversations: number }
-        : kind === 'sticker'
-          ? this.db.prepare(`
-              SELECT COUNT(DISTINCT conversation_id) AS conversations FROM outbox
-              WHERE account_id = ? AND kind = 'sticker' AND json_extract(meta_json, '$.sticker.id') = ?
-                AND status IN ('pending', 'sending', 'sent') AND created_at > ?
-            `).get(account.id, fingerprint, now - limits.content.broadcastWindowMs) as { conversations: number }
-          : this.db.prepare(`
-              SELECT COUNT(DISTINCT conversation_id) AS conversations FROM outbox
-              WHERE account_id = ? AND kind = ? AND json_extract(meta_json, '$.media.sha256') = ?
-                AND status IN ('pending', 'sending', 'sent') AND created_at > ?
-            `).get(account.id, kind, fingerprint, now - limits.content.broadcastWindowMs) as { conversations: number };
-      if (row.conversations >= limits.content.broadcastDistinctConversations) {
-        const blocked = this.recordBlocked(account.id, conversationId, content, queueInput, 'broadcast_pattern', now, { conversations: row.conversations }, meta);
-        throw tooMany('broadcast_pattern', kind === 'text' ? '相同内容在短时间内发往多个会话，疑似群发，已拦截' : '相同媒体在短时间内发往多个会话，疑似群发，已拦截', {
-          outboxId: blocked.id,
-          distinctConversations: row.conversations,
-        });
-      }
-    }
-
-    // 静态守卫 3：相同链接换文案发往多个不同会话 → 疑似营销/群发（仅文本，媒体 caption 不会发送）
-    if (kind === 'text' && limits.content.broadcastWindowMs > 0) {
-      const urls = extractNormalizedUrls(content);
-      if (urls.length > 0) {
-        const rows = this.db.prepare(`
-          SELECT conversation_id, content FROM outbox
-          WHERE account_id = ? AND kind = 'text' AND status IN ('pending', 'sending', 'sent') AND created_at > ?
-            AND (content LIKE '%http%' OR content LIKE '%www.%')
-        `).all(account.id, now - limits.content.broadcastWindowMs) as Array<{ conversation_id: string; content: string }>;
-        for (const url of urls) {
-          const conversations = new Set<string>();
-          for (const row of rows) {
-            if (extractNormalizedUrls(row.content).includes(url)) conversations.add(row.conversation_id);
-          }
-          if (conversations.size >= limits.content.broadcastDistinctConversations) {
-            const blocked = this.recordBlocked(account.id, conversationId, content, queueInput, 'link_broadcast_pattern', now, {
-              url,
-              conversations: conversations.size,
-            }, meta);
-            throw tooMany('link_broadcast_pattern', '相同链接在短时间内发往多个会话，疑似群发，已拦截', {
-              outboxId: blocked.id,
-              distinctConversations: conversations.size,
-            });
-          }
-        }
-      }
-    }
 
     let notBefore = Math.max(now, input.notBefore ?? now);
     if (input.humanDelay) {
@@ -242,7 +152,7 @@ export class OutboxService {
   }
 
   /**
-   * 媒体 + caption：caption 作为独立文本消息入队（同样受所有静态守卫与 Governor 约束），
+   * 媒体 + caption：caption 作为独立文本消息入队（同样经过入队校验与 Governor 约束），
    * 媒体项使用占位内容保存；caption 被守卫拒绝时取消刚入队的媒体项，保持语义原子性。
    */
   private enqueueMediaWithCaption(input: EnqueueInput, kind: OutboxKind, caption: string): OutboxItem {
@@ -280,51 +190,6 @@ export class OutboxService {
       }
       throw error;
     }
-  }
-
-  private recordBlocked(
-    accountId: string,
-    conversationId: string,
-    content: string,
-    input: EnqueueInput,
-    reason: string,
-    now: number,
-    meta: Record<string, unknown>,
-    messageMeta: Record<string, unknown> = input.meta ?? {},
-  ): OutboxItem {
-    const id = newId('out');
-    const idempotencyKey = input.idempotencyKey?.trim() || null;
-    this.db.prepare(`
-      INSERT INTO outbox (id, account_id, conversation_id, kind, content, media_path, source, priority, status, decision, reason,
-                         not_before, next_attempt_at, idempotency_key, meta_json, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'blocked', 'block', ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      id,
-      accountId,
-      conversationId,
-      input.kind ?? 'text',
-      content,
-      input.mediaPath ?? null,
-      input.source,
-      input.priority ?? 5,
-      reason,
-      now,
-      now,
-      idempotencyKey,
-      JSON.stringify({ ...messageMeta, guard: meta }),
-      now,
-      now,
-    );
-    const item = this.get(id);
-    this.events.emit('outbox', { item });
-    this.events.emit('risk', {
-      action: 'guard_blocked',
-      accountId,
-      reason,
-      outboxId: id,
-      message: reason === 'duplicate_content' ? '重复内容已拦截' : '疑似群发已拦截',
-    });
-    return item;
   }
 
   findByIdempotencyKey(accountId: string, key: string): OutboxItem | null {

@@ -66,7 +66,7 @@ function isInsideRoot(root: string, file: string): boolean {
 
 /**
  * 校验外发媒体路径：必须在允许的根目录内（解析 symlink 后），文件存在、非空、非可执行扩展名，
- * 图片只允许常见格式，同时返回 sha256 供重复/群发守卫使用。
+ * 图片只允许常见格式，同时返回 sha256 供媒体元数据记录。
  */
 export function resolveSendableMedia(
   rawPath: string,

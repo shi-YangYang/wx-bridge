@@ -20,7 +20,7 @@ wx-bridge 是一个单进程、自托管的 Node.js 服务，前端为同源托�
 │  AccountService   账号状态机 / 风控熔断 / 风险事件                              │
 │  MessageService   入站去重入库 / 出站记录 / 联系人缓存 / 会话与搜索              │
 │  RuleService      自动回复匹配 / 试跑 / 冷却与上限                              │
-│  OutboxService    入队静态守卫 / outbox 状态机 / 幂等                           │
+│  OutboxService    入队校验 / outbox 状态机 / 幂等                           │
 │  SendScheduler    调度循环 / 调用策略 / 失败分类 / 设置节奏                      │
 │  TokenService     Bot 令牌（SHA-256 哈希存储）                                  │
 │  WebhookService   订阅 / HMAC 签名投递 / 指数退避重试 / 投递记录                 │

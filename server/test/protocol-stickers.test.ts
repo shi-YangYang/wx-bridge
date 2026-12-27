@@ -223,8 +223,10 @@ test('表情包与扩展协议：sticker 入站/预览、列表/预览/发送、
     assert.deepEqual(stickerItem.meta.sticker, { id: 'stk_a', pack: 'pack_1' });
     assert.equal(stickerItem.mediaPath, null);
     const duplicate = await ctx.api('POST', '/api/stickers/send', { accountId, conversationId: 'wxid_sticker_in', stickerId: 'stk_a' });
-    assert.equal(duplicate.statusCode, 429);
-    assert.equal(duplicate.json().error.code, 'duplicate_content');
+    assert.equal(duplicate.statusCode, 202, duplicate.body);
+    assert.notEqual(duplicate.json().outbox.id, stickerItem.id);
+    // 只为验证重复表情正常入队；取消这份副本，保留下方原发送链路的断言
+    ctx.bridge.outbox.cancel(duplicate.json().outbox.id);
     ctx.clock.advance(120_000);
     await tick(ctx);
     const sentSticker = (await ctx.api('GET', `/api/outbox/${stickerItem.id}`)).json().outbox;

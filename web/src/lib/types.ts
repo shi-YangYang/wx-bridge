@@ -9,7 +9,7 @@ export interface GovernorLimits {
   proactive: { perDay: number };
   window: { replyWindowMs: number; replyTtlMs: number; quietStart: string; quietEnd: string; timezone: string };
   warmup: { days: number; curve: number[] };
-  content: { maxChars: number; duplicateWindowMs: number; broadcastWindowMs: number; broadcastDistinctConversations: number };
+  content: { maxChars: number };
   retry: { maxAttempts: number; backoffMs: number };
   pause: { baseMs: number; factor: number; maxMs: number; resetAfterMs: number };
   pacing: { typingBaseMs: number; typingPerCharMs: number; typingMinMs: number; typingMaxMs: number };
@@ -32,8 +32,6 @@ export interface UsageSnapshot {
 
 export interface ProtectionSettings {
   quietHours: { enabled: boolean; start: string; end: string };
-  duplicateGuard: { enabled: boolean; windowMinutes: number };
-  broadcastGuard: { enabled: boolean; conversations: number; windowMinutes: number };
   requireMention: boolean;
 }
 

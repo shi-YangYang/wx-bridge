@@ -31,6 +31,23 @@ function messageName(message: Message): string {
   return message.conversationName || message.senderName || message.conversationId;
 }
 
+const NON_TEXT_LABEL: Record<Exclude<Message['kind'], 'text'>, string> = {
+  image: '[图片]',
+  file: '[文件]',
+  voice: '[语音]',
+  video: '[视频]',
+  sticker: '[表情]',
+  chat_history: '[聊天记录]',
+  link: '[链接]',
+  system: '[系统消息]',
+  other: '[消息]',
+};
+
+function messagePreview(message: Message): string {
+  if (message.kind === 'text') return truncate(message.content, 46);
+  return NON_TEXT_LABEL[message.kind] ?? '[消息]';
+}
+
 export function OverviewPage() {
   const { selectedId } = useAppState();
   if (!selectedId) {
@@ -167,10 +184,6 @@ function OverviewContent({ accountId }: { accountId: string }) {
                   <strong>{account.status === 'risk_paused' ? (account.riskUntil && account.riskUntil > Date.now() ? formatCountdown(account.riskUntil - Date.now()) : '等待恢复') : account.status === 'paused' ? '已暂停' : account.paceUntil > Date.now() ? formatCountdown(account.paceUntil - Date.now()) : '就绪'}</strong>
                 </div>
                 <div className="wb-ov-protect-item">
-                  <span>24 小时拦截</span>
-                  <strong>{stats.guardBlocked24h}<small> 条</small></strong>
-                </div>
-                <div className="wb-ov-protect-item">
                   <span>连续风控</span>
                   <strong>{account.riskStrikes}<small> 次</small></strong>
                 </div>
@@ -205,7 +218,7 @@ function OverviewContent({ accountId }: { accountId: string }) {
                       <div className="wb-mini-body">
                         <div className="wb-mini-title">{messageName(item)}</div>
                         <div className="wb-mini-sub">
-                          {truncate(item.content, 46)}
+                          {messagePreview(item)}
                         </div>
                       </div>
                       <div className="wb-mini-side">

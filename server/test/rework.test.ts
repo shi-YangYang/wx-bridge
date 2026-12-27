@@ -539,15 +539,14 @@ test('返工二：@ 其他成员不触发自动回复，试跑与线上一致；
 });
 
 // ---------------------------------------------------------------------------
-// 返工回归 7：静态守卫 blocked 记录保留幂等键；禁用账号终态 cancelled
+// 返工回归 7：相同内容照常入队且幂等键生效；禁用账号终态 cancelled
 // ---------------------------------------------------------------------------
 
-test('返工：被守卫拦截的记录保留幂等键，同键重放返回 429 同一 outboxId；禁用账号的待发任务变为 cancelled', async () => {
+test('返工：同内容重复入队不再拦截，幂等键返回同一记录；禁用账号的待发任务变为 cancelled', async () => {
   const ctx = await createTestApp();
   try {
     const account = await createMockAccount(ctx, { profile: 'balanced' });
 
-    // 先入队一条同会话同内容的消息（尚未发送，仍在 pending）
     const seed = await ctx.api('POST', '/api/messages/send', { accountId: account.id, conversationId: 'wxid_dup', text: '重复内容测试' });
     assert.equal(seed.statusCode, 202);
 
@@ -557,10 +556,9 @@ test('返工：被守卫拦截的记录保留幂等键，同键重放返回 429 
       text: '重复内容测试',
       idempotencyKey: 'dup-key-1',
     });
-    assert.equal(first.statusCode, 429);
-    assert.equal(first.json().error.code, 'duplicate_content');
-    const firstOutboxId = first.json().error.details.outboxId;
-    assert.ok(firstOutboxId);
+    assert.equal(first.statusCode, 202, first.body);
+    const firstOutboxId = first.json().outbox.id;
+    assert.notEqual(firstOutboxId, seed.json().outbox.id);
 
     const second = await ctx.api('POST', '/api/messages/send', {
       accountId: account.id,
@@ -568,17 +566,18 @@ test('返工：被守卫拦截的记录保留幂等键，同键重放返回 429 
       text: '重复内容测试',
       idempotencyKey: 'dup-key-1',
     });
-    assert.equal(second.statusCode, 429);
-    assert.equal(second.json().error.code, 'duplicate_content');
-    assert.equal(second.json().error.details.outboxId, firstOutboxId, '同一幂等键应返回同一条 blocked 记录');
-    assert.equal(second.json().error.details.idempotent, true);
+    assert.equal(second.statusCode, 202, second.body);
+    assert.equal(second.json().outbox.id, firstOutboxId, '同一幂等键应返回同一条记录');
 
-    const db = (ctx.bridge as any).db as { prepare(sql: string): { all(...args: unknown[]): any[] } };
-    const blockedRows = db.prepare("SELECT id, idempotency_key FROM outbox WHERE account_id = ? AND status = 'blocked'").all(account.id);
-    assert.equal(blockedRows.length, 1);
-    assert.equal(blockedRows[0].idempotency_key, 'dup-key-1');
+    const third = await ctx.api('POST', '/api/messages/send', {
+      accountId: account.id,
+      conversationId: 'wxid_dup',
+      text: '重复内容测试',
+    });
+    assert.equal(third.statusCode, 202, third.body);
+    assert.notEqual(third.json().outbox.id, firstOutboxId);
 
-    // 禁用账号：已入队但未发送的任务在调度时作废为 cancelled（不是 blocked）
+    // 禁用账号：已入队但未发送的任务在调度时作废为 cancelled
     const queued = await ctx.api('POST', '/api/messages/send', { accountId: account.id, conversationId: 'wxid_disable', text: '禁用前入队', idempotencyKey: 'disable-key' });
     assert.equal(queued.statusCode, 202);
     const jobId = queued.json().outbox.id;

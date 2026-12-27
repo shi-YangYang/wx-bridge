@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { FakeSidecar, createMockAccount, createTestApp, enableAutoReplyConversations, tick, waitFor } from './helpers.js';
 
-test('媒体外发：图片/文件校验、mock 发送、按文件哈希去重与群发拦截', async () => {
+test('媒体外发：图片/文件校验、mock 发送、同媒体可再次排队与发往多个会话', async () => {
   const outsideDir = mkdtempSync(path.join(tmpdir(), 'wxbridge-media-outside-'));
   const ctx = await createTestApp({ overrides: { mediaMaxBytes: 1024 } });
   try {
@@ -56,13 +56,13 @@ test('媒体外发：图片/文件校验、mock 发送、按文件哈希去重�
     assert.equal(withCaption.some((m: { kind: string; content: string }) => m.kind === 'text' && m.content === '看这张图'), true);
 
     const duplicate = await send({ conversationId: 'wxid_media', kind: 'image', mediaPath: img, text: '换个说明' });
-    assert.equal(duplicate.statusCode, 429);
-    assert.equal(duplicate.json().error.code, 'duplicate_content');
-    const blocked = ctx.bridge.db.prepare("SELECT * FROM outbox WHERE account_id = ? AND status = 'blocked' ORDER BY rowid DESC LIMIT 1")
-      .get(account.id) as Record<string, unknown>;
-    assert.equal(blocked.kind, 'image');
-    assert.equal(blocked.media_path, realpathSync(img));
-    assert.equal(JSON.parse(String(blocked.meta_json)).media.sha256, item.meta.media.sha256);
+    assert.equal(duplicate.statusCode, 202, duplicate.body);
+    const duplicateItem = duplicate.json().outbox;
+    assert.notEqual(duplicateItem.id, item.id);
+    assert.equal(duplicateItem.kind, 'image');
+    assert.equal(duplicateItem.status, 'pending');
+    assert.equal(duplicateItem.mediaPath, realpathSync(img));
+    assert.equal(duplicateItem.meta.media.sha256, item.meta.media.sha256);
 
     assert.equal((await send({ conversationId: 'wxid_x', kind: 'image', mediaPath: outside })).json().error.code, 'media_path_not_allowed');
     assert.equal((await send({ conversationId: 'wxid_x', kind: 'image', mediaPath: note })).json().error.code, 'unsupported_image_type');
@@ -73,16 +73,13 @@ test('媒体外发：图片/文件校验、mock 发送、按文件哈希去重�
     assert.equal((await send({ conversationId: 'wxid_x', kind: 'image', text: 'x' })).statusCode, 422);
     assert.equal((await send({ conversationId: 'wxid_x', kind: 'file', mediaPath: '' })).statusCode, 422);
 
-    // 同一媒体换标题发往多个会话 → 群发守卫；前 5 个会话允许，第 6 个拦截
+    // 同一媒体换标题发往多个会话 → 全部正常入队
     const broadcastImg = path.join(ctx.config.mediaDir, 'broadcast.png');
     writeFileSync(broadcastImg, Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('broadcast-image-bytes')]));
-    for (let i = 1; i <= 5; i += 1) {
+    for (let i = 1; i <= 6; i += 1) {
       const result = await send({ conversationId: `wxid_b${i}`, kind: 'image', mediaPath: broadcastImg, text: `图${i}` });
       assert.equal(result.statusCode, 202, `send ${i}: ${result.body}`);
     }
-    const blockedBroadcast = await send({ conversationId: 'wxid_b6', kind: 'image', mediaPath: broadcastImg, text: '图6' });
-    assert.equal(blockedBroadcast.statusCode, 429);
-    assert.equal(blockedBroadcast.json().error.code, 'broadcast_pattern');
   } finally {
     rmSync(outsideDir, { recursive: true, force: true });
     await ctx.close();

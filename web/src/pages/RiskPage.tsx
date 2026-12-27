@@ -15,16 +15,14 @@ import type {
 import { useAppState } from '@/state/AppState';
 import { ActivityChart, ActivityLegend, AnimatedCount, ErrorState, LoadingBlock, NoAccountState, RiskEventList, StatusBadge } from '@/components/ui';
 import { PageActions } from '@/components/PageChrome';
-import { BeButton, BeDrawer, BeInput, BeInputNumber, BePopconfirm, BeSpin, BeSwitch, BeTooltip } from '@/components/beui';
+import { BeButton, BeDrawer, BeInput, BePopconfirm, BeSpin, BeSwitch, BeTooltip } from '@/components/beui';
 
-const BUILTIN_RULES = ['逐条串行发送', '会话独立冷却', '回复优先不补发', '风控暂停保留队列'];
+const BUILTIN_RULES = ['逐条发送', '会话冷却', '风控暂停'];
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 function cloneProtection(value: ProtectionSettings): ProtectionSettings {
   return {
     quietHours: { ...value.quietHours },
-    duplicateGuard: { ...value.duplicateGuard },
-    broadcastGuard: { ...value.broadcastGuard },
     requireMention: value.requireMention,
   };
 }
@@ -119,18 +117,6 @@ function RiskContent({ accountId }: { accountId: string }) {
       label: '夜间免打扰',
       on: protections?.quietHours.enabled,
       value: protections ? (protections.quietHours.enabled ? `${protections.quietHours.start}–${protections.quietHours.end}` : '已关闭') : '—',
-    },
-    {
-      key: 'duplicate',
-      label: '重复内容拦截',
-      on: protections?.duplicateGuard.enabled,
-      value: protections ? (protections.duplicateGuard.enabled ? `${protections.duplicateGuard.windowMinutes} 分钟` : '已关闭') : '—',
-    },
-    {
-      key: 'broadcast',
-      label: '群发与链接拦截',
-      on: protections?.broadcastGuard.enabled,
-      value: protections ? (protections.broadcastGuard.enabled ? `${protections.broadcastGuard.conversations} 个会话 / ${protections.broadcastGuard.windowMinutes} 分钟` : '已关闭') : '—',
     },
     {
       key: 'mention',
@@ -369,44 +355,6 @@ function ProtectionDrawer({
               </div>
             ) : null}
             {quietInvalid ? <div className="wb-protect-error">开始时间与结束时间不能相同</div> : null}
-          </div>
-
-          <div className="wb-protect-row">
-            <div className="wb-protect-row-head">
-              <div className="wb-protect-label">
-                <strong>重复内容拦截</strong>
-                <BeTooltip title="同一会话在时间窗内不重复发送相同内容"><InfoCircleOutlined /></BeTooltip>
-              </div>
-              <BeSwitch checked={draft.duplicateGuard.enabled} disabled={disabled} aria-label="重复内容拦截" onChange={(checked) => update((next) => { next.duplicateGuard.enabled = checked; })} />
-            </div>
-            {draft.duplicateGuard.enabled ? (
-              <div className="wb-protect-inline-fields">
-                <span>窗口</span>
-                <BeInputNumber value={draft.duplicateGuard.windowMinutes} min={1} max={1440} precision={0} disabled={disabled} aria-label="重复内容拦截窗口" onChange={(value) => update((next) => { if (typeof value === 'number') next.duplicateGuard.windowMinutes = Math.round(value); })} />
-                <span>分钟</span>
-              </div>
-            ) : null}
-          </div>
-
-          <div className="wb-protect-row">
-            <div className="wb-protect-row-head">
-              <div className="wb-protect-label">
-                <strong>群发与链接拦截</strong>
-                <BeTooltip title="相同内容或链接在时间窗内发往过多会话时拦截"><InfoCircleOutlined /></BeTooltip>
-              </div>
-              <BeSwitch checked={draft.broadcastGuard.enabled} disabled={disabled} aria-label="群发与链接拦截" onChange={(checked) => update((next) => { next.broadcastGuard.enabled = checked; })} />
-            </div>
-            {draft.broadcastGuard.enabled ? (
-              <div className="wb-protect-inline-fields">
-                <span>达到</span>
-                <BeInputNumber value={draft.broadcastGuard.conversations} min={2} max={50} precision={0} disabled={disabled} aria-label="群发会话数阈值" onChange={(value) => update((next) => { if (typeof value === 'number') next.broadcastGuard.conversations = Math.round(value); })} />
-                <span>个会话</span>
-                <span className="wb-protect-sep">/</span>
-                <span>窗口</span>
-                <BeInputNumber value={draft.broadcastGuard.windowMinutes} min={1} max={1440} precision={0} disabled={disabled} aria-label="群发拦截窗口" onChange={(value) => update((next) => { if (typeof value === 'number') next.broadcastGuard.windowMinutes = Math.round(value); })} />
-                <span>分钟</span>
-              </div>
-            ) : null}
           </div>
 
           <div className="wb-protect-row wb-protect-row-toggle">

@@ -58,11 +58,10 @@ test('端到端：外发经队列 → 节奏延迟 → 发送成功并记录消�
   }
 });
 
-test('端到端：幂等键、重复内容拦截、跨会话群发拦截', async () => {
+test('端到端：幂等键生效，相同内容可再次排队并可发往多个会话', async () => {
   const ctx = await createTestApp();
   try {
     const account = await createMockAccount(ctx, { profile: 'balanced' });
-    const t0 = ctx.clock.now();
 
     const first = await ctx.api('POST', '/api/v1/messages', { accountId: account.id, conversationId: 'wxid_idem', text: '幂等消息', idempotencyKey: 'key-1' });
     assert.equal(first.statusCode, 202);
@@ -76,43 +75,21 @@ test('端到端：幂等键、重复内容拦截、跨会话群发拦截', async
     assert.notEqual(viaHeader.json().outbox.id, first.json().outbox.id);
     assert.equal((await listOutbox(ctx, `accountId=${account.id}`)).items.filter((i: any) => i.content === '幂等消息 header').length, 1);
 
-    // 重复内容拦截（同一会话窗口内）
-    const dup1 = await ctx.api('POST', '/api/messages/send', { conversationId: 'wxid_dup', text: '重复内容' });
+    // 同会话相同内容不再被拦截，各自生成 pending 记录
+    const dup1 = await ctx.api('POST', '/api/messages/send', { conversationId: 'wxid_dup', text: '相同内容' });
     assert.equal(dup1.statusCode, 202);
-    const dup2 = await ctx.api('POST', '/api/messages/send', { conversationId: 'wxid_dup', text: '重复内容' });
-    assert.equal(dup2.statusCode, 429);
-    assert.equal(dup2.json().error.code, 'duplicate_content');
-    assert.equal(dup2.json().error.details.existingId, dup1.json().outbox.id);
-    const blockedId = dup2.json().error.details.outboxId;
-    const blocked = (await ctx.api('GET', `/api/outbox/${blockedId}`)).json().outbox;
-    assert.equal(blocked.status, 'blocked');
-    assert.equal(blocked.reason, 'duplicate_content');
-    // blocked 记录不参与“相同内容”计数，也不被调度发送
-    ctx.clock.advance(1000);
-    await tick(ctx);
-    assert.equal((await ctx.api('GET', `/api/outbox/${blockedId}`)).json().outbox.status, 'blocked');
+    const dup2 = await ctx.api('POST', '/api/messages/send', { conversationId: 'wxid_dup', text: '相同内容' });
+    assert.equal(dup2.statusCode, 202, dup2.body);
+    assert.notEqual(dup2.json().outbox.id, dup1.json().outbox.id);
+    assert.equal(dup2.json().outbox.status, 'pending');
 
-    // 群发拦截：相同内容发往第 6 个会话时被静态守卫拦截
-    ctx.clock.advance(2000); // 清理节奏
-    await tick(ctx);
-    // 先把已有 pending 发送完（幂等消息 ×2、重复内容 ×1）
-    // 注意 balanced 全局 10/分钟，此处共发送 3 条，剩余额度足够 5 条广播
-    let now = ctx.clock.now();
-    for (let i = 1; i <= 5; i += 1) {
+    // 相同文案发往多个不同会话也正常入队
+    for (let i = 1; i <= 6; i += 1) {
       const res = await ctx.api('POST', '/api/messages/send', { conversationId: `wxid_bc_${i}`, text: '统一公告' });
       assert.equal(res.statusCode, 202, `broadcast ${i}: ${res.body}`);
-      ctx.clock.set(now + 1100);
-      await tick(ctx);
-      const state = (await ctx.api('GET', `/api/outbox/${res.json().outbox.id}`)).json().outbox;
-      assert.equal(state.status, 'sent', `broadcast ${i} should be sent: ${state.reason}`);
-      now = ctx.clock.now();
     }
-    const sixth = await ctx.api('POST', '/api/messages/send', { conversationId: 'wxid_bc_6', text: '统一公告' });
-    assert.equal(sixth.statusCode, 429);
-    assert.equal(sixth.json().error.code, 'broadcast_pattern');
-    assert.equal(sixth.json().error.details.distinctConversations, 5);
-    assert.ok(sixth.json().error.details.outboxId);
-    void t0;
+    const pending = (await listOutbox(ctx, `accountId=${account.id}&status=pending&limit=100`)).items;
+    assert.equal(pending.filter((item: any) => item.content === '统一公告').length, 6);
   } finally {
     await ctx.close();
   }
