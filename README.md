@@ -151,8 +151,8 @@ Tool descriptions are concise, plain-English purpose statements. Send tools clea
 | Check | Result |
 | --- | --- |
 | Server tests | **119 / 119** passing (`npm test`) |
-| CLI tests | **28 / 28** passing (`npm run test:cli`) |
-| Native sidecar tests | **28 / 28** passing (`cd sidecars/native_core && python3 -m unittest test_sidecar.py`) |
+| CLI tests | **30 / 30** passing (`npm run test:cli`) |
+| Native sidecar tests | **30 / 30** passing (`cd sidecars/native_core && python3 -m unittest test_sidecar.py`) |
 | Type check and build | `npm run typecheck` and `npm run build` passing |
 
 Verified on a real WeChat account on macOS arm64: QR login, governed outbound sending, echo ingestion, a real private message triggering an automatic reply, CLI sends and login reuse across restarts, read-only OneBot v11 calls, image/file delivery and multimodal Agent follow-ups. Group @/command triggers, offline/reconnect/circuit-breaker/session-expiry drills, OneBot sends to a real contact and Agent replies triggered by inbound from another account remain covered by automated tests only. Steps and records are in [Real-device testing](docs/real-device-test.md).

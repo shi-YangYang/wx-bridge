@@ -3,6 +3,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { CLI_REPO_ROOT, CLI_VERSION, adminTokenFor, isRemoteCore } from './config.mjs';
 import { adminApi, pingAgent, pingCore, runCommand, sidecarHealth } from './runtime.mjs';
+import { httpJson } from './http.mjs';
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
@@ -72,6 +73,27 @@ function loopbackRemote(url) {
   }
 }
 
+async function probeCoreReadiness(config) {
+  try {
+    const { json } = await httpJson(`${config.core.url}/readyz`, { timeoutMs: 3000 });
+    return {
+      supported: true,
+      ready: json?.ready === true,
+      detail: `database=${json?.checks?.database === true} scheduler=${json?.checks?.scheduler === true}`,
+    };
+  } catch (error) {
+    if (error?.status === 503 && error.body?.checks) {
+      return {
+        supported: true,
+        ready: false,
+        detail: `database=${error.body.checks.database === true} scheduler=${error.body.checks.scheduler === true}`,
+      };
+    }
+    if (error?.status === 404 || error?.status === 401) return { supported: false, ready: false, detail: '旧版核心或 /readyz 不可匿名访问' };
+    return { supported: false, ready: false, detail: error.message };
+  }
+}
+
 /** 远程核心模式自检：只验证网络、TLS、环境令牌、核心健康/鉴权/账号与 Agent 状态，不读取本地服务状态。 */
 async function runRemoteDoctor(config, { env = process.env } = {}) {
   const checks = [];
@@ -87,6 +109,9 @@ async function runRemoteDoctor(config, { env = process.env } = {}) {
   const coreHealthy = await pingCore(config);
   add(coreHealthy ? 'pass' : 'fail', 'remote.core', '核心健康检查', coreHealthy ? `${config.core.url}/healthz 可达` : `无法连接 ${config.core.url}/healthz（检查 URL、网络与反向代理）`);
   if (!coreHealthy) return finalize(checks, 'remote');
+  const remoteReady = await probeCoreReadiness(config);
+  if (!remoteReady.supported) add('warn', 'remote.ready', '远程就绪探针', remoteReady.detail);
+  else add(remoteReady.ready ? 'pass' : 'fail', 'remote.ready', '远程就绪探针', remoteReady.ready ? `就绪（${remoteReady.detail}）` : `核心未就绪（${remoteReady.detail}）`);
 
   let accounts = null;
   try {
@@ -234,6 +259,11 @@ export async function runDoctor(config, { env = process.env } = {}) {
     }
   } else {
     add('warn', 'core.auth', '核心管理鉴权', '核心未运行，跳过管理 API 验证');
+  }
+  if (coreHealthy) {
+    const readiness = await probeCoreReadiness(config);
+    if (!readiness.supported) add('warn', 'core.ready', '核心就绪探针', readiness.detail);
+    else add(readiness.ready ? 'pass' : 'fail', 'core.ready', '核心就绪探针', readiness.ready ? `就绪（${readiness.detail}）` : `核心未就绪（${readiness.detail}）`);
   }
 
   return finalize(checks, 'local');

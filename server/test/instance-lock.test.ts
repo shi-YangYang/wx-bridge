@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -18,6 +18,7 @@ test('核心实例锁：同数据目录禁止双进程，释放后可重新获�
     writeFileSync(first.file, JSON.stringify({ pid: 999999, startedAt: Date.now() }), { mode: 0o600 });
     const second = acquireInstanceLock(dataDir, process.pid);
     assert.equal(existsSync(second.file), true);
+    assert.equal(statSync(second.file).mode & 0o777, 0o600);
     second.release();
     assert.equal(existsSync(second.file), false);
 

@@ -145,7 +145,7 @@ npm run cli -- status --json    # 监控友好的 JSON 状态
 npm run cli -- down             # 停止 CLI 管理的服务
 ```
 
-`doctor` 会检查 Node 版本、`server/dist` / `web/dist`、原生 `wx`、sidecar 脚本与 Python、配置/数据/日志目录与 600 密钥权限、绑定地址、端口可用性及核心管理鉴权；失败项返回非零退出码，警告不阻断。CLI 的 core / sidecar / native-core 日志在每次启动前按 10 MiB 轮转，保留 3 份备份。
+`doctor` 会检查 Node 版本、`server/dist` / `web/dist`、原生 `wx`、sidecar 脚本与 Python、配置/数据/日志目录与 600 密钥权限、绑定地址、端口可用性、核心管理鉴权及 `/readyz` 就绪状态（数据库/调度器）；失败项返回非零退出码，警告不阻断。CLI 的 core / sidecar / native-core 日志在每次启动前按 10 MiB 轮转，保留 3 份备份。
 
 **标准服务端环境变量**：CLI 启动核心时兼容 `WX_BRIDGE_HOST`、`WX_BRIDGE_PORT`、`WX_BRIDGE_DATA_DIR` 与 `WX_BRIDGE_ADMIN_TOKEN`；`WX_BRIDGE_CORE_PORT` 是 CLI 专用覆盖项，优先级高于 `WX_BRIDGE_PORT`。这些覆盖仅在进程内存生效，不写回 CLI 配置文件，环境令牌不落盘。若把 `WX_BRIDGE_HOST` 设为 `0.0.0.0`，CLI 自身仍以 `127.0.0.1` 访问核心；对外必须加 HTTPS 反向代理和防火墙限制。
 

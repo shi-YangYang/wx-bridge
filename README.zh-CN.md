@@ -151,8 +151,8 @@ Agent 工具描述统一使用简短英文用途说明：发送工具明确只�
 | 检查 | 结果 |
 | --- | --- |
 | 服务端测试 | **119 / 119** 通过（`npm test`） |
-| CLI 测试 | **28 / 28** 通过（`npm run test:cli`） |
-| 原生 sidecar 测试 | **28 / 28** 通过（`cd sidecars/native_core && python3 -m unittest test_sidecar.py`） |
+| CLI 测试 | **30 / 30** 通过（`npm run test:cli`） |
+| 原生 sidecar 测试 | **30 / 30** 通过（`cd sidecars/native_core && python3 -m unittest test_sidecar.py`） |
 | 类型检查与构建 | `npm run typecheck`、`npm run build` 通过 |
 
 已在 macOS arm64 的真实微信账号上验证扫码登录、受治理外发、回声入库、真实私聊触发自动回复、CLI 发送与重启复用登录、OneBot v11 只读调用、图片/文件与多模态 Agent 追问。群聊 @/命令触发、离线重连/熔断/会话失效演练、OneBot 触发真实联系人外发、另一账号入站触发 Agent 回复等仍仅由自动化覆盖。完整步骤与记录见[真实设备测试](docs/real-device-test.md)。

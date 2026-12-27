@@ -113,7 +113,7 @@ npm run cli -- down    # 停止由 CLI 启动的服务
 | `wx-bridge login [--force-qr] [--timeout 900]` | 恢复或扫码登录，并确保 sidecar、核心、账号在线；`--force-qr` 强制重新扫码。 |
 | `wx-bridge up` / `start` | 启动 wx-bridge 原生内核 daemon、sidecar、核心，并创建/更新 sidecar 账号（不重新扫码）。 |
 | `wx-bridge status [--json]` | 检查核心、原生协议、sidecar 与微信账号的在线状态，并打印 OneBot v11 HTTP/WS 地址与 Agent 启用状态；`--json` 输出供监控解析的结构化状态；全部正常退出码 0。 |
-| `wx-bridge doctor [--json]` | 服务器部署自检：Node 版本、构建产物、原生 `wx` 与 sidecar、Python、持久目录与密钥权限、核心实例锁、绑定地址、端口占用、核心管理鉴权；远程模式下检查远程 URL/TLS/令牌/核心/账号/Agent；只有失败项使退出码为 1，警告不阻断。 |
+| `wx-bridge doctor [--json]` | 服务器部署自检：Node 版本、构建产物、原生 `wx` 与 sidecar、Python、持久目录与密钥权限、核心实例锁、绑定地址、端口占用、核心管理鉴权与 `/readyz`；远程模式下检查远程 URL/TLS/令牌/核心健康与就绪/账号/Agent；只有失败项使退出码为 1，警告不阻断。 |
 | `wx-bridge serve [--interval 5000]` | 前台自愈守护：启动并持续探测三层服务，异常退出自动重启单层；SIGINT/SIGTERM 优雅停止全部；要求已完成登录扫码。 |
 | `wx-bridge systemd [选项]` | 生成 systemd 全栈服务单元（`--name`、`--user`、`--node`、`--env-file`、`--mode oneshot|serve`、`--output`、`--force`、`--json`），不直接写系统目录。 |
 | `wx-bridge onebot [--show-token] [--json]` | 查看 OneBot v11 的 HTTP API、正向 WS 地址与 Access Token 文件；`--show-token` 或 `--json` 输出 token 明文。 |
@@ -332,7 +332,7 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 ## 测试
 
 ```bash
-npm run test:cli     # 28 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置/环境变量/旧配置补全、fake 核心发送、db path、users、onebot、agent、图片/语音/视频发送、status JSON、doctor、systemd、命令锁、启动回滚、日志轮转、远程核心、重定向拒绝、serve 自愈守护、help/version）
+npm run test:cli     # 30 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置/环境变量/旧配置补全、fake 核心发送、db path、users、onebot、agent、图片/语音/视频发送、status JSON、doctor、systemd、命令锁、启动回滚、日志轮转、远程核心、重定向拒绝、serve 自愈守护、help/version）
 cd sidecars/native_core && python3 -m unittest -v test_sidecar.py   # 28 项 sidecar 测试
 npm test             # 117 项服务端测试
 npm run typecheck

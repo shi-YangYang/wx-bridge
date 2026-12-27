@@ -4,7 +4,14 @@ import { loadConfig } from './config.js';
 import { acquireInstanceLock, type InstanceLock } from './instance-lock.js';
 
 async function main(): Promise<void> {
-  const config = loadConfig();
+  let config: ReturnType<typeof loadConfig>;
+  try {
+    config = loadConfig();
+  } catch (error) {
+    console.error(`wx-bridge 配置错误：${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+    return;
+  }
   let instanceLock: InstanceLock | null = null;
   let app: Awaited<ReturnType<typeof buildApp>>['app'] | null = null;
   try {
@@ -72,4 +79,7 @@ async function main(): Promise<void> {
   }
 }
 
-void main();
+void main().catch((error) => {
+  console.error(`wx-bridge 启动失败：${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+});

@@ -143,6 +143,10 @@ function startFakeCore(config, adminToken) {
         send(200, { ok: true });
         return;
       }
+      if (request.method === 'GET' && request.url === '/readyz') {
+        send(200, { ok: true, ready: true, name: 'wx-bridge', version: '0.1.0', checks: { database: true, scheduler: true } });
+        return;
+      }
       if (request.headers.authorization !== `Bearer ${adminToken}`) {
         send(401, { error: { code: 'unauthorized', message: 'bad token' } });
         return;
@@ -710,6 +714,7 @@ test('CLI 远程核心模式：status --json / send 文本 / doctor 可用，媒
     assert.equal(doctorJson.ok, true);
     assert.equal(doctorJson.checks.find((check) => check.id === 'remote.core').status, 'pass');
     assert.equal(doctorJson.checks.find((check) => check.id === 'remote.auth').status, 'pass');
+    assert.equal(doctorJson.checks.find((check) => check.id === 'remote.ready').status, 'pass');
     assert.equal(doctorJson.checks.some((check) => check.id === 'native.wx'), false);
     assert.equal(doctorJson.checks.some((check) => check.id === 'core.lock'), false);
 
@@ -908,6 +913,59 @@ test('ensureCore：复用已有核心前校验管理令牌，不匹配时明确�
   loaded.config.core.port = fake.port;
   try {
     await assert.rejects(() => ensureCore(loaded.config), /已有服务在运行，但管理令牌不匹配/);
+  } finally {
+    await new Promise((resolve) => fake.server.close(resolve));
+  }
+});
+
+
+test('StackSupervisor.run：stop() 能打断长巡检间隔并迅速退出', async () => {
+  let probes = 0;
+  const supervisor = new StackSupervisor({
+    ensure: { agent: async () => {}, sidecar: async () => {}, core: async () => {} },
+    probe: async () => { probes += 1; return { agent: true, sidecar: true, core: true }; },
+    intervalMs: 5000,
+  });
+  const running = supervisor.run();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(probes, 1);
+  const started = Date.now();
+  supervisor.stop();
+  await running;
+  assert.ok(Date.now() - started < 1500, '停止应在巡检间隔内迅速生效');
+  assert.equal(probes, 1);
+});
+
+
+test('CLI doctor（本地）：已有核心时验证管理鉴权与 /readyz 就绪探针', async () => {
+  const { env, root } = tempEnv();
+  const loaded = loadConfig({ env, home: root, create: true });
+  const fake = await startFakeCore(loaded.config, loaded.secrets.adminToken);
+  loaded.config.core.url = `http://127.0.0.1:${fake.port}`;
+  loaded.config.core.port = fake.port;
+  saveConfig(loaded.config, loaded.paths);
+  const wxBin = path.join(root, 'fake-wx');
+  fs.writeFileSync(wxBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const agentPort = await freePort();
+  const sidecarPort = await freePort();
+  const loginPort = await freePort();
+  const doctorEnv = {
+    ...process.env,
+    ...env,
+    WX_BRIDGE_AGENT_PORT: String(agentPort),
+    WX_BRIDGE_SIDECAR_PORT: String(sidecarPort),
+    WX_BRIDGE_LOGIN_PORT: String(loginPort),
+    WX_BRIDGE_WX_BIN: wxBin,
+    WX_BRIDGE_ADMIN_PASSWORD: 'server-test-password',
+  };
+  try {
+    const result = await runCliAsync(['doctor', '--json'], doctorEnv);
+    const json = JSON.parse(result.stdout);
+    assert.equal(result.status, json.ok ? 0 : 1);
+    assert.equal(json.mode, 'local');
+    assert.equal(json.checks.find((check) => check.id === 'core.auth').status, 'pass');
+    assert.equal(json.checks.find((check) => check.id === 'core.ready').status, 'pass');
+    assert.match(json.checks.find((check) => check.id === 'core.ready').detail, /database=true scheduler=true/);
   } finally {
     await new Promise((resolve) => fake.server.close(resolve));
   }
