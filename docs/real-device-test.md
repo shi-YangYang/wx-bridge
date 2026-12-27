@@ -434,7 +434,7 @@ curl -X POST http://127.0.0.1:8789/api/v1/messages \
 ## 17. 2026-12-27 持续一小时迭代（服务端化第二阶段）：远程管理、启动回滚、实例锁与自愈守护
 
 - **配置与服务端稳健性**：`loadConfig` 对旧版/缺失字段配置自动补全（端口 1–65535 校验，损坏配置报错）；`saveConfig`/私有令牌改为同目录临时文件 + rename 原子写入，不把 `core.remote` 或环境令牌写入配置。CLI 命令 `login/up/down/serve` 使用 `<stateDir>/run/cli.lock`（O_EXCL，600）互斥，死进程遗留锁自动清理；新增配置字段补全与命令锁测试。
-- **启动清理与事务回滚**：`ensureAgent/ensureSidecar/ensureCore` 启动等待失败会停止本次新拉起的进程；`up/login/serve` 在任一后续步骤失败时通过 `rollbackStarted` 逆序停止本次新启动的服务，不影响此前已经在运行的实例；复用已有核心时先验证管理 API 鉴权，令牌不匹配明确报错而非继续。
+- **启动清理与事务回滚**：`ensureAgent/ensureSidecar/ensureCore` 启动等待失败会停止本次新拉起的进程；复用已有核心时先检查 `/readyz`，已存活但数据库/调度器未就绪会明确失败；`up/login/serve` 在任一后续步骤失败时通过 `rollbackStarted` 逆序停止本次新启动的服务，不影响此前已经在运行的实例；复用已有核心时先验证管理 API 鉴权，令牌不匹配明确报错而非继续。
 - **远程核心模式（远程 CLI 管理）**：`WX_BRIDGE_CORE_URL`（仅 http/https，不允许凭证/查询串/hash）+ `WX_BRIDGE_ADMIN_TOKEN`。远程模式下 `status [--json]`、`doctor [--json]`、`send`（文本；媒体经 `POST /api/media` Base64 上传返回 `mediaPath` 后入队）、`messages`、`users`、`rules`、`agent`、`onebot` 可用；`login/serve/up/down/db/chats/logs/systemd` 被明确拒绝。远程模式强制环境令牌，绝不读取或发送本地 `admin.token`；HTTP 客户端默认拒绝 3xx 重定向避免令牌外泄。`doctor` 本地分支增加 `/readyz` 就绪检查（数据库+调度器），远程分支检查 URL/TLS/环境令牌/`/healthz`/`/readyz`/管理鉴权/账号/Agent（不读取本地服务状态）。
 - **systemd 单元生成**：`wx-bridge systemd` 输出 `Type=oneshot`（默认，`up`/`down`）或 `--mode serve`（`Type=simple` + `Restart=on-failure`），支持 `--name/--user/--node/--env-file/--output/--force/--json`；只写指定输出路径，不直接操作系统目录。
 - **前台自愈守护 `wx-bridge serve`**：要求登录态在线后启动三层服务；`StackSupervisor` 每 `--interval`/`WX_BRIDGE_SUPERVISE_INTERVAL_MS`（200–600000ms，默认 5000）探测原生 daemon/sidecar/核心，仅对失活层先清理再重启，单层失败下轮重试，SIGINT/SIGTERM 优雅停止全部服务并释放命令锁。
@@ -445,4 +445,7 @@ curl -X POST http://127.0.0.1:8789/api/v1/messages \
   - `npm run test:cli`：**32/32** 通过（新增配置补全、systemd 生成/模式、命令锁、启动回滚、远程核心、重定向拒绝、serve/supervisor、远程 URL 安全校验、已有核心令牌不匹配测试）。saveConfig 仅屏蔽确实被环境变量覆盖的字段，保留运行时合法修改（如切换测试核心 URL）。
   - `npm test`：**119/119** 通过（新增核心实例锁测试与 `/readyz` 就绪测试，覆盖调度器未启动与数据库关闭降级）；`npm run typecheck` 通过。
   - 隔离真实核心冒烟（端口 18777、独立临时数据目录、`WX_BRIDGE_ADMIN_TOKEN` 临时值）：`/healthz` 返回 `{ok:true,name:"wx-bridge",version:"0.1.0"}`；第二核心同数据目录启动退出码 1，报“另一个 wx-bridge 核心已在使用该数据目录”；锁文件权限 600；SIGTERM 后核心退出且锁文件删除。`/readyz` 在生产调度器运行时返回 200（`checks.database=true`、`checks.scheduler=true`），测试中未启动调度器时为 503。
+  - 镜像冒烟：`docker build -t wxbridge-smoke:local .` 成功；隔离容器（临时名称、端口 18782→8787、临时管理令牌）启动后 `/readyz` 返回 200（database=true、scheduler=true），Docker `HEALTHCHECK` 状态达到 `healthy`；容器与镜像已清理。
+  - 远程 `status --json` 对接隔离真实核心（端口 18783）：`core.ok=true`、`core.ready=true`、`checks={database:true,scheduler:true}`、`auth.ok=true`、`accounts=[]`，因无在线账号按约定返回 1。
+  - systemd 单元仅通过生成器测试与 CLI `--json` 断言，未在真实 Linux systemd 宿主上 `systemctl enable --now`（环境为 macOS）；Docker 健康检查冒烟已实际执行。
   - 远程 CLI 对接隔离真实核心（端口 18778）：`doctor --json` 返回 `mode=remote`、`ok=true`、且加入 `/readyz` 后为 8 通过 1 警告 0 失败（警告为尚无微信账号）；`status --json` 返回 `core.ok=true`、`auth.ok=true`、`accounts=[]` 并按约定退出 1；无账号时 `send` 明确报错未入队；`systemd --output` 正确生成单元。未使用任何真实微信账号或凭据。
