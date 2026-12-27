@@ -16,7 +16,7 @@
   <a href="#功能">功能</a> · <a href="#架构">架构</a> · <a href="#快速开始">快速开始</a> · <a href="#模型与-agent-配置">Agent 配置</a> · <a href="#验证与边界">验证</a> · <a href="#文档">文档</a>
 </p>
 
-**wx-bridge** 是一个自托管、可审计的个人微信自动化桥接服务。它把微信传输留在轻量 sidecar 与仓库自有的原生协议内核中，把消息同步、自动回复、服务端 Agent、受治理的外发、Bot API / Webhook 和 OneBot v11 集中在同一个 Node.js 核心后面。
+**wx-bridge** 是一个自托管、可审计、可部署到自有服务器的个人微信自动化桥接服务。它把微信传输留在轻量 sidecar 与仓库自有的原生协议内核中，把消息同步、自动回复、服务端 Agent、受治理的外发、Bot API / Webhook 和 OneBot v11 集中在同一个 Node.js 核心后面。
 
 > 非官方项目，与腾讯 / 微信无关。请仅用于你本人有权管理的账号，并遵守适用法律与平台规则。
 
@@ -28,7 +28,7 @@
 - **社交扩展** — 联系人、标签、好友申请、朋友圈和群组的完整链路，包含行动白名单、`social_actions` 审计/幂等、SSE 实时刷新、朋友圈瀑布流与媒体预览、群组设置弹窗等。结果未知的远端写操作不会盲目重试。
 - **管理控制台** — React 19 + Ant Design 单页应用，深墨靛蓝侧栏与冷白全幅画布，细线分区、无卡片载体。包含概览、消息、发送队列、账号、社交四页，以及设置下的 API Key、Agent 设置、回复管理和风控中心。发送队列按图片/表情/文件等实际格式预览；风控中心只保留夜间免打扰与群聊回复需 @ 两个可配置保护项。
 - **开放接入** — `/api/v1` Bot API（Bearer 令牌、幂等键）、`message.inbound` / `risk.triggered` Webhook（HMAC-SHA256、退避重试），以及内置 OneBot v11 兼容网关（HTTP API、正向/反向 WebSocket）。
-- **本地优先** — Node.js 24 + TypeScript + Fastify 5 + 内置 `node:sqlite`（WAL、外键、迁移 v17）。消息、规则、队列、Agent 会话、用户画像/记忆、Webhook 和社交审计都保存在本地；原生内核与登录态位于 XDG 私有目录。
+- **自托管与数据本地化** — Node.js 24 + TypeScript + Fastify 5 + 内置 `node:sqlite`（WAL、外键、迁移 v17）。消息、规则、队列、Agent 会话、用户画像/记忆、Webhook 和社交审计都保存在自托管的 SQLite 数据库中；原生内核与登录态位于服务器上的 XDG 私有目录。
 
 ## 架构
 
@@ -55,47 +55,31 @@ CLI / 控制台 / Bot API / OneBot v11 / Webhook
 | `web/` | React 管理控制台；生产环境由核心直接托管 `web/dist` |
 | `sidecars/native_core/` | Python 标准库 sidecar，实现 Sidecar Protocol 并对接原生内核 |
 | `native-core/` | 自有 Rust 原生协议内核（产品 `wx-bridge-native`），含协议、daemon 与 `wx` CLI |
-| `cli/` | `wx-bridge` 终端工具：登录、启停、发送、消息、用户、规则、Agent 与日志 |
+| `cli/` | 面向服务器的 `wx-bridge` 终端主入口：登录、启停三层服务、发送、消息、用户、规则、Agent 与日志 |
 | `scripts/` | 原生内核构建、演示环境与 sidecar 冒烟脚本 |
 
 发送路径唯一：适配器只负责传输，路由只做校验与调用服务，业务状态、限流判定与写入分别由领域服务、`SendGovernor` 和 SQLite 仓储负责。完整设计见[架构说明](docs/architecture.md)。
 
 ## 快速开始
 
-需要 Node.js ≥ 24 与 npm。真实微信能力还需要 Python 3 与自行编译的 Rust 原生内核（目前已在 macOS arm64 验证）。
+需要 Node.js ≥ 24 与 npm。真实微信能力还需要 Python 3 与自行编译的 Rust 原生内核（目前已在 macOS arm64 验证）。核心与 CLI 均按**服务端部署**设计，默认只监听 `127.0.0.1`，可直接运行在无桌面界面的服务器上。
 
-### 演示环境
+### 标准启动命令（与 AGENTS.md 一致）
 
-```bash
-npm install
-npm run build
-npm run demo         # 临时数据目录 + 模拟账号，不连接微信
-```
-
-### 开发 / 生产
-
-```bash
-npm install
-npm run dev          # 核心 http://127.0.0.1:8787 + Vite 控制台 http://127.0.0.1:5173
-
-npm run build
-npm start            # 生产模式，核心同时托管控制台
-```
-
-首次启动会自动生成管理令牌并写入 `<dataDir>/admin-token.txt`（权限 0600）。控制台默认管理密码为 `1234`（`WX_BRIDGE_ADMIN_PASSWORD`），API/CLI 使用管理令牌。
-
-### 连接真实微信（CLI）
+| 场景 | 命令 |
+| --- | --- |
+| 本地开发 | `npm install` → `npm run dev`（核心 :8787 + Vite 控制台 :5173） |
+| 服务器 / 生产 | `npm install` → `npm run build` → `npm start`（核心 :8787，同时托管 `web/dist`） |
+| 演示环境 | `npm install` → `npm run build` → `npm run demo`（临时数据 + 模拟账号，不连微信） |
+| 检查 | `npm test`、`npm run typecheck` |
 
 ```bash
 npm install
 npm run build
-bash scripts/build-native-core.sh     # 需要 Rust ≥1.93.1、cmake；从仓库源码编译安装
-npm run cli -- login                  # 首次扫码登录，保存设备信任
-npm run cli -- status                 # 核心 / 原生内核 / sidecar / 账号状态
-npm run cli -- down && npm run cli -- up   # 后续重启复用已保存登录态
+npm start            # node server/dist/index.js，默认 http://127.0.0.1:8787
 ```
 
-CLI 配置、登录态与运行状态分别位于 `~/.config/wx-bridge`、`~/.local/share/wx-bridge` 与 `~/.local/state/wx-bridge`。常用命令包括 `send`、`messages`、`chats`、`users`、`rules`、`logs`、`db`、`agent` 和 `onebot`，详见 [CLI 文档](cli/README.md)。
+首次启动会自动生成管理令牌并写入 `<dataDir>/admin-token.txt`（权限 0600）。控制台默认管理密码为 `1234`（`WX_BRIDGE_ADMIN_PASSWORD`），API/CLI 使用管理令牌。服务端常用环境变量：`WX_BRIDGE_HOST`（默认 `127.0.0.1`）、`WX_BRIDGE_PORT`（默认 `8787`）、`WX_BRIDGE_DATA_DIR`（默认 `./data`）、`WX_BRIDGE_ADMIN_TOKEN`、`WX_BRIDGE_TZ`。生产部署建议使用 systemd 或 Docker，并放在 HTTPS 反向代理之后，详见[部署与运维](docs/deployment.md)。
 
 ### Docker
 
@@ -104,7 +88,31 @@ docker compose up -d --build
 docker compose exec wx-bridge cat /data/admin-token.txt
 ```
 
-Docker 只运行核心与管理控制台；原生内核 daemon 和 CLI 运行在宿主机上。sidecar 连接与反向代理、systemd、备份恢复等内容见[部署与运维](docs/deployment.md)。
+Docker 只运行核心与管理控制台；原生内核 daemon、sidecar 和 CLI 运行在宿主机上。跨机连接 sidecar 时只使用私有网络，并启用 sidecar API Key/TLS。
+
+### 服务器 CLI 全栈（真实微信）
+
+CLI 与核心按服务端运行方式开发：在运行原生内核和 sidecar 的同一台服务器上通过 SSH 使用，不需要本机桌面浏览器。CLI 调度的是同一份 `server/dist` 核心，并额外编排原生 daemon、sidecar 与账号；CLI 默认核心端口为 `8789`（`WX_BRIDGE_CORE_PORT`），独立 `npm start` 默认端口为 `8787`。两种入口不要同时启动，也不要共用同一数据目录。
+
+```bash
+# 以下命令在服务器仓库根目录执行
+npm install
+npm run build
+bash scripts/build-native-core.sh     # 需要 Rust ≥1.93.1、cmake；从仓库源码编译安装
+npm run cli -- login                  # 首次扫码，并启动原生 daemon / sidecar / 核心
+npm run cli -- status                 # 查看三层服务与微信账号状态
+npm run cli -- up                     # 服务器重启后启用全部服务，复用已保存登录态
+npm run cli -- down                   # 停止 CLI 管理的服务
+```
+
+**无桌面服务器的扫码登录**：登录页只监听 `127.0.0.1:18992`。可在本地终端建立 SSH 端口转发后打开登录页，或直接读取服务器上保存的二维码图片：
+
+```bash
+ssh -N -L 18992:127.0.0.1:18992 user@server   # 本地执行，然后打开 http://127.0.0.1:18992
+scp user@server:~/.local/state/wx-bridge/login/qr.png ./   # 或复制二维码图片到本地
+```
+
+不要把 `18990`（原生内核）、`18991`（sidecar）或 `18992`（登录页）暴露到公网。CLI 配置、登录态与运行状态位于服务器上的 `~/.config/wx-bridge`、`~/.local/share/wx-bridge` 与 `~/.local/state/wx-bridge`；长期运行建议由 systemd 等进程管理器调用 `npm run cli -- up`。常用命令包括 `send`、`messages`、`chats`、`users`、`rules`、`logs`、`db`、`agent` 和 `onebot`，详见 [CLI 文档](cli/README.md)。
 
 ## 模型与 Agent 配置
 

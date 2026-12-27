@@ -410,3 +410,12 @@ curl -X POST http://127.0.0.1:8789/api/v1/messages \
   - 默认系统提示同步精简为 5 条：自动回复当前会话、主动外发仅入队不重发、群聊遵守 @、不泄露/不编造、只操作工作目录文件；不再把所有工具清单塞进系统提示，交由工具 description 自解释。
   - 新增 `server/test/agent-tool-descriptions.test.ts`，校验 33 个工具名称齐全、顶层/参数描述非空且长度受限、无内部术语、无短窗口配额文案、发送工具以 Queue 开头。`/api/agent/tools` 当前返回 32 个已启用工具（bash 默认关闭），jargon 检查 0，maxDesc 439。
 - **最终验证与资源**：类型检查通过；服务端 **117/117** 测试通过（删除 1 个内容守卫测试、扩展/重写旧断言并新增工具描述测试）。前端构建资源：`index-DkYteR7B.js` / `index-DCJfLoLm.css`。
+
+
+## 15. 2026-12-27 启动命令对齐 AGENTS.md 与 CLI/核心服务端部署说明
+
+- README 中英文版快速开始改为与 `AGENTS.md` 一致的标准命令：`npm install`、`npm run dev`、`npm run build`、`npm start`、`npm run demo`、`npm test`、`npm run typecheck`；明确 `npm start` 是核心 + 控制台的标准生产启动命令，默认 `127.0.0.1:8787`，`web/dist` 由核心托管。
+- 将 CLI 与核心定位为服务端部署：在无桌面 Linux / macOS 服务器上通过 SSH 使用，不依赖本机浏览器或桌面 GUI。CLI 全栈（`npm run cli -- login/up`）在服务器本机编排原生 daemon、sidecar 与同一份 `server/dist` 核心，默认核心端口 `8789`、XDG 数据目录；与独立 `npm start`（`:8787`、`./data`）二选一，不并行、不共用数据目录。
+- 补充服务器无桌面扫码步骤：登录页仅监听 `127.0.0.1:18992`，通过 `ssh -N -L 18992:127.0.0.1:18992 user@server` 转发到本地浏览器，或复制服务器 `~/.local/state/wx-bridge/login/qr.png`；不暴露 `18990/18991/18992` 到公网，核心只经 HTTPS 反向代理对外。
+- 同步更新 `AGENTS.md`（加入服务器 CLI 命令、服务端开发与网络边界约束）、`cli/README.md`（服务器部署、无桌面扫码、更新测试基线为 117/13/28）与 `docs/deployment.md`（第 5 节服务器 CLI 管理、端口差异与扫码说明）。
+- 验证：README 中英文相对链接检查均无缺失，`git diff --check` 通过；本轮只改文档与开发约束，无运行时代码变更，沿用最近一次 117/117 服务端、13/13 CLI、28/28 sidecar 测试结果。

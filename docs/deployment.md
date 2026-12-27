@@ -78,7 +78,7 @@ npm run dev           # 服务端 tsx watch :8787 + Vite :5173（代理 /api 到
 - 演示环境：`npm run build && npm run demo`（默认使用 `.demo-data/`，会清空并重建，仅本地演示）。
 - 测试：
   ```bash
-  npm test                            # 服务端 node:test（46 项）
+  npm test                            # 服务端 node:test（117 项）
   npm run typecheck                   # server + web
   npm run test:cli                                               # CLI 单元与 fake-core 集成测试
   cd sidecars/native_core && python3 -m unittest -v test_sidecar.py   # 原生协议 sidecar 单元测试
@@ -130,19 +130,23 @@ server {
 
 > Cookie 在生产环境中默认不加 `Secure` 属性（为兼容本机 HTTP 使用）；对外暴露时请确保仅通过 HTTPS 访问，或在反向代理上补上 `Secure`（可在代理层重写 Set-Cookie）。管理端请求使用同源 Cookie，`trustProxy` 已开启。
 
-## 5. sidecar 网络与 CLI 管理
+## 5. sidecar 网络与 CLI 管理（服务器部署）
 
-默认由 CLI 在本机拉起三层本地服务：wx-bridge 原生内核 daemon（`127.0.0.1:18990`）、
-native_core sidecar（`127.0.0.1:18991`，Bearer API Key）与 wx-bridge 核心（`127.0.0.1:8789`）。
+CLI 与核心按服务端部署开发：在运行原生内核与 sidecar 的同一台服务器上通过 SSH 使用，不依赖桌面 GUI。CLI 自动拉起三层服务：wx-bridge 原生内核 daemon（`127.0.0.1:18990`）、native_core sidecar（`127.0.0.1:18991`，Bearer API Key）与 wx-bridge 核心（`127.0.0.1:8789`）。
+
+独立启动核心 + 控制台时使用 AGENTS.md 的标准命令 `npm install`、`npm run build`、`npm start`（默认 `:8787`、数据目录 `./data`）；CLI 全栈使用 `npm run cli -- login/up`（默认 `:8789`、XDG 数据目录）。两种入口选择其一，不要同时运行两套核心或共用同一数据目录。
 
 ```bash
-npm run cli -- login     # 首次扫码；之后复用保存的设备信任
-npm run cli -- up        # 启动本地服务
+# 以下命令在服务器仓库根目录执行
+npm run cli -- login     # 首次扫码并拉起三层服务；之后复用保存的设备信任
+npm run cli -- up        # 服务器重启后启动全部服务
 npm run cli -- status    # 检查三层在线与账号状态
 npm run cli -- down      # 停止 CLI 管理的服务
 ```
 
-- **同机（推荐）**：保持 `127.0.0.1` 绑定；CLI 自动生成并保存 600 权限 token，sidecar 通过 `--api-key-file` 读取密钥。
+**服务器上的扫码登录**：一次性登录页只监听 `127.0.0.1:18992`。在本地终端执行 `ssh -N -L 18992:127.0.0.1:18992 user@server` 后打开 `http://127.0.0.1:18992`；或直接复制服务器上的 `~/.local/state/wx-bridge/login/qr.png` 到本地。不要把登录页、sidecar 或原生内核端口暴露到公网。
+
+- **同机（推荐）**：CLI 与 sidecar、原生 daemon 部署在同一台服务器并保持 `127.0.0.1` 绑定；CLI 自动生成并保存 600 权限 token，sidecar 通过 `--api-key-file` 读取密钥。对外只经 HTTPS 反向代理暴露核心（独立 `npm start` 默认 `:8787`；CLI 全栈默认 `:8789`）。
 - **跨机 / 远程**：核心经过 HTTP + SSE 连接 sidecar；若必须跨机，只通过 Tailscale/WireGuard 等私有网络并启用 sidecar API Key / TLS 反向代理，不要暴露到公网。
 - sidecar 参数与手动启动方式见 [`sidecars/native_core/README.md`](../sidecars/native_core/README.md)；登录态与数据路径见 [cli/README.md](../cli/README.md)。
 

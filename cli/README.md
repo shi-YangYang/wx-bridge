@@ -1,11 +1,11 @@
 # wx-bridge CLI
 
-`wx-bridge` 是 wx-bridge 的终端主入口：用一个命令完成扫码登录、保存登录态、启动本地原生协议栈、发消息、看消息、管理自动回复规则和查看日志。
+`wx-bridge` 是 wx-bridge 的终端主入口，按**服务端部署**开发：在无桌面界面的 Linux / macOS 服务器上通过 SSH 完成扫码登录、保存登录态、启动原生协议栈、发消息、看消息、管理规则和查看日志。
 
-核心服务（Fastify + SQLite，负责 outbox、SendGovernor、规则与消息存储）继续作为本地后台引擎运行；默认不需要打开浏览器控制台。所有**外发**仍必须经过 outbox → Governor → sidecar → wx-bridge 原生内核协议。
+核心服务（Fastify + SQLite，负责 outbox、SendGovernor、规则与消息存储）与 CLI 部署在同一台服务器上，默认不需要打开桌面浏览器。所有**外发**仍必须经过 outbox → Governor → sidecar → wx-bridge 原生内核协议。
 
 ```text
-wx-bridge CLI
+wx-bridge CLI（服务器）
   ├─ 管理 HTTP API ──▶ wx-bridge core (127.0.0.1:8789)  ← outbox / Governor / SQLite
   ├─ /health + /api/* ─▶ native_core_sidecar.py (127.0.0.1:18991)
   └─ wx CLI ─────────▶ wx-bridge 原生内核 `wx serve` (127.0.0.1:18990) ──▶ 微信
@@ -29,14 +29,41 @@ npm run cli -- status
 
 `npm run cli -- <命令>` 等价于 `node cli/bin/wx-bridge.mjs <命令>`；执行 `npm install` 后也可以使用 `npx wx-bridge <命令>`（workspace bin 链接）。
 
+## 服务器部署
+
+CLI 与核心同机运行在服务器上，默认只监听回环地址；不需要桌面 GUI 或本机浏览器。开发/生产也可使用仓库 AGENTS.md 中的标准命令 `npm install`、`npm run build`、`npm start` 单独启动核心与控制台（核心默认 `:8787`，数据目录默认 `./data`）。CLI 全栈会额外拉起原生 daemon 与 sidecar，默认核心端口为 `:8789`，数据与登录态保存在服务器上的 XDG 目录；两种入口不要同时启动或共用同一数据目录。
+
+```bash
+# 在服务器仓库根目录执行
+npm install
+npm run build
+bash scripts/build-native-core.sh
+npm run cli -- login    # 首次扫码，并拉起原生 daemon / sidecar / 核心
+npm run cli -- status
+npm run cli -- up       # 服务器重启后复用已保存设备信任
+npm run cli -- down
+```
+
+**无桌面服务器扫码**：登录页仅监听 `127.0.0.1:18992`，不会直接暴露到公网。
+
+```bash
+# 本地终端建立 SSH 转发，然后在本地浏览器打开 http://127.0.0.1:18992
+ssh -N -L 18992:127.0.0.1:18992 user@server
+
+# 或直接把服务器生成的二维码图片复制到本地
+scp user@server:~/.local/state/wx-bridge/login/qr.png ./
+```
+
+长期运行建议由 systemd 等进程管理器在服务器上执行 `npm run cli -- up`，停止时执行 `npm run cli -- down`。核心管理端口需要远程访问时，只通过 HTTPS 反向代理暴露核心端口（CLI 全栈默认 `:8789`），不要暴露 `18990`（原生内核）、`18991`（sidecar）或 `18992`（登录页）。完整部署与代理说明见 [docs/deployment.md](../docs/deployment.md)。
+
 ### 登录与“保存”
 
 `wx-bridge login` 的行为：
 
 1. 需要时启动 wx-bridge 原生内核协议 daemon；
 2. 先尝试用已保存的设备登录状态恢复（`saved-device`，不要求扫码）；
-3. 如果没有可用登录态，则启动一次性本机登录页并打印 URL，调用 `wx auth login --strategy qr` 展示二维码：
-   - 登录页只监听 `127.0.0.1`，本次扫码期间可刷新/收藏书签；
+3. 如果没有可用登录态，则启动一次性登录页并打印 URL，调用 `wx auth login --strategy qr` 展示二维码：
+   - 登录页只监听 `127.0.0.1`；在服务器上通过上面的 SSH 端口转发或复制二维码图片完成扫码，本次扫码期间可刷新/收藏书签；
    - 二维码 PNG 保存到配置的登录目录（默认 `~/.local/state/wx-bridge/login/qr.png`，自动刷新时生成 `qr-1.png` 等）；
    - 手机确认后，wx-bridge 原生内核会把设备信任与账号数据保存到 `~/.local/share/wx-bridge/native-core/data`；
 4. 启动 sidecar 与核心服务（若尚未运行）；
@@ -45,7 +72,7 @@ npm run cli -- status
 之后直接运行：
 
 ```bash
-npm run cli -- up      # 启动全部本地服务，复用已保存登录态，不重新扫码
+npm run cli -- up      # 启动全部服务，复用已保存登录态，不重新扫码
 npm run cli -- status
 npm run cli -- down    # 停止由 CLI 启动的服务
 ```
@@ -107,7 +134,7 @@ npm run cli -- rules add ping ping "pong from wx-bridge（{{time}}）" --scope p
 npm run cli -- logs sidecar --follow
 ```
 
-`send` 的实际发送时间由 wx-bridge 的 Governor 决定（拟人延迟、配额、免打扰时段、重复/群发守卫等）；默认最多等待 30 秒，可用 `--no-wait` 只入队不等待。
+`send` 的实际发送时间由 wx-bridge 的 Governor 决定（拟人延迟、频率与间隔、免打扰时段、风控暂停等）；默认最多等待 30 秒，可用 `--no-wait` 只入队不等待。
 
 ## 身份模型：wxid 是主键，昵称只是辅助
 
@@ -274,8 +301,8 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 
 ```bash
 npm run test:cli     # 13 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置、fake 核心发送、db path、users、onebot、agent、图片/语音/视频发送、help/version）
-cd sidecars/native_core && python3 -m unittest -v test_sidecar.py   # 18 项 sidecar 测试
-npm test             # 94 项服务端测试（apply_patch、wx 工具、Agent 全媒体入站/历史图片/多模态、消息自身回声乱序去重、本机多账号扫码登录编排、视频 Range 预览、Agent 全局自动回复开关与全聊天默认接入、表情包 sticker 入站/外发与协议工具、引用/文件/合并聊天记录映射与文件下载、Agent role 标记、按会话回复策略（单会话覆盖/批量/规则回退）、引用/提及、会话状态/群成员/撤回、系统通知与自然小时概览序列、runs API、文本格式化/分段、媒体与 caption 独立入队、哈希/签名守卫、Base64 上传、sidecar 媒体请求、OneBot 混排/多图/语音/视频/文件段/远程 URL SSRF 防护、v6→v13 迁移、仅名称本地多账号建号、独立 wx alias/端口/sidecar 扫码登录、视频预览与 Range、稳定 requestId 重试测试）
+cd sidecars/native_core && python3 -m unittest -v test_sidecar.py   # 28 项 sidecar 测试
+npm test             # 117 项服务端测试
 npm run typecheck
 ```
 

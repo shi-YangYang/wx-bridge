@@ -16,7 +16,7 @@ English | [简体中文](README.zh-CN.md)
   <a href="#features">Features</a> · <a href="#architecture">Architecture</a> · <a href="#quick-start">Quick start</a> · <a href="#model-and-agent-configuration">Agent setup</a> · <a href="#verification-and-limits">Verification</a> · <a href="#documentation">Documentation</a>
 </p>
 
-**wx-bridge** is a self-hosted, auditable bridge for a personal WeChat account. WeChat transport stays inside a small sidecar and an in-repo native protocol kernel, while sync, automatic replies, a server-side Agent, governed outbound sending, Bot API / webhooks and OneBot v11 sit behind one Node.js core.
+**wx-bridge** is a self-hosted, auditable bridge for a personal WeChat account that runs on your own server. WeChat transport stays inside a small sidecar and an in-repo native protocol kernel, while sync, automatic replies, a server-side Agent, governed outbound sending, Bot API / webhooks and OneBot v11 sit behind one Node.js core.
 
 > Unofficial project, not affiliated with Tencent or WeChat. Use it only for accounts you are authorized to manage and in compliance with applicable laws and platform rules.
 
@@ -28,7 +28,7 @@ English | [简体中文](README.zh-CN.md)
 - **Social extensions** — end-to-end contacts, labels, friend requests, Moments and groups, with explicit action allowlists, `social_actions` auditing/idempotency, SSE refreshes, a Moments masonry feed and media viewer, and focused group settings dialogs. Remote writes with uncertain outcomes are never blindly retried.
 - **Management console** — React 19 + Ant Design SPA with a deep indigo sidebar and full-bleed cool white canvas, separated by fine rules instead of card containers. Includes Overview, Messages, Outbox, Accounts, the four Social pages, and API Key, Agent Settings, Reply Management and Risk Center under Settings. Outbox previews messages in their actual image/sticker/file format; Risk Center keeps only quiet hours and "group replies require @" as configurable protections.
 - **Open integrations** — `/api/v1` Bot API (bearer tokens, idempotency keys), `message.inbound` / `risk.triggered` webhooks (HMAC-SHA256, backoff retries), and a built-in OneBot v11 gateway (HTTP API, forward/reverse WebSocket).
-- **Local-first storage** — Node.js 24 + TypeScript + Fastify 5 + built-in `node:sqlite` (WAL, foreign keys, schema v17). Messages, rules, queues, Agent sessions, user profiles/memories, webhooks and social audit logs stay local; the native kernel and login state live in private XDG directories.
+- **Self-hosted, local data ownership** — Node.js 24 + TypeScript + Fastify 5 + built-in `node:sqlite` (WAL, foreign keys, schema v17). Messages, rules, queues, Agent sessions, user profiles/memories, webhooks and social audit logs live in your self-hosted SQLite database; the native kernel and login state live in private XDG directories on the server.
 
 ## Architecture
 
@@ -55,47 +55,31 @@ CLI / console / Bot API / OneBot v11 / webhooks
 | `web/` | React management console; production serves `web/dist` from the core |
 | `sidecars/native_core/` | Python stdlib sidecar implementing Sidecar Protocol against the native kernel |
 | `native-core/` | In-repo Rust protocol kernel (`wx-bridge-native`): protocol, daemon and `wx` CLI |
-| `cli/` | `wx-bridge` terminal tool for login, process control, sends, messages, users, rules, Agent and logs |
+| `cli/` | Server-oriented `wx-bridge` terminal entry: login, three-service process control, sends, messages, users, rules, Agent and logs |
 | `scripts/` | Native kernel build, demo environment and sidecar smoke scripts |
 
 There is only one send path: adapters only transport, routes only validate input and call services, and domain state, pacing decisions and writes belong to their own services, `SendGovernor` and SQLite repositories. See [Architecture](docs/architecture.md) for the full design.
 
 ## Quick start
 
-Requires Node.js ≥ 24 and npm. Real WeChat use also needs Python 3 and the locally built Rust native kernel (verified on macOS arm64).
+Requires Node.js ≥ 24 and npm. Real WeChat use also needs Python 3 and the locally built Rust native kernel (verified on macOS arm64). Both the core and CLI are designed for **server deployment**: services bind to `127.0.0.1` by default and run on a headless server.
 
-### Demo
+### Standard commands (aligned with AGENTS.md)
 
-```bash
-npm install
-npm run build
-npm run demo         # temporary data directory + mock account, no WeChat connection
-```
-
-### Development / production
-
-```bash
-npm install
-npm run dev          # core http://127.0.0.1:8787 + Vite console http://127.0.0.1:5173
-
-npm run build
-npm start            # production; the core also serves the console
-```
-
-The first start generates an admin token at `<dataDir>/admin-token.txt` (mode 0600). The console's default admin password is `1234` (`WX_BRIDGE_ADMIN_PASSWORD`); API and CLI calls use the admin token.
-
-### Real WeChat via CLI
+| Scenario | Commands |
+| --- | --- |
+| Local development | `npm install` → `npm run dev` (core :8787 + Vite console :5173) |
+| Server / production | `npm install` → `npm run build` → `npm start` (core :8787, serves `web/dist`) |
+| Demo | `npm install` → `npm run build` → `npm run demo` (temporary data + mock account, no WeChat) |
+| Checks | `npm test`, `npm run typecheck` |
 
 ```bash
 npm install
 npm run build
-bash scripts/build-native-core.sh     # requires Rust >= 1.93.1 and cmake; builds from in-repo source
-npm run cli -- login                  # first QR login; device trust is saved
-npm run cli -- status                 # core / native kernel / sidecar / account status
-npm run cli -- down && npm run cli -- up   # later restarts reuse the saved login
+npm start            # node server/dist/index.js, default http://127.0.0.1:8787
 ```
 
-CLI configuration, login state and runtime state live under `~/.config/wx-bridge`, `~/.local/share/wx-bridge` and `~/.local/state/wx-bridge`. Common commands include `send`, `messages`, `chats`, `users`, `rules`, `logs`, `db`, `agent` and `onebot`; see the [CLI guide](cli/README.md).
+The first start generates an admin token at `<dataDir>/admin-token.txt` (mode 0600). The console's default admin password is `1234` (`WX_BRIDGE_ADMIN_PASSWORD`); API and CLI calls use the admin token. Common server variables: `WX_BRIDGE_HOST` (default `127.0.0.1`), `WX_BRIDGE_PORT` (default `8787`), `WX_BRIDGE_DATA_DIR` (default `./data`), `WX_BRIDGE_ADMIN_TOKEN`, `WX_BRIDGE_TZ`. For production use systemd or Docker behind an HTTPS reverse proxy; see [Deployment](docs/deployment.md).
 
 ### Docker
 
@@ -104,7 +88,31 @@ docker compose up -d --build
 docker compose exec wx-bridge cat /data/admin-token.txt
 ```
 
-Docker runs the core and management console only; the native kernel daemon and CLI stay on the host. See [Deployment](docs/deployment.md) for sidecar networking, reverse proxies, systemd and backup/restore.
+Docker runs the core and management console only; the native kernel daemon, sidecar and CLI stay on the host. Cross-host sidecar connections must stay on a private network with the sidecar API key/TLS enabled.
+
+### Server CLI stack (real WeChat)
+
+The CLI and core are designed as server-side software: run them on the same server as the native kernel and sidecar, managed over SSH with no desktop browser required. The CLI launches the same `server/dist` core while also orchestrating the native daemon, sidecar and account. Its default core port is `8789` (`WX_BRIDGE_CORE_PORT`), while standalone `npm start` defaults to `8787`. Use one entry point at a time and do not share the same data directory.
+
+```bash
+# Run from the repository root on the server
+npm install
+npm run build
+bash scripts/build-native-core.sh     # requires Rust >= 1.93.1 and cmake; builds from in-repo source
+npm run cli -- login                  # first QR login; starts native daemon, sidecar and core
+npm run cli -- status                 # check all three services and the WeChat account
+npm run cli -- up                     # restart everything after a reboot; reuses saved login
+npm run cli -- down                   # stop CLI-managed services
+```
+
+**Headless QR login:** the login page only listens on `127.0.0.1:18992`. Either forward it over SSH from your workstation, or copy the saved QR image from the server:
+
+```bash
+ssh -N -L 18992:127.0.0.1:18992 user@server   # run locally, then open http://127.0.0.1:18992
+scp user@server:~/.local/state/wx-bridge/login/qr.png ./   # or copy the QR image locally
+```
+
+Never expose `18990` (native kernel), `18991` (sidecar) or `18992` (login page) to the public internet. CLI configuration, login state and runtime state live on the server under `~/.config/wx-bridge`, `~/.local/share/wx-bridge` and `~/.local/state/wx-bridge`; for long-running deployments have systemd or another process manager run `npm run cli -- up`. Common commands include `send`, `messages`, `chats`, `users`, `rules`, `logs`, `db`, `agent` and `onebot`; see the [CLI guide](cli/README.md).
 
 ## Model and Agent configuration
 
