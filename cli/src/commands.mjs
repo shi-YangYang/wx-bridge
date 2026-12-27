@@ -260,7 +260,7 @@ async function qrLogin(config, flags) {
   out('需要手机微信扫码登录：');
   out(`  登录页：${page.url}  （本次登录期间可刷新/保存书签，登录结束自动关闭）`);
   out(`  二维码图片：${path.join(loginDir, 'qr.png')}（失效后自动刷新为 qr-1.png 等）`);
-  out('确认登录后本机将保存设备信任，之后 `wx-bridge up` 不需要重复扫码。');
+  out('确认登录后服务器将保存设备信任，之后 `wx-bridge up` 不需要重复扫码。');
   out('');
   const timeoutSeconds = Math.min(900, Math.max(30, Number(flags.timeout || 900)));
   const child = spawn(
@@ -471,7 +471,7 @@ async function cmdStatus(config, flags = {}) {
     );
   }
   if (!coreOk || !agentOk || !online || !sidecarOk) {
-    out('提示：`wx-bridge up` 启动本地服务；`wx-bridge login` 扫码登录（已有登录态时会自动复用）。');
+    out('提示：`wx-bridge up` 启动服务；`wx-bridge login` 扫码登录（已有登录态时会自动复用）。');
     return 1;
   }
   return accountOk ? 0 : 1;
