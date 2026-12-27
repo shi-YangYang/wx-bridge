@@ -332,7 +332,7 @@ wx-bridge 的业务数据全部保存在我们自己的 SQLite 数据库
 ## 测试
 
 ```bash
-npm run test:cli     # 31 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置/环境变量/旧配置补全、fake 核心发送、db path、users、onebot、agent、图片/语音/视频发送、status JSON、doctor、systemd、命令锁、启动回滚、日志轮转、远程核心、重定向拒绝、serve 自愈守护、help/version）
+npm run test:cli     # 32 项 CLI 测试（参数解析、wxid/用户显示格式、私有配置/环境变量/旧配置补全、fake 核心发送、db path、users、onebot、agent、图片/语音/视频发送、status JSON、doctor、systemd、命令锁、启动回滚、日志轮转、远程核心、重定向拒绝、serve 自愈守护、help/version）
 cd sidecars/native_core && python3 -m unittest -v test_sidecar.py   # 28 项 sidecar 测试
 npm test             # 119 项服务端测试
 npm run typecheck

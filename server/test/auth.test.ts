@@ -154,6 +154,14 @@ test('就绪探针 /readyz：匿名可访问；调度器运行且数据库可查
     assert.equal(body.checks.database, true);
     assert.equal(body.checks.scheduler, true);
     assert.match(String(response.headers['cache-control']), /no-store/);
+
+    // 数据库不可查询时即使调度器仍标记运行也必须返回 503（就绪探针失败）。
+    ready.bridge.db.close();
+    const failed = await ready.app.inject({ method: 'GET', url: '/readyz' });
+    assert.equal(failed.statusCode, 503);
+    assert.equal(failed.json().ready, false);
+    assert.equal(failed.json().checks.database, false);
+    assert.equal(failed.json().checks.scheduler, true);
   } finally {
     await ready.close();
   }

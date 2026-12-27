@@ -442,7 +442,7 @@ curl -X POST http://127.0.0.1:8789/api/v1/messages \
 - **核心就绪探针 `/readyz`**：新增匿名只读就绪端点，与 `/healthz` 存活探针分离；Dockerfile `HEALTHCHECK` 与 `status --json` 的 `core.ready`/`core.checks` 均已接入（旧核心无端点时 `ready=null` 不误判），`doctor` 本地/远程分支亦检查该探针；仅当 `SELECT 1` 数据库可查且发送调度器 `started` 时返回 200，否则 503；响应仅 `{ok, ready, name, version, uptimeSec, checks:{database, scheduler}}`，不含账号、令牌或队列。调度器新增 `started` getter。
 - **核心实例锁与优雅退出**：`server/src/instance-lock.ts` 在 `<dataDir>/wx-bridge.lock` 用 O_EXCL + PID 写入保证同一数据目录只允许一个核心进程，死进程遗留锁自动清理；启动/构建失败释放锁；SIGINT/SIGTERM 关闭 app 后释放锁，15s 超时强制退出；`doctor` 本地分支报告核心实例锁状态（活跃/陈旧/未持有），远程分支不检查本地锁。
 - **验证（已执行）**：
-  - `npm run test:cli`：**31/31** 通过（新增配置补全、systemd 生成/模式、命令锁、启动回滚、远程核心、重定向拒绝、serve/supervisor、远程 URL 安全校验、已有核心令牌不匹配测试）。saveConfig 仅屏蔽确实被环境变量覆盖的字段，保留运行时合法修改（如切换测试核心 URL）。
-  - `npm test`：**119/119** 通过（新增核心实例锁与 `/readyz` 测试）；`npm run typecheck` 通过。
+  - `npm run test:cli`：**32/32** 通过（新增配置补全、systemd 生成/模式、命令锁、启动回滚、远程核心、重定向拒绝、serve/supervisor、远程 URL 安全校验、已有核心令牌不匹配测试）。saveConfig 仅屏蔽确实被环境变量覆盖的字段，保留运行时合法修改（如切换测试核心 URL）。
+  - `npm test`：**119/119** 通过（新增核心实例锁测试与 `/readyz` 就绪测试，覆盖调度器未启动与数据库关闭降级）；`npm run typecheck` 通过。
   - 隔离真实核心冒烟（端口 18777、独立临时数据目录、`WX_BRIDGE_ADMIN_TOKEN` 临时值）：`/healthz` 返回 `{ok:true,name:"wx-bridge",version:"0.1.0"}`；第二核心同数据目录启动退出码 1，报“另一个 wx-bridge 核心已在使用该数据目录”；锁文件权限 600；SIGTERM 后核心退出且锁文件删除。`/readyz` 在生产调度器运行时返回 200（`checks.database=true`、`checks.scheduler=true`），测试中未启动调度器时为 503。
   - 远程 CLI 对接隔离真实核心（端口 18778）：`doctor --json` 返回 `mode=remote`、`ok=true`、且加入 `/readyz` 后为 8 通过 1 警告 0 失败（警告为尚无微信账号）；`status --json` 返回 `core.ok=true`、`auth.ok=true`、`accounts=[]` 并按约定退出 1；无账号时 `send` 明确报错未入队；`systemd --output` 正确生成单元。未使用任何真实微信账号或凭据。

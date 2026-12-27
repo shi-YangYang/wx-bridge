@@ -120,7 +120,7 @@ test('loadConfig：在私有目录创建配置和 600 secret，重复加载保�
   assert.equal(second.secrets.sidecarKey, first.secrets.sidecarKey);
 });
 
-function startFakeCore(config, adminToken) {
+function startFakeCore(config, adminToken, options = {}) {
   const calls = [];
   const server = http.createServer((request, response) => {
     const chunks = [];
@@ -144,7 +144,11 @@ function startFakeCore(config, adminToken) {
         return;
       }
       if (request.method === 'GET' && request.url === '/readyz') {
-        send(200, { ok: true, ready: true, name: 'wx-bridge', version: '0.1.0', checks: { database: true, scheduler: true } });
+        if (options.ready === false) {
+          send(503, { ok: false, ready: false, name: 'wx-bridge', version: '0.1.0', checks: { database: true, scheduler: false } });
+        } else {
+          send(200, { ok: true, ready: true, name: 'wx-bridge', version: '0.1.0', checks: { database: true, scheduler: true } });
+        }
         return;
       }
       if (request.headers.authorization !== `Bearer ${adminToken}`) {
@@ -998,5 +1002,26 @@ test('rotateActiveLogFile：运行中日志 copytruncate 轮转，原文件保�
     assert.equal(fs.readFileSync(logFile, 'utf8'), 'small');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+
+test('CLI status --json：核心存活但 /readyz 未就绪（调度器停止）时返回 1 并标记 core.ready=false', async () => {
+  const { env, root } = tempEnv();
+  const loaded = loadConfig({ env, home: root, create: true });
+  const fake = await startFakeCore(loaded.config, loaded.secrets.adminToken, { ready: false });
+  loaded.config.core.url = `http://127.0.0.1:${fake.port}`;
+  loaded.config.core.port = fake.port;
+  saveConfig(loaded.config, loaded.paths);
+  try {
+    const result = await runCliAsync(['status', '--json'], { ...process.env, ...env });
+    assert.equal(result.status, 1);
+    const json = JSON.parse(result.stdout);
+    assert.equal(json.core.ok, true);
+    assert.equal(json.core.ready, false);
+    assert.deepEqual(json.core.checks, { database: true, scheduler: false });
+    assert.equal(json.ok, false);
+  } finally {
+    await new Promise((resolve) => fake.server.close(resolve));
   }
 });

@@ -151,7 +151,7 @@ Agent 工具描述统一使用简短英文用途说明：发送工具明确只�
 | 检查 | 结果 |
 | --- | --- |
 | 服务端测试 | **119 / 119** 通过（`npm test`） |
-| CLI 测试 | **31 / 31** 通过（`npm run test:cli`） |
+| CLI 测试 | **32 / 32** 通过（`npm run test:cli`） |
 | 原生 sidecar 测试 | **28 / 28** 通过（`cd sidecars/native_core && python3 -m unittest test_sidecar.py`） |
 | 类型检查与构建 | `npm run typecheck`、`npm run build` 通过 |
 
