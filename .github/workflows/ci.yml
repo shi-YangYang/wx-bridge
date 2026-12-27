@@ -14,11 +14,23 @@ concurrency:
 
 jobs:
   node:
-    name: Node tests, typecheck and build
+    name: Node / ${{ matrix.name }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     env:
       CI: "true"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Server tests
+            command: npm test
+          - name: CLI tests
+            command: npm run test:cli
+          - name: Typecheck
+            command: npm run typecheck
+          - name: Build
+            command: npm run build
     steps:
       - uses: actions/checkout@v4
 
@@ -30,17 +42,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run server tests
-        run: npm test
-
-      - name: Run CLI tests
-        run: npm run test:cli
-
-      - name: Typecheck server and web
-        run: npm run typecheck
-
-      - name: Build web and server
-        run: npm run build
+      - name: ${{ matrix.name }}
+        run: ${{ matrix.command }}
 
   python-sidecar:
     name: Native sidecar tests
