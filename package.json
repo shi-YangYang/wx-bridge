@@ -15,11 +15,9 @@
   ],
   "scripts": {
     "cli": "node cli/bin/wx-bridge.mjs",
-    "dev": "concurrently -k -n server,web -c green,cyan \"npm run dev -w server\" \"npm run dev -w web\"",
-    "dev:server": "npm run dev -w server",
-    "dev:web": "npm run dev -w web",
+    "dev": "node scripts/dev.mjs",
     "build": "npm run build -w web && npm run build -w server",
-    "start": "node server/dist/index.js",
+    "start": "node scripts/start-guard.mjs",
     "test": "npm test -w server",
     "test:cli": "npm test -w cli",
     "test:all": "npm test && npm run test:cli",

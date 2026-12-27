@@ -248,7 +248,7 @@ async function requireCoreReachable(config) {
   if (isRemoteCore(config)) {
     throw new Error(`无法连接远程核心：${config.core.url}（检查 WX_BRIDGE_CORE_URL、网络与 HTTPS 反向代理）`);
   }
-  throw new Error('wx-bridge 核心未运行，请先运行 `wx-bridge up`。');
+  throw new Error('wx-bridge 核心未运行，请先在仓库根目录运行 `npm run dev`。');
 }
 
 function remoteOnebotInfo(config) {
@@ -360,10 +360,10 @@ async function qrLogin(config, flags) {
     getStatus: () => getAuthStatus(config),
   });
   out('');
-  out('需要手机微信扫码登录：');
+  out('需要手机微信扫码登录（统一入口 npm run dev 会自动调用此流程）：');
   out(`  登录页：${page.url}  （本次登录期间可刷新/保存书签，登录结束自动关闭）`);
   out(`  二维码图片：${path.join(loginDir, 'qr.png')}（失效后自动刷新为 qr-1.png 等）`);
-  out('确认登录后服务器将保存设备信任，之后 `wx-bridge up` 不需要重复扫码。');
+  out('确认登录后服务器将保存设备信任，之后 `npm run dev` 不需要重复扫码。');
   out('');
   const timeoutSeconds = Math.min(900, Math.max(30, Number(flags.timeout || 900)));
   const child = spawn(
@@ -451,6 +451,11 @@ async function cmdLogin(config, flags) {
     track(await ensureAgent(config), config.agent.pidFile, '原生协议 daemon');
     await ensureAgentSlot(config);
     let status = await getAuthStatus(config);
+    // 原生 daemon 启动后会先处于 reconnecting 并异步恢复保存的 profile/设备信任；
+    // 必须先给它一个短暂窗口，否则会过早触发 saved-device(no_usable_saved_trust) 并误弹扫码。
+    if (!isOnlineStatus(status) && !flags['force-qr'] && !flags['no-saved']) {
+      status = (await waitForAuth(config, 6000)) || status;
+    }
     if (!isOnlineStatus(status) && !flags['force-qr'] && !flags['no-saved']) {
       out('尝试恢复已保存的设备登录状态…');
       const result = await wxJson(config, ['auth', 'login', '--strategy', 'saved-device', '--no-qr', '--timeout', '45'], {
@@ -470,7 +475,7 @@ async function cmdLogin(config, flags) {
     out(`  wx-bridge 核心：${config.core.url}`);
     out(`  微信账号：${accountDisplayName(account)}${account.wxid ? ` (${account.wxid})` : ''}`);
     out(`  sidecar：${config.sidecar.url}`);
-    out(`  登录状态已保存在：${config.agent.dataDir}（下次 wx-bridge up 自动复用）`);
+    out(`  登录状态已保存在：${config.agent.dataDir}（下次 npm run dev 自动复用）`);
     return 0;
   } catch (error) {
     if (started.length > 0) {
@@ -503,7 +508,7 @@ async function cmdUp(config) {
     if (isOnlineStatus(status)) {
       account = await ensureBridgeAccount(config);
     } else {
-      out('微信当前未登录：请运行 `wx-bridge login` 扫码（保存的登录态失效时才会需要扫码）。');
+      out('微信当前未登录：请运行 `npm run dev` 完成扫码（保存的登录态失效时才会需要扫码）。');
     }
     out('');
     printStatus({
@@ -714,7 +719,7 @@ async function cmdStatus(config, flags = {}) {
     return 1;
   }
   if (!coreOk || !agentOk || !online || !sidecarOk) {
-    out('提示：`wx-bridge up` 启动服务；`wx-bridge login` 扫码登录（已有登录态时会自动复用）。');
+    out('提示：在仓库根目录运行 `npm run dev` 启动统一全栈（已有登录态会自动复用）。');
     return 1;
   }
   return accountOk ? 0 : 1;
@@ -823,7 +828,7 @@ async function cmdSend(config, positionals, flags) {
   }
   await requireCoreReachable(config);
   const account = await findBridgeAccount(config);
-  if (!account) throw new Error(isRemoteCore(config) ? '远程核心没有找到已接入的微信账号，请在服务器侧完成登录/启动。' : '没有找到已接入的微信账号，请先运行 `wx-bridge up` 或 `wx-bridge login`。');
+  if (!account) throw new Error(isRemoteCore(config) ? '远程核心没有找到已接入的微信账号，请在服务器侧完成登录/启动。' : '没有找到已接入的微信账号，请先在仓库根目录运行 `npm run dev`。');
   const idempotencyKey =
     flags['idempotency-key'] && flags['idempotency-key'] !== true
       ? String(flags['idempotency-key'])
@@ -1023,7 +1028,7 @@ async function cmdDb(config, positionals) {
     return 0;
   }
   if (action !== 'info') throw new Error('用法：wx-bridge db [path|info]');
-  if (!fs.existsSync(file)) throw new Error(`数据库不存在：${file}（先运行 wx-bridge up）`);
+  if (!fs.existsSync(file)) throw new Error(`数据库不存在：${file}（请先运行 npm run dev）`);
   let db;
   try {
     db = new DatabaseSync(file, { readOnly: true });
@@ -1302,6 +1307,8 @@ async function cmdLogs(config, positionals, flags) {
 
 function printHelp() {
   out(`wx-bridge CLI ${CLI_VERSION} — 原生微信个人机器人桥
+
+统一启动入口：在仓库根目录运行 npm run dev（自动构建 web+server、复用/完成登录，并启动原生 daemon、sidecar、核心 :8789 与 Vite :5173）；login/up/down/serve 为其底层管理命令。
 
 用法：wx-bridge <命令> [选项]
 
