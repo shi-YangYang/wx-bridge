@@ -257,7 +257,7 @@ function AgentSettingsContent() {
                     ) : null}
                   </BeFlex>
                   <BeFlex className="wb-prompt-template-row" align="center" wrap="wrap" gap={7}>
-                    <BeText as="span" className="wb-form-hint">内置模板</BeText>
+                    <BeText as="span" className="wb-form-hint">场景模板</BeText>
                     {AGENT_PROMPT_TEMPLATES.map((template) => (
                       <BeTooltip key={template.id} title={template.description}>
                         <BeButton
@@ -271,7 +271,7 @@ function AgentSettingsContent() {
                       </BeTooltip>
                     ))}
                   </BeFlex>
-                  <BeText as="span" className="wb-form-hint">留空使用默认提示词；选择模板会替换当前内容，保存后生效。</BeText>
+                  <BeText as="span" className="wb-form-hint">留空使用默认提示词；选择场景模板会替换当前内容，保存后生效。</BeText>
                   <BeTextArea
                     id="wb-agent-system-prompt"
                     className="wb-agent-prompt-input"
