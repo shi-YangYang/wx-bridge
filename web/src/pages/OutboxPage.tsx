@@ -11,6 +11,7 @@ import { useImagePreview } from '@/components/ImagePreview';
 import { useAppState } from '@/state/AppState';
 import { EmptyState, ErrorState, LoadingBlock, NoAccountState } from '@/components/ui';
 import { PageActions } from '@/components/PageChrome';
+import { OutboxRichContent } from '@/components/OutboxRichContent';
 import { BeButton, BeFileInput, BeInput, BeLink, BeModal, BePanel, BePopconfirm, BeRow, BeSegmented, BeStack, BeTag, BeText, BeTitle, BeTooltip } from '@/components/beui';
 
 type FilterKey = 'all' | OutboxDisplayStatus;
@@ -402,9 +403,8 @@ function OutboxContent({ accountId }: { accountId: string }) {
       >
         {detailItem ? (
           <BeStack gap={14} className="wb-outbox-detail">
-            <BePanel className="wb-outbox-detail-content">
-              <BeText as="span" type="secondary">完整内容</BeText>
-              <BeText as="p" className="wb-outbox-detail-fulltext">{detailItem.content || '（无文本内容）'}</BeText>
+            <BePanel className="wb-outbox-detail-content wb-outbox-detail-rich">
+              <OutboxRichContent key={detailItem.id} item={detailItem} />
             </BePanel>
             <BeStack gap={8}>
               <BeRow justify="space-between" gap={14} align="flex-start">
@@ -425,10 +425,6 @@ function OutboxContent({ accountId }: { accountId: string }) {
                   <BeTag bordered={false}>{SOURCE_LABEL[detailItem.source]}</BeTag>
                 </BeRow>
               </BeRow>
-              <BeRow justify="space-between" gap={14} align="flex-start">
-                <BeText type="secondary">创建时间</BeText>
-                <BeText>{formatDateTime(detailItem.createdAt, true)}</BeText>
-              </BeRow>
               {detailItem.sentAt ? (
                 <BeRow justify="space-between" gap={14} align="flex-start">
                   <BeText type="secondary">发送时间</BeText>
@@ -441,10 +437,6 @@ function OutboxContent({ accountId }: { accountId: string }) {
                   <BeText>{formatDateTime(detailItem.nextAttemptAt, true)}</BeText>
                 </BeRow>
               ) : null}
-              <BeRow justify="space-between" gap={14} align="flex-start">
-                <BeText type="secondary">尝试次数</BeText>
-                <BeText>{detailItem.attempts}</BeText>
-              </BeRow>
               {detailItem.lastError ? (
                 <BeRow justify="space-between" gap={14} align="flex-start">
                   <BeText type="secondary">最近错误</BeText>
@@ -452,14 +444,6 @@ function OutboxContent({ accountId }: { accountId: string }) {
                 </BeRow>
               ) : null}
             </BeStack>
-            {detailItem.mediaPath ? (
-              <BeRow gap={8} align="center" wrap="wrap">
-                {detailItem.kind === 'file' ? <BeLink href={`/api/outbox/${encodeURIComponent(detailItem.id)}/file`}>下载文件</BeLink> : null}
-                {detailItem.kind === 'image' ? (
-                  <BeButton onClick={() => { const target = detailItem; setDetailItem(null); openImage(`/api/outbox/${encodeURIComponent(target.id)}/media`, '图片预览'); }}>查看图片预览</BeButton>
-                ) : null}
-              </BeRow>
-            ) : null}
           </BeStack>
         ) : null}
       </BeModal>

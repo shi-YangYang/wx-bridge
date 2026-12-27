@@ -47,19 +47,54 @@ export function registerMediaRoutes(app: FastifyInstance, bridge: Bridge): void 
     '.gif': 'image/gif',
     '.webp': 'image/webp',
   };
-  /** 管理端图片预览：按 outbox 记录读取已入队媒体，重定向前重新校验目录/类型/大小。 */
+  const audioMime: Record<string, string> = {
+    '.silk': 'audio/silk',
+    '.amr': 'audio/amr',
+    '.mp3': 'audio/mpeg',
+    '.wav': 'audio/wav',
+    '.m4a': 'audio/mp4',
+    '.ogg': 'audio/ogg',
+  };
+  /**
+   * 管理端发送记录媒体预览：图片/视频/语音读取 outbox 归档的受控媒体，重新校验目录/类型/大小。
+   * 视频与语音支持 HTTP Range，供发送详情内联播放器使用；不对文件附件开放（文件走 /file 下载）。
+   */
   app.get('/api/outbox/:id/media', async (request, reply) => {
     const { id } = request.params as { id: string };
     const item = bridge.outbox.get(id);
-    if (item.kind !== 'image' || !item.mediaPath) throw notFound('outbox_media_not_found', '该发送记录没有可预览的图片');
+    if (!item || !item.mediaPath || (item.kind !== 'image' && item.kind !== 'video' && item.kind !== 'voice')) {
+      throw notFound('outbox_media_not_found', '该发送记录没有可预览的媒体');
+    }
     const media = resolveSendableMedia(
       item.mediaPath,
-      'image',
+      item.kind,
       [bridge.config.agentWorkspace, bridge.config.mediaDir],
       bridge.config.mediaMaxBytes,
     );
+    const ext = path.extname(media.name).toLowerCase();
+    const contentType = item.kind === 'image'
+      ? (imageMime[ext] ?? 'application/octet-stream')
+      : item.kind === 'video'
+        ? 'video/mp4'
+        : (audioMime[ext] ?? 'application/octet-stream');
     reply.header('Cache-Control', 'private, max-age=60');
-    reply.type(imageMime[path.extname(media.name).toLowerCase()] ?? 'application/octet-stream');
+    reply.type(contentType);
+    if (item.kind === 'image') {
+      return reply.send(fs.createReadStream(media.path));
+    }
+    reply.header('Accept-Ranges', 'bytes');
+    const range = parseByteRange(request.headers.range, media.size);
+    if (range === 'invalid') {
+      reply.code(416).header('Content-Range', `bytes */${media.size}`);
+      return reply.send();
+    }
+    if (range) {
+      reply.code(206);
+      reply.header('Content-Range', `bytes ${range.start}-${range.end}/${media.size}`);
+      reply.header('Content-Length', String(range.end - range.start + 1));
+      return reply.send(fs.createReadStream(media.path, { start: range.start, end: range.end }));
+    }
+    reply.header('Content-Length', String(media.size));
     return reply.send(fs.createReadStream(media.path));
   });
 
