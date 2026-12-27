@@ -155,7 +155,7 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 - **Bot API**：`/api/v1/*` 额外接受 `Authorization: Bearer wxbr_…`。令牌只在创建时返回明文，数据库保存 SHA-256 哈希与前 8 位前缀（`wxbr_` + 3 位）；删除立即失效；`last_used_at` 记录最近使用时间。管理会话同样可调用 `/api/v1/*`。
 - **OneBot v11**：`/onebot/v11/*`、`/<action>` 与 `/onebot/v11/ws` 独立使用 OneBot Access Token（`WX_BRIDGE_ONEBOT_TOKEN`；CLI 自动生成 `onebot.token`，未配置时回退 `ADMIN_TOKEN`），支持 `Authorization: Bearer/Token`、`X-Access-Token`、`?access_token=`。动作仍调用 `OutboxService.enqueue`，没有新的发送旁路。
 - **sidecar**：核心向 sidecar 出示账号配置里的 `apiKey`（Bearer）。核心不开放给 sidecar 的入站端口，攻击面只在本机/内网发起的出站连接。
-- **未认证可访问**：仅 `GET /healthz`（兼容别名 `GET /api/healthz`）、`POST /api/auth/login` 以及静态资源；`/api/auth/session` 与 `/api/auth/logout` 同样要求已认证（匿名返回 401，前端把 `session` 的 401 视为未登录）。
+- **未认证可访问**：仅 `GET /healthz`（兼容别名 `GET /api/healthz`）、`GET /readyz`、`POST /api/auth/login` 以及静态资源；`/api/auth/session` 与 `/api/auth/logout` 同样要求已认证（匿名返回 401，前端把 `session` 的 401 视为未登录）。
 - **凭证不落日志**：启动日志只打印 `admin-token.txt` 的路径；SSE 事件不含 Bot 令牌明文；Webhook 列表接口仅管理端可读（含签名密钥，用于复制与验签）。
 - **SSRF 说明**：Webhook URL 与 sidecar 地址由已认证的管理员配置，属于可信管理面；仍建议不要把管理令牌暴露到公网。
 
@@ -168,7 +168,8 @@ SendScheduler.tick → autoResumeDue → completeResume(online?, 'auto') → wak
 | `POST /api/auth/login` `{token}` | 登录并设置会话 Cookie（唯一匿名的 `/api/auth/*` 端点） |
 | `POST /api/auth/logout` | 清除 Cookie（需已认证） |
 | `GET /api/auth/session` | `{authenticated: true}`（需已认证；未认证 401） |
-| `GET /healthz`、`GET /api/healthz` | 健康检查（无需认证，互为别名） |
+| `GET /healthz`、`GET /api/healthz` | 存活检查（无需认证，互为别名） |
+| `GET /readyz` | 就绪检查（无需认证、只读）：数据库可查且发送调度器运行中返回 200，否则 503；仅返回 `ok/ready/name/version/uptimeSec/checks{database,scheduler}`，不泄露账号/队列/令牌 |
 | `GET /api/overview` | 全局概览、版本、时区、功能开关 |
 | `GET/POST /api/accounts`、`GET/PATCH/DELETE /api/accounts/:id` | 账号列表/创建/详情/更新（名称、适配器配置、养号起始时间）/删除（停止适配器并级联清理）。本机 CLI 模式（核心由 `ensureCore` 注入本机 sidecar 与 `wx`/sidecar 启动配置）下，`POST /api/accounts` 可只提交 `{name}`：核心为账号分配独立 `wx` alias、空闲端口与 sidecar 进程，并在 `<dataDir>/local-accounts.json` 记录注册表，支持多个本机账号；删除账号时停止对应 sidecar 并清理注册表/二维码目录 |
 | `GET /api/onboarding` | 本机 onboarding 状态：`local.available`、`local.canAdd`、`local.accountIds`（不返回地址/密钥） |

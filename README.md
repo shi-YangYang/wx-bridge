@@ -150,7 +150,7 @@ Tool descriptions are concise, plain-English purpose statements. Send tools clea
 
 | Check | Result |
 | --- | --- |
-| Server tests | **118 / 118** passing (`npm test`) |
+| Server tests | **119 / 119** passing (`npm test`) |
 | CLI tests | **28 / 28** passing (`npm run test:cli`) |
 | Native sidecar tests | **28 / 28** passing (`cd sidecars/native_core && python3 -m unittest test_sidecar.py`) |
 | Type check and build | `npm run typecheck` and `npm run build` passing |

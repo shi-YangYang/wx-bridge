@@ -37,7 +37,7 @@ export WX_BRIDGE_DATA_DIR=./data
 npm start            # node server/dist/index.js，托管 web/dist 与 /api
 ```
 
-首次启动会生成 `data/admin-token.txt`（权限 0600），日志会打印该文件路径。Web 控制台默认管理密码为 `1234`（`WX_BRIDGE_ADMIN_PASSWORD` 可覆盖）；API/CLI 使用管理令牌。健康检查为 `GET /healthz`（兼容别名 `GET /api/healthz`），匿名可用；`POST /api/auth/login` 是唯一匿名的 `/api/auth/*` 端点，接受 `{password}` 或 `{token}`。
+首次启动会生成 `data/admin-token.txt`（权限 0600），日志会打印该文件路径。Web 控制台默认管理密码为 `1234`（`WX_BRIDGE_ADMIN_PASSWORD` 可覆盖）；API/CLI 使用管理令牌。存活检查为 `GET /healthz`（兼容别名 `GET /api/healthz`），匿名可用；就绪检查为 `GET /readyz`（匿名只读，数据库可查且发送调度器运行中返回 200，否则 503，仅含数据库/调度器布尔状态、版本与运行秒数，不含账号或令牌）。`POST /api/auth/login` 是唯一匿名的 `/api/auth/*` 端点，接受 `{password}` 或 `{token}`。
 
 ### systemd 单元示例（Linux）
 
@@ -244,7 +244,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now wx-bridge
 
 ## 9. 上线安全检查清单
 
-- [ ] `curl -s http://127.0.0.1:8787/healthz` 返回 `{"ok":true,...}`；匿名访问 `/api/accounts`、`/api/auth/session` 返回 401。
+- [ ] `curl -s http://127.0.0.1:8787/healthz` 返回 `{"ok":true,...}`；`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/readyz` 返回 200；匿名访问 `/api/accounts`、`/api/auth/session` 返回 401。
 - [ ] API/CLI 管理令牌为高强度随机值（未使用示例/默认值），仅通过安全渠道分发；Web 管理密码未在非本机环境沿用默认 `1234`。
 - [ ] 核心服务默认只监听 `127.0.0.1` 或私有网络；公网访问经 HTTPS 反向代理并限制来源 IP。
 - [ ] sidecar 设置 `--api-key`，仅在可信网络可达；不用时关闭 sidecar。
