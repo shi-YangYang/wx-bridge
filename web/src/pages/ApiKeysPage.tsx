@@ -9,8 +9,9 @@ import { api, errorMessage } from '@/lib/api';
 import type { AgentApiKeysResponse, AgentApiProfile, AgentModelInfo, AgentSettingsResponse, ApiConnectionResult } from '@/lib/types';
 import {
   BeButton, BeDivider, BeFlex, BeIconButton, BeInput, BePanel, BePasswordInput, BePopconfirm, BeRow,
-  BeSelect, BeStack, BeTag, BeText, BeTitle,
+  BeSelect, BeStack, BeTag, BeText,
 } from '@/components/beui';
+import { PageActions } from '@/components/PageChrome';
 import { ErrorState, LoadingBlock } from '@/components/ui';
 
 interface SubscriptionPreset {
@@ -290,10 +291,9 @@ export function ApiKeysPage() {
   const hasReasoningModels = models.some((model) => model.reasoning);
 
   return (
-    <BeStack className="wb-apikey-page" gap={16}>
-      <BeFlex className="wb-apikey-top" justify="space-between" align="center" wrap="wrap" gap={10}>
-        <BeTitle className="wb-apikey-title">API Key 配置</BeTitle>
-        <BeFlex align="center" wrap="wrap" gap={8}>
+    <>
+      <PageActions>
+        <BeFlex className="wb-apikey-top-actions" align="center" gap={8}>
           {profiles.length > 0 ? (
             <BeSelect
               className="wb-apikey-saved-select"
@@ -311,14 +311,9 @@ export function ApiKeysPage() {
           ) : null}
           <BeButton icon={<PlusOutlined />} onClick={() => startPreset(DEFAULT_PRESET)}>新增</BeButton>
         </BeFlex>
-      </BeFlex>
-
+      </PageActions>
+    <BeStack className="wb-apikey-page" gap={0}>
       <BePanel className="wb-apikey-card">
-        <BeFlex className="wb-apikey-card-head" justify="space-between" align="center" wrap="wrap" gap={8}>
-          <BeTitle className="wb-apikey-card-title">{isNew ? '添加 API' : '编辑 API'}</BeTitle>
-          {editingProfile?.active ? <BeTag color="success">当前使用</BeTag> : null}
-        </BeFlex>
-
         <BeStack className="wb-apikey-presets" gap={8}>
           <BeFlex gap={8} wrap="wrap">
             {PRESETS.map((preset) => (
@@ -439,10 +434,11 @@ export function ApiKeysPage() {
       </BePanel>
 
       <BePanel className="wb-apikey-card wb-apikey-models-card">
-        <BeFlex className="wb-apikey-card-head" justify="space-between" align="center" wrap="wrap" gap={8}>
-          <BeTitle className="wb-apikey-card-title">模型与思考强度</BeTitle>
-          {fetchingModels ? <BeTag color="processing">获取中…</BeTag> : hasReasoningModels ? <BeTag color="purple">思考强度已自动读取</BeTag> : null}
-        </BeFlex>
+        {fetchingModels || hasReasoningModels ? (
+          <BeFlex className="wb-apikey-models-status" justify="flex-end" gap={6} wrap="wrap">
+            {fetchingModels ? <BeTag color="processing">获取中…</BeTag> : hasReasoningModels ? <BeTag color="purple">思考强度已自动读取</BeTag> : null}
+          </BeFlex>
+        ) : null}
 
         <BeFlex className="wb-apikey-select-row" gap={10} align="flex-end" wrap="wrap">
           <BeStack className="wb-apikey-field wb-apikey-field-grow" gap={5}>
@@ -525,5 +521,6 @@ export function ApiKeysPage() {
         )}
       </BePanel>
     </BeStack>
+    </>
   );
 }

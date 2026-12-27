@@ -6753,3 +6753,44 @@ body {
   .wb-apikey-page .wb-apikey-model-search.ant-input-affix-wrapper { max-width: none; }
   .wb-apikey-page .wb-apikey-model-list { max-height: 340px; }
 }
+
+/* ============================================================
+   API Key 4.0：无页内 title、无卡片载体，全幅细线分区（对齐消息页）
+   ============================================================ */
+.wb-apikey-top-actions { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.wb-apikey-top-actions .wb-apikey-saved-select { width: 220px; max-width: 100%; }
+.wb-apikey-page {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+.wb-apikey-page .wb-apikey-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  max-width: none;
+  padding: 22px 30px 24px;
+  border: 0;
+  border-bottom: 1px solid var(--wb-line);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.wb-apikey-page .wb-apikey-card:last-child { border-bottom: 0; }
+.wb-apikey-page .wb-apikey-card > * { width: 100%; max-width: 1000px; }
+.wb-apikey-page .wb-apikey-presets { margin-top: 0; }
+.wb-apikey-page .wb-apikey-models-card { gap: 13px; }
+.wb-apikey-page .wb-apikey-models-status { width: 100%; max-width: 1000px; margin-bottom: -2px; }
+.wb-apikey-page .wb-apikey-models-status .ant-tag { margin-inline-end: 0; }
+.wb-apikey-page .wb-apikey-models-empty { min-height: 82px; }
+
+@media (max-width: 760px) {
+  .wb-apikey-top-actions .wb-apikey-saved-select { width: 150px; }
+  .wb-apikey-page .wb-apikey-card { padding: 18px 14px 20px; gap: 12px; }
+  .wb-apikey-page .wb-apikey-models-card { gap: 11px; }
+  .wb-apikey-page .wb-apikey-models-empty { min-height: 68px; }
+  .wb-apikey-top-actions { flex-wrap: wrap; justify-content: flex-end; }
+}
