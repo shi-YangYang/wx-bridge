@@ -37,7 +37,7 @@ export WX_BRIDGE_DATA_DIR=./data
 npm start            # node server/dist/index.js，托管 web/dist 与 /api
 ```
 
-首次启动会生成 `data/admin-token.txt`（权限 0600），日志会打印该文件路径。Web 控制台默认管理密码为 `1234`（`WX_BRIDGE_ADMIN_PASSWORD` 可覆盖）；API/CLI 使用管理令牌。存活检查为 `GET /healthz`（兼容别名 `GET /api/healthz`），匿名可用；就绪检查为 `GET /readyz`（匿名只读，数据库可查且发送调度器运行中返回 200，否则 503，仅含数据库/调度器布尔状态、版本与运行秒数，不含账号或令牌）。`POST /api/auth/login` 是唯一匿名的 `/api/auth/*` 端点，接受 `{password}` 或 `{token}`。
+首次启动会生成 `data/admin-token.txt`（权限 0600），日志会打印该文件路径。Web 控制台默认管理密码为 `1234`（`WX_BRIDGE_ADMIN_PASSWORD` 可覆盖）；API/CLI 使用管理令牌。存活检查为 `GET /healthz`（兼容别名 `GET /api/healthz`），匿名可用；就绪检查为 `GET /readyz`（匿名只读，数据库可查且发送调度器运行中返回 200，否则 503，仅含数据库/调度器布尔状态、版本与运行秒数，不含账号或令牌）。`POST /api/auth/login` 是唯一匿名的 `/api/auth/*` 端点，接受 `{password}` 或 `{token}`。镜像的 `HEALTHCHECK` 使用 `/readyz`，调度器未启动或数据库异常时容器会标记为不健康。
 
 ### systemd 单元示例（Linux）
 
@@ -185,6 +185,8 @@ sudo systemctl daemon-reload && sudo systemctl enable --now wx-bridge
 
 环境文件应保存 `WX_BRIDGE_AGENT_API_KEY`、`WX_BRIDGE_ADMIN_PASSWORD` 等敏感变量并保持 600 权限，不提交到仓库。
 
+`status --json` 的 `core.ready`/`core.checks` 读取 `/readyz`（旧版核心无该端点时为 `null`，不误判失败）；核心存活但就绪失败时 status 返回 1 并提示数据库/调度器问题。
+
 **自愈模式（可选）**：`npm run cli -- systemd --mode serve --output ./wx-bridge.service` 生成 `Type=simple` + `ExecStart=… serve` + `Restart=on-failure` 的单元。`serve` 在前台持锁运行，每 5s（`--interval` / `WX_BRIDGE_SUPERVISE_INTERVAL_MS`，200–600000ms）探测三层服务，仅清理并重启失活的一层，单次失败下一轮重试；系统停止服务时收到 SIGTERM 会按 `sidecar → 核心 → 原生 daemon` 优雅停止。首次启用前必须先 `wx-bridge login` 保存登录态；如果尚未登录，`serve` 会启动失败并回滚本次新拉起的进程。若更希望由 systemd 直接守护单个核心进程，也可使用上文第 2 节的独立 `npm start` 单元（只运行核心与控制台，默认 `:8787`），但需要另行管理 sidecar 与原生 daemon；不要和 CLI 全栈同时启动。
 
 **服务器上的扫码登录**：一次性登录页只监听 `127.0.0.1:18992`。在本地终端执行 `ssh -N -L 18992:127.0.0.1:18992 user@server` 后打开 `http://127.0.0.1:18992`；或直接复制服务器上的 `~/.local/state/wx-bridge/login/qr.png` 到本地。不要把登录页、sidecar 或原生内核端口暴露到公网。
@@ -206,7 +208,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now wx-bridge
   ```
   运行中备份可使用 `sqlite3 /var/lib/wx-bridge/wx-bridge.sqlite ".backup '/backup/wx-bridge-$(date +%F).sqlite'"`（需要本机安装 sqlite3 CLI）。
 - **恢复**：停止服务 → 用备份替换数据目录 → 启动；迁移版本只会向前执行，旧代码不能打开更新的数据库（启动会报 schema version 错误）。
-- **升级**：备份 → 更新代码/镜像 → `npm ci && npm run build` 或 `docker compose up -d --build` → 查看启动日志与 `/api/healthz` → 登录控制台确认账号在线与队列正常。
+- **升级**：备份 → 更新代码/镜像 → `npm ci && npm run build` 或 `docker compose up -d --build` → 查看启动日志与 `/healthz`（存活）、`/readyz`（就绪，200 表示数据库可查且调度器运行）→ 登录控制台确认账号在线与队列正常。
 - **重置管理员令牌/密码**：修改 `WX_BRIDGE_ADMIN_TOKEN` 或删除 `data/admin-token.txt` 后重启，旧 Cookie 全部失效；Web 密码用 `WX_BRIDGE_ADMIN_PASSWORD` 修改。
 - **导出/迁移账号**：账号与历史都在 SQLite 中，整体复制数据目录即可；sidecar 的 `apiKey` 以加密前明文形式存于 `adapter_config`（本地数据库），迁移时注意保护。
 

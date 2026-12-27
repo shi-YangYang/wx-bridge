@@ -534,6 +534,8 @@ test('CLI status --json：输出可供服务端监控解析的结构化状态', 
     assert.equal(result.status, json.ok ? 0 : 1);
     assert.equal(json.mode, 'local');
     assert.equal(json.core.ok, true);
+    assert.equal(json.core.ready, true);
+    assert.equal(json.core.checks.scheduler, true);
     assert.equal(json.account.name, '测试账号');
     assert.equal(json.account.online, true);
     assert.equal(json.onebot.enabled, true);
@@ -700,6 +702,8 @@ test('CLI 远程核心模式：status --json / send 文本 / doctor 可用，媒
     const statusJson = JSON.parse(status.stdout);
     assert.equal(statusJson.mode, 'remote');
     assert.equal(statusJson.core.ok, true);
+    assert.equal(statusJson.core.ready, true);
+    assert.equal(statusJson.core.checks.database, true);
     assert.equal(statusJson.core.url, `http://127.0.0.1:${fake.port}`);
     assert.equal(statusJson.auth.ok, true);
     assert.equal(statusJson.account.online, true);

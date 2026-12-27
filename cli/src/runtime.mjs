@@ -245,6 +245,24 @@ export async function pingCore(config) {
   }
 }
 
+/** 读取核心 /readyz 就绪状态；旧核心未提供该端点时 ready=null（不视为失败）。 */
+export async function pingReady(config) {
+  try {
+    const { status, json } = await httpJson(`${config.core.url}/readyz`, { timeoutMs: 3000 });
+    return {
+      supported: true,
+      ready: status === 200 && json?.ready === true,
+      checks: json?.checks && typeof json.checks === 'object' ? json.checks : null,
+    };
+  } catch (error) {
+    if (error?.status === 503 && error.body?.checks) {
+      return { supported: true, ready: false, checks: error.body.checks };
+    }
+    if (error?.status === 404 || error?.status === 401) return { supported: false, ready: null, checks: null };
+    return { supported: false, ready: null, checks: null, error: error.message };
+  }
+}
+
 export async function adminApi(config, pathName, options = {}) {
   const token = adminTokenFor(config);
   return httpJson(`${config.core.url}${pathName}`, { ...options, token });

@@ -10,6 +10,7 @@ import {
   isOnlineStatus,
   pingAgent,
   pingCore,
+  pingReady,
   readLogTail,
   sidecarHealth,
   sleep,
@@ -263,6 +264,8 @@ function remoteOnebotInfo(config) {
 
 async function cmdRemoteStatus(config, flags) {
   const coreOk = await pingCore(config);
+  const readiness = coreOk ? await pingReady(config) : { supported: false, ready: false, checks: null };
+  const coreUsable = coreOk && readiness.ready !== false;
   let authOk = false;
   let authError = null;
   let accounts = [];
@@ -299,12 +302,12 @@ async function cmdRemoteStatus(config, flags) {
   }));
   const primary = safeAccounts.find((account) => account.online) || safeAccounts.find((account) => account.adapter === 'sidecar') || safeAccounts[0] || null;
   const onebot = remoteOnebotInfo(config);
-  const ok = Boolean(coreOk && authOk && primary?.online);
+  const ok = Boolean(coreUsable && authOk && primary?.online);
   const result = {
     version: CLI_VERSION,
     mode: 'remote',
     ok,
-    core: { ok: coreOk, url: config.core.url },
+    core: { ok: coreOk, ready: readiness.ready, checks: readiness.checks, url: config.core.url },
     auth: { ok: authOk, error: authError },
     accounts: safeAccounts,
     account: primary,
@@ -318,7 +321,7 @@ async function cmdRemoteStatus(config, flags) {
     return ok ? 0 : 1;
   }
   out(`wx-bridge CLI ${CLI_VERSION} · 远程核心`);
-  out(`核心服务   ${coreOk ? `在线  ${config.core.url}` : `离线  ${config.core.url}`}`);
+  out(`核心服务   ${coreOk ? `${coreUsable ? '在线' : '未就绪'}  ${config.core.url}` : `离线  ${config.core.url}`}`);
   out(`管理鉴权   ${authOk ? '正常' : `失败${authError ? `：${authError}` : ''}`}`);
   out(`微信账号   ${primary ? `${primary.online ? '在线' : primary.status || '离线'}  ${primary.nickname || primary.name || primary.id}${primary.wxid ? ` (${primary.wxid})` : ''}` : '未接入'}`);
   if (onebot.enabled) out(`OneBot     HTTP ${onebot.httpApi}  WS ${onebot.forwardWs}`);
@@ -330,6 +333,7 @@ async function cmdRemoteStatus(config, flags) {
     );
   }
   if (!coreOk) out('提示：检查 WX_BRIDGE_CORE_URL、服务器反向代理/防火墙与核心服务状态。');
+  else if (!coreUsable) out('提示：远程核心已存活但未就绪（数据库或发送调度器异常），请检查核心日志。');
   else if (!authOk) out('提示：远程模式必须设置 WX_BRIDGE_ADMIN_TOKEN（不会回退读取本地 admin.token）。');
   else if (!primary?.online) out('提示：远程核心尚无在线微信账号，请在服务器侧完成登录/启动。');
   return ok ? 0 : 1;
@@ -622,6 +626,8 @@ async function cmdServe(config, flags = {}) {
 async function cmdStatus(config, flags = {}) {
   if (isRemoteCore(config)) return cmdRemoteStatus(config, flags);
   const coreOk = await pingCore(config);
+  const readiness = coreOk ? await pingReady(config) : { supported: false, ready: false, checks: null };
+  const coreUsable = coreOk && readiness.ready !== false;
   const agentOk = await pingAgent(config);
   let status = null;
   let online = false;
@@ -664,8 +670,8 @@ async function cmdStatus(config, flags = {}) {
   const result = {
     version: CLI_VERSION,
     mode: 'local',
-    ok: Boolean(coreOk && agentOk && online && sidecarOk && accountOk),
-    core: { ok: coreOk, url: config.core.url, host: config.core.host, port: config.core.port },
+    ok: Boolean(coreUsable && agentOk && online && sidecarOk && accountOk),
+    core: { ok: coreOk, ready: readiness.ready, checks: readiness.checks, url: config.core.url, host: config.core.host, port: config.core.port },
     native: {
       ok: agentOk,
       online,
@@ -695,6 +701,10 @@ async function cmdStatus(config, flags = {}) {
         `${agentInfo.provider ? `  ${agentInfo.provider}${agentInfo.model ? ` / ${agentInfo.model}` : ''}` : ''}` +
         `  ${agentInfo.toolCount} 个工具`,
     );
+  }
+  if (!coreUsable && coreOk) {
+    out(`核心未就绪：${readiness.checks ? `database=${readiness.checks.database === true} scheduler=${readiness.checks.scheduler === true}` : '调度器或数据库不可用'}；请检查核心日志。`);
+    return 1;
   }
   if (!coreOk || !agentOk || !online || !sidecarOk) {
     out('提示：`wx-bridge up` 启动服务；`wx-bridge login` 扫码登录（已有登录态时会自动复用）。');
