@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { CLI_REPO_ROOT, CLI_VERSION, adminTokenFor } from './config.mjs';
+import { CLI_REPO_ROOT, CLI_VERSION, adminTokenFor, isRemoteCore } from './config.mjs';
 import { adminApi, pingAgent, pingCore, runCommand, sidecarHealth } from './runtime.mjs';
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
@@ -55,11 +55,67 @@ async function checkService(checks, { id, label, host, port, healthy, hint = '' 
   checks.push({ id, status: 'fail', label, detail: `${host}:${port} 已被占用，但健康检查未通过` });
 }
 
+function finalize(checks, mode) {
+  const summary = checks.reduce((acc, check) => {
+    acc[check.status] += 1;
+    return acc;
+  }, { pass: 0, warn: 0, fail: 0 });
+  return { ok: summary.fail === 0, version: CLI_VERSION, mode, summary, checks };
+}
+
+function loopbackRemote(url) {
+  try {
+    const host = new URL(url).hostname;
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]' || host.startsWith('127.');
+  } catch {
+    return false;
+  }
+}
+
+/** 远程核心模式自检：只验证网络、TLS、环境令牌、核心健康/鉴权/账号与 Agent 状态，不读取本地服务状态。 */
+async function runRemoteDoctor(config, { env = process.env } = {}) {
+  const checks = [];
+  const add = (status, id, label, detail = '') => checks.push({ id, status, label, detail });
+  const nodeMajor = Number(String(process.versions.node || '0').split('.')[0]);
+  add(nodeMajor >= 24 ? 'pass' : 'fail', 'runtime.node', 'Node.js 版本', `v${process.versions.node}（需要 ≥ 24）`);
+  add('pass', 'remote.url', '远程核心地址', config.core.url);
+  const https = config.core.url.startsWith('https://');
+  add(https || loopbackRemote(config.core.url) ? 'pass' : 'warn', 'remote.tls', '远程连接安全', https ? 'HTTPS' : '使用明文 HTTP；仅回环/私有内网可用，公网请配置 HTTPS 反向代理');
+  const envToken = env.WX_BRIDGE_ADMIN_TOKEN?.trim();
+  add(envToken && envToken.length >= 16 ? 'pass' : 'fail', 'env.admin_token', '远程管理令牌', envToken ? `WX_BRIDGE_ADMIN_TOKEN（${envToken.length} 字符）` : '远程模式必须设置 WX_BRIDGE_ADMIN_TOKEN（且不能复用本地 admin.token）');
+
+  const coreHealthy = await pingCore(config);
+  add(coreHealthy ? 'pass' : 'fail', 'remote.core', '核心健康检查', coreHealthy ? `${config.core.url}/healthz 可达` : `无法连接 ${config.core.url}/healthz（检查 URL、网络与反向代理）`);
+  if (!coreHealthy) return finalize(checks, 'remote');
+
+  let accounts = null;
+  try {
+    adminTokenFor(config, env);
+    const { json } = await adminApi(config, '/api/accounts', { timeoutMs: 5000 });
+    accounts = Array.isArray(json.accounts) ? json.accounts : [];
+    add('pass', 'remote.auth', '远程管理鉴权', '管理令牌可用');
+  } catch (error) {
+    add('fail', 'remote.auth', '远程管理鉴权', `鉴权失败：${error.message}`);
+  }
+  if (accounts) {
+    const online = accounts.filter((account) => account.status === 'online' && account.connected).length;
+    add(accounts.length > 0 && online > 0 ? 'pass' : 'warn', 'remote.accounts', '远程账号状态', `${accounts.length} 个账号，${online} 个在线${accounts.length === 0 ? '；尚未接入微信账号' : ''}`);
+  }
+  try {
+    const { json } = await adminApi(config, '/api/agent/tools', { timeoutMs: 5000 });
+    add('pass', 'remote.agent', '远程 Agent', `${json.enabled ? '已启用' : '未启用'}${json.provider?.name ? ` · ${json.provider.name}` : ''} · ${Array.isArray(json.tools) ? json.tools.length : 0} 个工具`);
+  } catch (error) {
+    add('warn', 'remote.agent', '远程 Agent', `读取 Agent 状态失败：${error.message}`);
+  }
+  return finalize(checks, 'remote');
+}
+
 /**
  * 服务器部署前/排障自检。只做只读检查：Node/构建产物/原生内核/目录权限/端口/核心鉴权。
  * 失败项（status=fail）才会令 ok=false；警告（warn）不影响退出码。
  */
 export async function runDoctor(config, { env = process.env } = {}) {
+  if (isRemoteCore(config)) return runRemoteDoctor(config, { env });
   const checks = [];
   const add = (status, id, label, detail = '') => checks.push({ id, status, label, detail });
 
@@ -135,6 +191,30 @@ export async function runDoctor(config, { env = process.env } = {}) {
   const exposed = bindHosts.filter(([, , host]) => !isLoopback(host));
   add(exposed.length === 0 ? 'pass' : 'warn', 'server.bind', '绑定地址', exposed.length === 0 ? '所有内部服务仅监听回环地址' : `以下服务绑定非回环地址：${exposed.map(([, label, host, port]) => `${label} ${host}:${port}`).join('；')}；请置于防火墙/HTTPS 反向代理之后`);
 
+  const lockFile = path.join(config.core.dataDir, 'wx-bridge.lock');
+  if (fs.existsSync(lockFile)) {
+    let lock = null;
+    try {
+      lock = JSON.parse(fs.readFileSync(lockFile, 'utf8'));
+    } catch {
+      lock = null;
+    }
+    const lockPid = Number(lock?.pid);
+    let alive = false;
+    if (Number.isInteger(lockPid) && lockPid > 0) {
+      try {
+        process.kill(lockPid, 0);
+        alive = true;
+      } catch (error) {
+        alive = error.code === 'EPERM';
+      }
+    }
+    if (alive) add('pass', 'core.lock', '核心实例锁', `由 pid=${lockPid} 持有`);
+    else add('warn', 'core.lock', '核心实例锁', `发现陈旧锁 ${lockFile}（进程已退出，下次启动核心会自动清理）`);
+  } else {
+    add('pass', 'core.lock', '核心实例锁', '当前未持有（核心未运行）');
+  }
+
   const coreHealthy = await pingCore(config);
   const agentHealthy = await pingAgent(config);
   const sidecarHealthy = (await sidecarHealth(config)).ok;
@@ -156,9 +236,5 @@ export async function runDoctor(config, { env = process.env } = {}) {
     add('warn', 'core.auth', '核心管理鉴权', '核心未运行，跳过管理 API 验证');
   }
 
-  const summary = checks.reduce((acc, check) => {
-    acc[check.status] += 1;
-    return acc;
-  }, { pass: 0, warn: 0, fail: 0 });
-  return { ok: summary.fail === 0, version: CLI_VERSION, summary, checks };
+  return finalize(checks, 'local');
 }

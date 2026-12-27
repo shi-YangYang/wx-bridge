@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
-import { CLI_VERSION, loadConfig, readSecret, saveConfig } from './config.mjs';
+import { CLI_VERSION, isRemoteCore, loadConfig, readSecret, saveConfig } from './config.mjs';
 import { startLoginPage } from './login-page.mjs';
 import {
   adminApi,
@@ -17,8 +17,11 @@ import {
   wxArgs,
   wxJson,
 } from './runtime.mjs';
-import { ensureAgent, ensureCore, ensureSidecar, stopAll } from './services.mjs';
+import { ensureAgent, ensureCore, ensureSidecar, rollbackStarted, stopAll, stopService } from './services.mjs';
 import { runDoctor } from './doctor.mjs';
+import { renderSystemdUnit } from './systemd.mjs';
+import { withCommandLock } from './lock.mjs';
+import { StackSupervisor } from './supervisor.mjs';
 
 const BOOLEAN_FLAGS = new Set([
   'json',
@@ -31,6 +34,7 @@ const BOOLEAN_FLAGS = new Set([
   'send',
   'help',
   'version',
+  'force',
 ]);
 
 export function parseArgv(argv) {
@@ -237,6 +241,100 @@ function printStatus({ coreOk, agentOk, online, status, sidecarOk, account }) {
   }
 }
 
+async function requireCoreReachable(config) {
+  if (await pingCore(config)) return;
+  if (isRemoteCore(config)) {
+    throw new Error(`无法连接远程核心：${config.core.url}（检查 WX_BRIDGE_CORE_URL、网络与 HTTPS 反向代理）`);
+  }
+  throw new Error('wx-bridge 核心未运行，请先运行 `wx-bridge up`。');
+}
+
+function remoteOnebotInfo(config) {
+  if (config.onebot?.enabled === false) return { enabled: false };
+  return {
+    enabled: true,
+    httpApi: `${config.core.url}/onebot/v11`,
+    forwardWs: `${config.core.url.replace(/^http/i, 'ws')}/onebot/v11/ws`,
+    reverseWs: process.env.WX_BRIDGE_ONEBOT_REVERSE_WS !== undefined
+      ? process.env.WX_BRIDGE_ONEBOT_REVERSE_WS.split(',').map((item) => item.trim()).filter(Boolean)
+      : (config.onebot?.reverseWs || []),
+  };
+}
+
+async function cmdRemoteStatus(config, flags) {
+  const coreOk = await pingCore(config);
+  let authOk = false;
+  let authError = null;
+  let accounts = [];
+  let agentInfo = null;
+  if (coreOk) {
+    try {
+      const { json } = await adminApi(config, '/api/accounts');
+      accounts = Array.isArray(json.accounts) ? json.accounts : [];
+      authOk = true;
+    } catch (error) {
+      authError = error.message;
+    }
+    try {
+      const { json } = await adminApi(config, '/api/agent/tools');
+      agentInfo = {
+        enabled: Boolean(json.enabled),
+        provider: json.provider?.name || null,
+        model: json.provider?.model || null,
+        toolCount: Array.isArray(json.tools) ? json.tools.length : 0,
+      };
+    } catch {
+      // Agent 接口不可用或鉴权失败时忽略；鉴权错误已在上面展示
+    }
+  }
+  const safeAccounts = accounts.map((account) => ({
+    id: account.id,
+    name: account.name || null,
+    nickname: account.nickname || null,
+    adapter: account.adapter || null,
+    status: account.status || null,
+    connected: Boolean(account.connected),
+    online: account.status === 'online' && Boolean(account.connected),
+    wxid: account.wxid || null,
+  }));
+  const primary = safeAccounts.find((account) => account.online) || safeAccounts.find((account) => account.adapter === 'sidecar') || safeAccounts[0] || null;
+  const onebot = remoteOnebotInfo(config);
+  const ok = Boolean(coreOk && authOk && primary?.online);
+  const result = {
+    version: CLI_VERSION,
+    mode: 'remote',
+    ok,
+    core: { ok: coreOk, url: config.core.url },
+    auth: { ok: authOk, error: authError },
+    accounts: safeAccounts,
+    account: primary,
+    native: { ok: primary?.online || false, online: primary?.online || false, url: null },
+    sidecar: { ok: primary?.connected || false, url: null },
+    onebot,
+    agent: agentInfo,
+  };
+  if (flags.json) {
+    out(JSON.stringify(result, null, 2));
+    return ok ? 0 : 1;
+  }
+  out(`wx-bridge CLI ${CLI_VERSION} · 远程核心`);
+  out(`核心服务   ${coreOk ? `在线  ${config.core.url}` : `离线  ${config.core.url}`}`);
+  out(`管理鉴权   ${authOk ? '正常' : `失败${authError ? `：${authError}` : ''}`}`);
+  out(`微信账号   ${primary ? `${primary.online ? '在线' : primary.status || '离线'}  ${primary.nickname || primary.name || primary.id}${primary.wxid ? ` (${primary.wxid})` : ''}` : '未接入'}`);
+  if (onebot.enabled) out(`OneBot     HTTP ${onebot.httpApi}  WS ${onebot.forwardWs}`);
+  if (agentInfo) {
+    out(
+      `Agent      ${agentInfo.enabled ? '已启用' : '未启用'}` +
+        `${agentInfo.provider ? `  ${agentInfo.provider}${agentInfo.model ? ` / ${agentInfo.model}` : ''}` : ''}` +
+        `  ${agentInfo.toolCount} 个工具`,
+    );
+  }
+  if (!coreOk) out('提示：检查 WX_BRIDGE_CORE_URL、服务器反向代理/防火墙与核心服务状态。');
+  else if (!authOk) out('提示：远程模式必须设置 WX_BRIDGE_ADMIN_TOKEN（不会回退读取本地 admin.token）。');
+  else if (!primary?.online) out('提示：远程核心尚无在线微信账号，请在服务器侧完成登录/启动。');
+  return ok ? 0 : 1;
+}
+
 async function qrLogin(config, flags) {
   const loginDir = config.login.dir;
   fs.mkdirSync(loginDir, { recursive: true, mode: 0o700 });
@@ -340,62 +438,180 @@ async function qrLogin(config, flags) {
 }
 
 async function cmdLogin(config, flags) {
-  await ensureAgent(config);
-  await ensureAgentSlot(config);
-  let status = await getAuthStatus(config);
-  if (!isOnlineStatus(status) && !flags['force-qr'] && !flags['no-saved']) {
-    out('尝试恢复已保存的设备登录状态…');
-    const result = await wxJson(config, ['auth', 'login', '--strategy', 'saved-device', '--no-qr', '--timeout', '45'], {
-      timeoutMs: 55_000,
-    });
-    if (result.code === 0) status = await waitForAuth(config, 15000);
+  const started = [];
+  const track = (result, pidFile, label) => {
+    if (result.started) started.push({ pidFile, label });
+  };
+  try {
+    track(await ensureAgent(config), config.agent.pidFile, '原生协议 daemon');
+    await ensureAgentSlot(config);
+    let status = await getAuthStatus(config);
+    if (!isOnlineStatus(status) && !flags['force-qr'] && !flags['no-saved']) {
+      out('尝试恢复已保存的设备登录状态…');
+      const result = await wxJson(config, ['auth', 'login', '--strategy', 'saved-device', '--no-qr', '--timeout', '45'], {
+        timeoutMs: 55_000,
+      });
+      if (result.code === 0) status = await waitForAuth(config, 15000);
+    }
+    if (!isOnlineStatus(status)) {
+      status = await qrLogin(config, flags);
+    }
+    out(`微信已在线：${status.ownUsername || '(已认证)'}`);
+    track(await ensureSidecar(config), config.sidecar.pidFile, 'sidecar');
+    track(await ensureCore(config), config.core.pidFile, '核心');
+    const account = await ensureBridgeAccount(config);
+    out('');
+    out('登录完成：');
+    out(`  wx-bridge 核心：${config.core.url}`);
+    out(`  微信账号：${accountDisplayName(account)}${account.wxid ? ` (${account.wxid})` : ''}`);
+    out(`  sidecar：${config.sidecar.url}`);
+    out(`  登录状态已保存在：${config.agent.dataDir}（下次 wx-bridge up 自动复用）`);
+    return 0;
+  } catch (error) {
+    if (started.length > 0) {
+      const rolled = await rollbackStarted(started);
+      const summary = rolled.map((item) => `${item.label}:${item.stopped ? '已停止' : item.stale ? '已退出' : '未停止'}`).join('，');
+      throw new Error(`${error.message}\n启动失败，已回滚本次新启动的服务：${summary}`);
+    }
+    throw error;
   }
-  if (!isOnlineStatus(status)) {
-    status = await qrLogin(config, flags);
-  }
-  out(`微信已在线：${status.ownUsername || '(已认证)'}`);
-  await ensureSidecar(config);
-  await ensureCore(config);
-  const account = await ensureBridgeAccount(config);
-  out('');
-  out('登录完成：');
-  out(`  wx-bridge 核心：${config.core.url}`);
-  out(`  微信账号：${accountDisplayName(account)}${account.wxid ? ` (${account.wxid})` : ''}`);
-  out(`  sidecar：${config.sidecar.url}`);
-  out(`  登录状态已保存在：${config.agent.dataDir}（下次 wx-bridge up 自动复用）`);
-  return 0;
 }
 
 async function cmdUp(config) {
-  const agentStart = await ensureAgent(config);
-  await ensureAgentSlot(config);
-  let status = await getAuthStatus(config);
-  if (!isOnlineStatus(status)) {
-    // wx-bridge 原生内核 daemon 启动后会异步恢复已保存设备会话；给它一个短暂窗口。
-    status = await waitForAuth(config, agentStart.started ? 15000 : 4000);
-    if (!status) status = await getAuthStatus(config);
+  const started = [];
+  const track = (result, pidFile, label) => {
+    if (result.started) started.push({ pidFile, label });
+  };
+  try {
+    const agentStart = await ensureAgent(config);
+    track(agentStart, config.agent.pidFile, '原生协议 daemon');
+    await ensureAgentSlot(config);
+    let status = await getAuthStatus(config);
+    if (!isOnlineStatus(status)) {
+      // wx-bridge 原生内核 daemon 启动后会异步恢复已保存设备会话；给它一个短暂窗口。
+      status = await waitForAuth(config, 15000);
+      if (!status) status = await getAuthStatus(config);
+    }
+    track(await ensureSidecar(config), config.sidecar.pidFile, 'sidecar');
+    track(await ensureCore(config), config.core.pidFile, '核心');
+    let account = null;
+    if (isOnlineStatus(status)) {
+      account = await ensureBridgeAccount(config);
+    } else {
+      out('微信当前未登录：请运行 `wx-bridge login` 扫码（保存的登录态失效时才会需要扫码）。');
+    }
+    out('');
+    printStatus({
+      coreOk: await pingCore(config),
+      agentOk: await pingAgent(config),
+      online: isOnlineStatus(status),
+      status,
+      sidecarOk: (await sidecarHealth(config)).ok,
+      account,
+    });
+    return isOnlineStatus(status) ? 0 : 1;
+  } catch (error) {
+    if (started.length > 0) {
+      const rolled = await rollbackStarted(started);
+      const summary = rolled.map((item) => `${item.label}:${item.stopped ? '已停止' : item.stale ? '已退出' : '未停止'}`).join('，');
+      throw new Error(`${error.message}\n启动失败，已回滚本次新启动的服务：${summary}`);
+    }
+    throw error;
   }
-  await ensureSidecar(config);
-  await ensureCore(config);
-  let account = null;
-  if (isOnlineStatus(status)) {
-    account = await ensureBridgeAccount(config);
-  } else {
-    out('微信当前未登录：请运行 `wx-bridge login` 扫码（保存的登录态失效时才会需要扫码）。');
+}
+
+function superviseInterval(flags) {
+  const raw = flags.interval ?? process.env.WX_BRIDGE_SUPERVISE_INTERVAL_MS ?? 5000;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 200 || value > 600000) {
+    throw new Error('serve 巡检间隔必须是 200-600000 毫秒（--interval 或 WX_BRIDGE_SUPERVISE_INTERVAL_MS）');
   }
-  out('');
-  printStatus({
-    coreOk: await pingCore(config),
-    agentOk: await pingAgent(config),
-    online: isOnlineStatus(status),
-    status,
-    sidecarOk: (await sidecarHealth(config)).ok,
-    account,
+  return Math.floor(value);
+}
+
+async function cmdServe(config, flags = {}) {
+  const intervalMs = superviseInterval(flags);
+  const started = [];
+  const track = (result, pidFile, label) => {
+    if (result.started) started.push({ pidFile, label });
+  };
+  try {
+    track(await ensureAgent(config), config.agent.pidFile, '原生协议 daemon');
+    await ensureAgentSlot(config);
+    let status = await getAuthStatus(config);
+    if (!isOnlineStatus(status)) status = await waitForAuth(config, 15000);
+    if (!isOnlineStatus(status)) {
+      throw new Error('微信未登录或已离线：wx-bridge serve 需要已保存的登录态，请先运行 `wx-bridge login` 完成扫码');
+    }
+    track(await ensureSidecar(config), config.sidecar.pidFile, 'sidecar');
+    track(await ensureCore(config), config.core.pidFile, '核心');
+    await ensureBridgeAccount(config);
+  } catch (error) {
+    if (started.length > 0) {
+      const rolled = await rollbackStarted(started);
+      const summary = rolled.map((item) => `${item.label}:${item.stopped ? '已停止' : item.stale ? '已退出' : '未停止'}`).join('，');
+      throw new Error(`${error.message}\n启动失败，已回滚本次新启动的服务：${summary}`);
+    }
+    throw error;
+  }
+
+  const restart = (pidFile, label, ensure) => async () => {
+    // 探测失败后先清理失活/僵死实例，再让 ensure 重新拉起。
+    await stopService(pidFile, label).catch(() => undefined);
+    return ensure(config);
+  };
+  const supervisor = new StackSupervisor({
+    ensure: {
+      agent: restart(config.agent.pidFile, '原生协议 daemon', ensureAgent),
+      sidecar: restart(config.sidecar.pidFile, 'sidecar', ensureSidecar),
+      core: restart(config.core.pidFile, '核心', ensureCore),
+    },
+    probe: async () => {
+      const [agent, sidecar, core] = await Promise.all([
+        pingAgent(config),
+        sidecarHealth(config).then((result) => result.ok),
+        pingCore(config),
+      ]);
+      return { agent, sidecar, core };
+    },
+    intervalMs,
+    log: (line) => out(line),
   });
-  return isOnlineStatus(status) ? 0 : 1;
+  out(`wx-bridge serve 前台守护中：每 ${intervalMs}ms 巡检，异常退出自动重启单层服务（Ctrl+C / SIGTERM 停止全部）。`);
+  let settle;
+  const done = new Promise((resolve) => {
+    settle = resolve;
+  });
+  let stopping = false;
+  const shutdown = async (signal) => {
+    if (stopping) return;
+    stopping = true;
+    supervisor.stop();
+    out(`\n收到 ${signal}，正在停止全部服务…`);
+    try {
+      const results = await stopAll(config);
+      out(results.map((item) => `${item.label}:${item.stopped ? '已停止' : item.stale ? '已退出' : '未运行'}`).join('，'));
+      settle(0);
+    } catch (error) {
+      out(`停止服务失败：${error.message}`);
+      settle(1);
+    }
+  };
+  const onSigint = () => void shutdown('SIGINT');
+  const onSigterm = () => void shutdown('SIGTERM');
+  process.once('SIGINT', onSigint);
+  process.once('SIGTERM', onSigterm);
+  try {
+    await supervisor.run();
+    return await done;
+  } finally {
+    process.off('SIGINT', onSigint);
+    process.off('SIGTERM', onSigterm);
+  }
 }
 
 async function cmdStatus(config, flags = {}) {
+  if (isRemoteCore(config)) return cmdRemoteStatus(config, flags);
   const coreOk = await pingCore(config);
   const agentOk = await pingAgent(config);
   let status = null;
@@ -438,6 +654,7 @@ async function cmdStatus(config, flags = {}) {
   }
   const result = {
     version: CLI_VERSION,
+    mode: 'local',
     ok: Boolean(coreOk && agentOk && online && sidecarOk && accountOk),
     core: { ok: coreOk, url: config.core.url, host: config.core.host, port: config.core.port },
     native: {
@@ -494,17 +711,49 @@ async function cmdDoctor(config, flags) {
   return result.ok ? 0 : 1;
 }
 
+async function cmdSystemd(_config, flags) {
+  const unit = renderSystemdUnit({
+    ...(flags.name !== undefined && flags.name !== true ? { name: String(flags.name) } : {}),
+    ...(flags.user !== undefined && flags.user !== true ? { user: String(flags.user) } : {}),
+    ...(flags.node !== undefined && flags.node !== true ? { node: String(flags.node) } : {}),
+    ...(flags['env-file'] !== undefined && flags['env-file'] !== true ? { envFile: String(flags['env-file']) } : {}),
+    ...(flags.mode !== undefined && flags.mode !== true ? { mode: String(flags.mode) } : {}),
+  });
+  let outputPath = null;
+  if (flags.output !== undefined && flags.output !== true) {
+    outputPath = path.resolve(String(flags.output));
+    if (fs.existsSync(outputPath) && flags.force !== true) {
+      throw new Error(`目标文件已存在：${outputPath}（加 --force 覆盖）`);
+    }
+    fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+    fs.writeFileSync(outputPath, unit.content, { mode: 0o644 });
+  }
+  if (flags.json) {
+    out(JSON.stringify({ ...unit, ...(outputPath ? { output: outputPath } : {}) }, null, 2));
+    return 0;
+  }
+  if (outputPath) {
+    out(`已生成 systemd 单元：${outputPath}`);
+    out(`安装示例：sudo install -m 644 ${outputPath} /etc/systemd/system/${unit.unitFile} && sudo systemctl daemon-reload && sudo systemctl enable --now ${unit.name}`);
+    return 0;
+  }
+  out(unit.content);
+  return 0;
+}
+
 async function cmdOnebot(config, flags) {
+  const remote = isRemoteCore(config);
   const enabled = config.onebot?.enabled !== false;
   const base = config.core.url.replace(/\/+$/, '');
   const wsBase = base.replace(/^http/i, 'ws');
-  const tokenFile = config.onebot?.tokenFile || path.join(path.dirname(config.core.adminTokenFile), 'onebot.token');
-  const token = process.env.WX_BRIDGE_ONEBOT_TOKEN || (fs.existsSync(tokenFile) ? readSecret(tokenFile) : '');
+  const tokenFile = remote ? null : (config.onebot?.tokenFile || path.join(path.dirname(config.core.adminTokenFile), 'onebot.token'));
+  const token = process.env.WX_BRIDGE_ONEBOT_TOKEN || (!remote && tokenFile && fs.existsSync(tokenFile) ? readSecret(tokenFile) : '');
   const reverseWs = process.env.WX_BRIDGE_ONEBOT_REVERSE_WS !== undefined
     ? process.env.WX_BRIDGE_ONEBOT_REVERSE_WS.split(',').map((item) => item.trim()).filter(Boolean)
     : (config.onebot?.reverseWs || []);
   const info = {
     enabled,
+    mode: remote ? 'remote' : 'local',
     httpApi: `${base}/onebot/v11`,
     forwardWs: `${wsBase}/onebot/v11/ws`,
     reverseWs,
@@ -519,7 +768,7 @@ async function cmdOnebot(config, flags) {
   out(`HTTP API     ${info.httpApi}  （也支持 POST /<action>）`);
   out(`正向 WS      ${info.forwardWs}`);
   out(`反向 WS      ${reverseWs.length ? reverseWs.join(', ') : '未配置（WX_BRIDGE_ONEBOT_REVERSE_WS）'}`);
-  out(`Access Token 文件  ${tokenFile}`);
+  out(remote ? 'Access Token  远程模式不读取本地令牌文件；可设置 WX_BRIDGE_ONEBOT_TOKEN' : `Access Token 文件  ${tokenFile}`);
   if (flags['show-token'] && token) out(`Access Token  ${token}`);
   else out('Access Token  已隐藏（加 --show-token 或 --json 显示）');
   return 0;
@@ -546,9 +795,9 @@ async function cmdSend(config, positionals, flags) {
   if (!to || (kind === 'text' && !text.trim())) {
     throw new Error('用法：wx-bridge send <conversationId> <文本> [--no-wait] [--timeout 30] [--idempotency-key KEY]\n      wx-bridge send <conversationId> --image <图片路径> [--text 说明]\n      wx-bridge send <conversationId> --file <文件路径> [--text 说明]\n      wx-bridge send <conversationId> --voice <语音路径> [--text 说明]\n      wx-bridge send <conversationId> --video <视频路径> [--text 说明]');
   }
-  if (!(await pingCore(config))) throw new Error('wx-bridge 核心未运行，请先运行 `wx-bridge up`。');
+  await requireCoreReachable(config);
   const account = await findBridgeAccount(config);
-  if (!account) throw new Error('没有找到已接入的微信账号，请先运行 `wx-bridge up` 或 `wx-bridge login`。');
+  if (!account) throw new Error(isRemoteCore(config) ? '远程核心没有找到已接入的微信账号，请在服务器侧完成登录/启动。' : '没有找到已接入的微信账号，请先运行 `wx-bridge up` 或 `wx-bridge login`。');
   const idempotencyKey =
     flags['idempotency-key'] && flags['idempotency-key'] !== true
       ? String(flags['idempotency-key'])
@@ -560,19 +809,34 @@ async function cmdSend(config, positionals, flags) {
     if (!fs.existsSync(sourcePath) || !fs.statSync(sourcePath).isFile()) {
       throw new Error(`媒体文件不存在或不是普通文件：${sourcePath}`);
     }
-    // 核心只接受 Agent 工作目录/媒体目录内的文件；CLI 把用户文件复制进私有媒体目录后入队
-    const mediaDir = path.join(config.core.dataDir, 'media');
-    fs.mkdirSync(mediaDir, { recursive: true, mode: 0o700 });
-    const safeName = path.basename(sourcePath).replace(/[^A-Za-z0-9._-]/g, '_').slice(-80) || kind;
-    const mediaPath = path.join(mediaDir, `cli_${Date.now()}_${safeName}`);
-    fs.copyFileSync(sourcePath, mediaPath);
-    try {
-      fs.chmodSync(mediaPath, 0o600);
-    } catch {
-      // 部分文件系统不支持 chmod
-    }
     body.kind = kind;
-    body.mediaPath = mediaPath;
+    if (isRemoteCore(config)) {
+      // 远程核心没有共享文件系统：走管理 API 的 Base64 上传，由服务端重新校验类型/大小并写入 media/uploads。
+      const upload = await adminApi(config, '/api/media', {
+        method: 'POST',
+        body: {
+          fileName: path.basename(sourcePath),
+          kind,
+          contentBase64: fs.readFileSync(sourcePath).toString('base64'),
+        },
+        timeoutMs: 120_000,
+      });
+      if (!upload.json?.media?.mediaPath) throw new Error('远程媒体上传未返回 mediaPath');
+      body.mediaPath = upload.json.media.mediaPath;
+    } else {
+      // 核心只接受 Agent 工作目录/媒体目录内的文件；CLI 把用户文件复制进私有媒体目录后入队
+      const mediaDir = path.join(config.core.dataDir, 'media');
+      fs.mkdirSync(mediaDir, { recursive: true, mode: 0o700 });
+      const safeName = path.basename(sourcePath).replace(/[^A-Za-z0-9._-]/g, '_').slice(-80) || kind;
+      const mediaPath = path.join(mediaDir, `cli_${Date.now()}_${safeName}`);
+      fs.copyFileSync(sourcePath, mediaPath);
+      try {
+        fs.chmodSync(mediaPath, 0o600);
+      } catch {
+        // 部分文件系统不支持 chmod
+      }
+      body.mediaPath = mediaPath;
+    }
     if (!text.trim()) delete body.text;
   }
   const created = await adminApi(config, '/api/v1/messages', {
@@ -610,7 +874,7 @@ async function cmdSend(config, positionals, flags) {
 }
 
 async function cmdMessages(config, flags) {
-  if (!(await pingCore(config))) throw new Error('wx-bridge 核心未运行，请先运行 `wx-bridge up`。');
+  await requireCoreReachable(config);
   const query = new URLSearchParams();
   query.set('limit', String(Math.min(300, Math.max(1, Number(flags.limit || 20)))));
   if (flags.to && flags.to !== true) query.set('conversationId', String(flags.to));
@@ -631,7 +895,7 @@ async function cmdMessages(config, flags) {
 }
 
 async function cmdUsers(config, positionals, flags) {
-  if (!(await pingCore(config))) throw new Error('wx-bridge 核心未运行，请先运行 `wx-bridge up`。');
+  await requireCoreReachable(config);
   const action = positionals[1] || 'list';
   const wxid = positionals[2];
   if (action === 'list') {
@@ -784,7 +1048,7 @@ async function cmdChats(config, flags) {
 
 async function cmdAgent(config, positionals, flags) {
   const action = positionals[1] || 'status';
-  if (!(await pingCore(config))) throw new Error('wx-bridge 核心未运行，请先运行 `wx-bridge up` 或 `npm start`。');
+  await requireCoreReachable(config);
   if (action === 'status' || action === 'tools') {
     const { json } = await adminApi(config, '/api/agent/tools');
     if (flags.json) {
@@ -919,7 +1183,7 @@ async function cmdAgent(config, positionals, flags) {
 }
 
 async function cmdRules(config, positionals, flags) {
-  if (!(await pingCore(config))) throw new Error('wx-bridge 核心未运行，请先运行 `wx-bridge up`。');
+  await requireCoreReachable(config);
   const action = positionals[1] || 'list';
   if (action === 'list') {
     const { json } = await adminApi(config, '/api/rules');
@@ -1020,6 +1284,9 @@ function printHelp() {
   up                    启动原生协议 daemon / sidecar / 核心，不需要重新扫码
   status [--json]       查看核心、原生协议、sidecar 与微信账号在线状态
   doctor [--json]       服务器部署自检：运行时/构建/原生内核/目录权限/端口/核心鉴权
+  serve [--interval 5000]
+                        前台自愈守护：持续探测并重启失活服务（systemd Type=simple 用）
+  systemd [选项]        生成 systemd 全栈单元（--name / --user / --node / --env-file / --mode oneshot|serve / --output / --force）
   onebot                OneBot v11 接入地址与 Access Token（--show-token / --json）
   agent [status|tools] 查看 Agent 启用状态/工具
   agent chat <会话ID> <文本...> [--send] [--sender wxid] [--name 昵称] [--json]
@@ -1053,6 +1320,7 @@ function printHelp() {
   wx-bridge login
   wx-bridge status --json
   wx-bridge doctor
+  wx-bridge serve --interval 5000
   wx-bridge onebot --show-token
   wx-bridge agent chat wxid_friend "你好，介绍一下你能做什么"
   wx-bridge chats
@@ -1066,7 +1334,11 @@ function printHelp() {
 
 登录态与配置保存在 XDG 目录（默认 ~/.config/wx-bridge 与 ~/.local/share/wx-bridge），
 token/密钥文件权限为 600，不写入仓库。修改路径可用 XDG_* 或 WX_BRIDGE_CLI_* 环境变量；
-服务端可用 WX_BRIDGE_HOST / WX_BRIDGE_PORT / WX_BRIDGE_DATA_DIR / WX_BRIDGE_ADMIN_TOKEN 覆盖核心。`);
+服务端可用 WX_BRIDGE_HOST / WX_BRIDGE_PORT / WX_BRIDGE_DATA_DIR / WX_BRIDGE_ADMIN_TOKEN 覆盖核心。
+
+远程核心：设置 WX_BRIDGE_CORE_URL（http/https）与 WX_BRIDGE_ADMIN_TOKEN 后，
+  status / doctor / send（含媒体经 /api/media 上传）/ messages / users / rules / agent / onebot 可远程执行；
+  login / serve / up / down / db / chats / logs / systemd 仅用于同机部署。`);
   return 0;
 }
 
@@ -1079,24 +1351,32 @@ export async function run(argv) {
   }
   if (command === 'help' || flags.help) return printHelp();
   const { config } = loadConfig({ create: true });
-  switch (command) {
-    case 'login':
-      return cmdLogin(config, flags);
-    case 'up':
-    case 'start':
+  if (isRemoteCore(config)) {
+    const localOnly = new Set(['login', 'serve', 'up', 'start', 'down', 'stop', 'db', 'chats', 'logs', 'systemd']);
+    if (localOnly.has(command)) {
+      throw new Error(`命令 ${command} 仅用于同机部署，不能用于远程核心模式（WX_BRIDGE_CORE_URL）；请在核心服务器上执行，或改用 status / doctor / send / messages / users / rules / agent`);
+    }
+  }
+  if (command === 'login' || command === 'serve' || command === 'up' || command === 'start' || command === 'down' || command === 'stop') {
+    return withCommandLock(path.join(config.paths.stateDir, 'run', 'cli.lock'), command, () => {
+      if (command === 'login') return cmdLogin(config, flags);
+      if (command === 'serve') return cmdServe(config, flags);
+      if (command === 'down' || command === 'stop') return cmdDown(config);
       return cmdUp(config);
+    });
+  }
+  switch (command) {
     case 'status':
       return cmdStatus(config, flags);
     case 'doctor':
     case 'check':
       return cmdDoctor(config, flags);
+    case 'systemd':
+      return cmdSystemd(config, flags);
     case 'onebot':
       return cmdOnebot(config, flags);
     case 'agent':
       return cmdAgent(config, positionals, flags);
-    case 'down':
-    case 'stop':
-      return cmdDown(config);
     case 'send':
       return cmdSend(config, positionals, flags);
     case 'messages':

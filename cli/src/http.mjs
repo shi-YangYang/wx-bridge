@@ -2,7 +2,8 @@
  * 极简 JSON HTTP 客户端（Node 24 fetch）。错误保留 HTTP 状态与服务端 message。
  */
 export async function httpJson(url, options = {}) {
-  const { method = 'GET', token, body, headers = {}, timeoutMs = 8000 } = options;
+  // 默认拒绝重定向：避免携带管理令牌的请求被 302 转发到其它地址；需要时由调用方显式覆盖。
+  const { method = 'GET', token, body, headers = {}, timeoutMs = 8000, redirect = 'error' } = options;
   const requestHeaders = { accept: 'application/json', ...headers };
   if (token) requestHeaders.authorization = `Bearer ${token}`;
   if (body !== undefined) requestHeaders['content-type'] = 'application/json';
@@ -12,6 +13,7 @@ export async function httpJson(url, options = {}) {
       method,
       headers: requestHeaders,
       body: body === undefined ? undefined : JSON.stringify(body),
+      redirect,
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (error) {

@@ -101,8 +101,21 @@ export function defaultConfig(paths, env = process.env) {
 }
 
 export function writePrivateFile(file, content) {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(file, content, { mode: 0o600 });
+  const dir = path.dirname(file);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // 原子替换：先写同目录私有临时文件，再 rename，避免进程中断留下截断的配置/令牌。
+  const temp = path.join(dir, `.${path.basename(file)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
+  try {
+    fs.writeFileSync(temp, content, { mode: 0o600 });
+    fs.renameSync(temp, file);
+  } catch (error) {
+    try {
+      fs.unlinkSync(temp);
+    } catch {
+      // 临时文件可能未创建
+    }
+    throw error;
+  }
   try {
     fs.chmodSync(file, 0o600);
   } catch {
@@ -144,7 +157,26 @@ export function adminTokenFor(config, env = process.env) {
     if (envToken.length < 16) throw new Error('WX_BRIDGE_ADMIN_TOKEN 至少需要 16 个字符');
     return envToken;
   }
+  if (config.core?.remote) throw new Error('远程核心模式（WX_BRIDGE_CORE_URL）必须设置 WX_BRIDGE_ADMIN_TOKEN，不使用本地令牌文件');
   return readSecret(config.core.adminTokenFile);
+}
+
+export function isRemoteCore(config) {
+  return config.core?.remote === true;
+}
+
+/** 解析远程核心地址：只允许 http(s)，不接受嵌入凭证、查询串或 hash，去掉尾部斜杠。 */
+export function normalizeRemoteCoreUrl(raw) {
+  let url;
+  try {
+    url = new URL(String(raw).trim());
+  } catch {
+    throw new Error(`WX_BRIDGE_CORE_URL 不是合法 URL：${raw}`);
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('WX_BRIDGE_CORE_URL 只支持 http:// 或 https://');
+  if (url.username || url.password) throw new Error('WX_BRIDGE_CORE_URL 不能包含用户名或密码，请使用 WX_BRIDGE_ADMIN_TOKEN');
+  if (url.search || url.hash) throw new Error('WX_BRIDGE_CORE_URL 不能包含查询参数或 hash');
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
 }
 
 function coreClientHost(bindHost) {
@@ -153,9 +185,58 @@ function coreClientHost(bindHost) {
   return bindHost.includes(':') && !bindHost.startsWith('[') ? `[${bindHost}]` : bindHost;
 }
 
-export function saveConfig(config, paths = resolvePaths()) {
+export function saveConfig(config, paths = config?.paths || resolvePaths()) {
   ensureDir(paths.configDir);
-  writePrivateFile(paths.configFile, `${JSON.stringify(config, null, 2)}\n`);
+  const serializable = { ...config };
+  for (const name of ['core', 'agent', 'sidecar', 'login', 'onebot']) {
+    serializable[name] = { ...(config[name] || {}) };
+  }
+  delete serializable.core.remote;
+  // 环境变量只做运行时覆盖：写回时恢复加载时磁盘上的值，防止 ensureAgentSlot 等 saveConfig
+  // 把 WX_BRIDGE_HOST/PORT/CORE_URL/DATA_DIR 等临时部署参数固化进配置文件。
+  const overrideMeta = config?.envOverrides;
+  if (overrideMeta) {
+    for (const field of overrideMeta.fields) {
+      const [section, key] = field.split('.');
+      if (section === 'wxBin') serializable.wxBin = overrideMeta.snapshot.wxBin;
+      else serializable[section][key] = overrideMeta.snapshot[section]?.[key];
+    }
+  }
+  writePrivateFile(paths.configFile, `${JSON.stringify(serializable, null, 2)}\n`);
+}
+
+function validPort(value, label) {
+  if (!Number.isInteger(value) || value < 1 || value > 65535) throw new Error(`CLI 配置损坏：${label} 必须是 1-65535 的端口`);
+  return value;
+}
+
+/** 校验并补全旧版/部分 CLI 配置：缺失的分组和字段回退到当前路径下的默认值。 */
+function normalizeConfig(raw, paths) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('CLI 配置文件损坏：根节点必须是 JSON 对象');
+  const defaults = defaultConfig(paths, {});
+  const section = (name) => {
+    const value = raw[name];
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  };
+  const next = {
+    ...defaults,
+    version: Number.isInteger(raw.version) ? raw.version : defaults.version,
+    wxBin: typeof raw.wxBin === 'string' && raw.wxBin.trim() ? raw.wxBin : defaults.wxBin,
+    core: { ...defaults.core, ...section('core') },
+    agent: { ...defaults.agent, ...section('agent') },
+    sidecar: { ...defaults.sidecar, ...section('sidecar') },
+    login: { ...defaults.login, ...section('login') },
+    onebot: { ...defaults.onebot, ...section('onebot') },
+    account: { ...defaults.account, ...section('account') },
+  };
+  delete next.core.remote;
+  for (const [name, key] of [['core', 'WX_BRIDGE_CORE_PORT'], ['agent', 'WX_BRIDGE_AGENT_PORT'], ['sidecar', 'WX_BRIDGE_SIDECAR_PORT'], ['login', 'WX_BRIDGE_LOGIN_PORT']]) {
+    next[name].port = validPort(next[name].port, key);
+  }
+  if (!section('core').url) next.core.url = `http://${coreClientHost(next.core.host || '127.0.0.1')}:${next.core.port}`;
+  if (!section('agent').url) next.agent.url = `http://${next.agent.host || '127.0.0.1'}:${next.agent.port}`;
+  if (!section('sidecar').url) next.sidecar.url = `http://${next.sidecar.host || '127.0.0.1'}:${next.sidecar.port}`;
+  return next;
 }
 
 /**
@@ -167,49 +248,75 @@ export function loadConfig({ env = process.env, create = true, home = os.homedir
   let config;
   if (fs.existsSync(paths.configFile)) {
     try {
-      config = JSON.parse(fs.readFileSync(paths.configFile, 'utf8'));
+      config = normalizeConfig(JSON.parse(fs.readFileSync(paths.configFile, 'utf8')), paths);
     } catch (error) {
       throw new Error(`CLI 配置文件损坏：${paths.configFile}（${error.message}）`);
     }
   } else {
     config = defaultConfig(paths, env);
-    if (create) saveConfig(config, paths);
+    if (create) saveConfig(defaultConfig(paths, {}), paths);
   }
-  if (env.WX_BRIDGE_WX_BIN) config.wxBin = env.WX_BRIDGE_WX_BIN;
+  // 在任何环境变量覆盖之前记录持久化快照；只对确实被环境覆盖的字段做写回屏蔽。
+  const persistedSnapshot = JSON.parse(JSON.stringify(config));
+  const envOverrideFields = [];
+  if (env.WX_BRIDGE_WX_BIN) {
+    config.wxBin = env.WX_BRIDGE_WX_BIN;
+    envOverrideFields.push('wxBin');
+  }
   if (env.WX_BRIDGE_AGENT_PORT) {
     config.agent.port = positivePort(env, 'WX_BRIDGE_AGENT_PORT', config.agent.port);
     config.agent.url = `http://127.0.0.1:${config.agent.port}`;
+    envOverrideFields.push('agent.port', 'agent.url');
   }
   if (env.WX_BRIDGE_SIDECAR_PORT) {
     config.sidecar.port = positivePort(env, 'WX_BRIDGE_SIDECAR_PORT', config.sidecar.port);
     config.sidecar.url = `http://127.0.0.1:${config.sidecar.port}`;
+    envOverrideFields.push('sidecar.port', 'sidecar.url');
   }
   // 服务端环境变量：CLI 专有变量优先，其次兼容核心/AGENTS.md 的标准 WX_BRIDGE_* 变量。
   const envCorePortKey = env.WX_BRIDGE_CORE_PORT !== undefined && env.WX_BRIDGE_CORE_PORT !== ''
     ? 'WX_BRIDGE_CORE_PORT'
     : (env.WX_BRIDGE_PORT !== undefined && env.WX_BRIDGE_PORT !== '' ? 'WX_BRIDGE_PORT' : null);
-  if (envCorePortKey) config.core.port = positivePort(env, envCorePortKey, config.core.port);
+  if (envCorePortKey) {
+    config.core.port = positivePort(env, envCorePortKey, config.core.port);
+    envOverrideFields.push('core.port', 'core.url');
+  }
   const envCoreHost = env.WX_BRIDGE_CORE_HOST?.trim() || env.WX_BRIDGE_HOST?.trim();
-  if (envCoreHost) config.core.host = envCoreHost;
+  if (envCoreHost) {
+    config.core.host = envCoreHost;
+    envOverrideFields.push('core.host', 'core.url');
+  }
   config.core.url = `http://${coreClientHost(config.core.host || '127.0.0.1')}:${config.core.port}`;
+  config.core.remote = false;
+  if (env.WX_BRIDGE_CORE_URL?.trim()) {
+    config.core.url = normalizeRemoteCoreUrl(env.WX_BRIDGE_CORE_URL);
+    config.core.remote = true;
+    envOverrideFields.push('core.url');
+  }
   if (env.WX_BRIDGE_DATA_DIR?.trim()) {
     const rawDataDir = env.WX_BRIDGE_DATA_DIR.trim();
     config.core.dataDir = path.isAbsolute(rawDataDir) ? rawDataDir : path.resolve(CLI_REPO_ROOT, rawDataDir);
+    envOverrideFields.push('core.dataDir');
   }
   const envAdminToken = env.WX_BRIDGE_ADMIN_TOKEN?.trim();
   if (envAdminToken && envAdminToken.length < 16) {
     throw new Error('WX_BRIDGE_ADMIN_TOKEN 至少需要 16 个字符');
   }
-  if (env.WX_BRIDGE_LOGIN_PORT) config.login.port = positivePort(env, 'WX_BRIDGE_LOGIN_PORT', config.login.port);
+  if (env.WX_BRIDGE_LOGIN_PORT) {
+    config.login.port = positivePort(env, 'WX_BRIDGE_LOGIN_PORT', config.login.port);
+    envOverrideFields.push('login.port');
+  }
   if (!config.onebot || typeof config.onebot !== 'object') config.onebot = {};
   if (config.onebot.enabled === undefined) config.onebot.enabled = true;
   if (!config.onebot.tokenFile) config.onebot.tokenFile = path.join(paths.secretsDir, 'onebot.token');
   if (!Array.isArray(config.onebot.reverseWs)) config.onebot.reverseWs = [];
   if (env.WX_BRIDGE_ONEBOT_ENABLED !== undefined) {
     config.onebot.enabled = !['0', 'false'].includes(String(env.WX_BRIDGE_ONEBOT_ENABLED).toLowerCase());
+    envOverrideFields.push('onebot.enabled');
   }
   if (env.WX_BRIDGE_ONEBOT_REVERSE_WS !== undefined) {
     config.onebot.reverseWs = String(env.WX_BRIDGE_ONEBOT_REVERSE_WS).split(',').map((item) => item.trim()).filter(Boolean);
+    envOverrideFields.push('onebot.reverseWs');
   }
   let secrets = null;
   if (create) {
@@ -228,7 +335,12 @@ export function loadConfig({ env = process.env, create = true, home = os.homedir
     }
     secrets = ensureSecrets(config);
   }
-  // paths 作为不可枚举属性挂在 config 上，供自检等只读命令使用；不会被 saveConfig 持久化。
+  // paths / persisted 作为不可枚举属性挂在 config 上，供自检/saveConfig 使用；不会持久化。
   Object.defineProperty(config, 'paths', { value: paths, enumerable: false, configurable: true });
+  Object.defineProperty(config, 'envOverrides', {
+    value: { snapshot: persistedSnapshot, fields: [...new Set(envOverrideFields)] },
+    enumerable: false,
+    configurable: true,
+  });
   return { config, paths, secrets };
 }

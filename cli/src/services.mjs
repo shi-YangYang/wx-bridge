@@ -3,6 +3,7 @@ import path from 'node:path';
 import { adminTokenFor, readSecret } from './config.mjs';
 import {
   REPO_ROOT,
+  adminApi,
   isAlive,
   pingAgent,
   pingCore,
@@ -60,7 +61,8 @@ export async function ensureAgent(config) {
   try {
     await waitFor(() => pingAgent(config), { timeoutMs: 30000, intervalMs: 300, label: '等待原生协议 daemon 启动' });
   } catch (error) {
-    if (!isAlive(pid)) removeFile(config.agent.pidFile);
+    if (isAlive(pid)) await stopService(config.agent.pidFile, '原生协议 daemon').catch(() => undefined);
+    else removeFile(config.agent.pidFile);
     throw new Error(withLog(error.message, config.agent.logFile));
   }
   return { started: true, pid };
@@ -112,7 +114,8 @@ export async function ensureSidecar(config) {
       label: '等待 sidecar 启动',
     });
   } catch (error) {
-    if (!isAlive(pid)) removeFile(config.sidecar.pidFile);
+    if (isAlive(pid)) await stopService(config.sidecar.pidFile, 'sidecar').catch(() => undefined);
+    else removeFile(config.sidecar.pidFile);
     const currentHealth = await sidecarHealth(config);
     throw new Error(withLog(`${error.message}${currentHealth.error ? `（${currentHealth.error}）` : ''}`, config.sidecar.logFile));
   }
@@ -120,7 +123,17 @@ export async function ensureSidecar(config) {
 }
 
 export async function ensureCore(config) {
-  if (await pingCore(config)) return { started: false };
+  if (await pingCore(config)) {
+    // 端口上已有服务不代表它属于当前 CLI/令牌：先验证管理鉴权，避免后续账号步骤只报 401。
+    try {
+      await adminApi(config, '/api/accounts', { timeoutMs: 3000 });
+    } catch (error) {
+      if (error?.status === 401 || error?.status === 403) {
+        throw new Error(`核心地址 ${config.core.url} 已有服务在运行，但管理令牌不匹配；请停止现有核心或改用其他 WX_BRIDGE_CORE_PORT / WX_BRIDGE_CORE_URL`);
+      }
+    }
+    return { started: false };
+  }
   const existing = readPid(config.core.pidFile);
   if (existing && isAlive(existing)) {
     try {
@@ -175,7 +188,8 @@ export async function ensureCore(config) {
   try {
     await waitFor(() => pingCore(config), { timeoutMs: 20000, intervalMs: 300, label: '等待 wx-bridge 核心启动' });
   } catch (error) {
-    if (!isAlive(pid)) removeFile(config.core.pidFile);
+    if (isAlive(pid)) await stopService(config.core.pidFile, '核心').catch(() => undefined);
+    else removeFile(config.core.pidFile);
     throw new Error(withLog(error.message, config.core.logFile));
   }
   return { started: true, pid };
@@ -218,5 +232,17 @@ export async function stopAll(config) {
   results.push(await stopService(config.sidecar.pidFile, 'sidecar'));
   results.push(await stopService(config.core.pidFile, '核心'));
   results.push(await stopService(config.agent.pidFile, '原生协议 daemon'));
+  return results;
+}
+
+/**
+ * 启动事务回滚：只停止本次调用中新拉起的服务（按逆序），
+ * 不触碰调用前已经在运行的进程，避免 up/login 失败后留下半套服务。
+ */
+export async function rollbackStarted(started) {
+  const results = [];
+  for (const item of [...started].reverse()) {
+    results.push(await stopService(item.pidFile, item.label));
+  }
   return results;
 }
