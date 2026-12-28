@@ -36,6 +36,8 @@ interface ManagedEntry {
   keyFile: string;
   cursorFile: string;
   createdAt: number;
+  /** 只有完成过一次扫码登录且未登出时才为 true；缺省视为旧版已登录账号，保持自动启动。 */
+  autoStart?: boolean;
 }
 
 interface LocalLoginHooks {
@@ -179,7 +181,9 @@ export class LocalLoginService {
 
   async init(): Promise<void> {
     for (const [accountId, entry] of this.registry) {
-      if (!this.accounts.list().some((account) => account.id === accountId)) continue;
+      const account = this.accounts.find(accountId);
+      if (!account || !account.enabled) continue;
+      if (entry.autoStart === false) continue;
       this.startManagedSidecar(entry);
     }
   }
@@ -213,6 +217,7 @@ export class LocalLoginService {
       keyFile: prepared.keyFile,
       cursorFile: prepared.cursorFile,
       createdAt: Date.now(),
+      autoStart: false,
     });
     this.saveRegistry();
   }
@@ -285,6 +290,8 @@ export class LocalLoginService {
     }
 
     if (entry) {
+      entry.autoStart = false;
+      this.saveRegistry();
       const sidecar = this.sidecars.get(entry.alias);
       if (sidecar && sidecar.exitCode === null) {
         try {
@@ -581,6 +588,8 @@ export class LocalLoginService {
     const healthy = await this.waitSidecarHealthy(job, entry);
     if (job.cancelled) return;
     if (healthy) {
+      entry.autoStart = true;
+      this.saveRegistry();
       // 适配器可能在扫码期间已经退避到较长间隔；sidecar 就绪后立即唤醒，避免出现“登录成功但账号仍离线”。
       this.hooks.reconnectAdapter?.(job.accountId);
       const online = await this.waitManagedAccountOnline(job.accountId);

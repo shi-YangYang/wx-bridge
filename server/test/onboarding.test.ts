@@ -51,6 +51,9 @@ function writeFakeSidecar(dir: string): string {
   const script = path.join(dir, 'fake-sidecar.mjs');
   writeFileSync(script, `import http from 'node:http';
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+fs.appendFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'sidecar-starts.log'), 'start\\n');
 const args = process.argv.slice(2);
 const val = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : ''; };
 const port = Number(val('--port'));
@@ -277,6 +280,67 @@ test('新增本机账号扫码登录：独立 wx alias 登录成功后启动对�
     assert.match(logoutInvocations, new RegExp(`auth forget --yes --account ${alias}`));
   } finally {
     await ctx.close();
+    rmSync(env.dir, { recursive: true, force: true });
+  }
+});
+
+test('本机账号登出后重启不自动拉起 sidecar，重新扫码成功后才恢复自动启动', async () => {
+  const env = await prepareLocalEnv();
+  const overrides = {
+    localSidecarUrl: undefined,
+    localSidecarApiKey: 'local-sidecar-test-key',
+    localWxBin: env.localWxBin,
+    localAgentUrl: 'http://127.0.0.1:19990',
+    localAgentTokenFile: env.tokenFile,
+    localSidecarScript: env.localSidecarScript,
+    localPython: process.execPath,
+    localCliEntry: process.execPath,
+  };
+  const startLog = path.join(env.dir, 'scripts', 'sidecar-starts.log');
+  const readStarts = () => (readFileSync(startLog, 'utf8').match(/start/g) ?? []).length;
+  const ctx = await createTestApp({ overrides });
+  const sharedDataDir = ctx.dataDir;
+  let second: Awaited<ReturnType<typeof createTestApp>> | null = null;
+  try {
+    const created = await ctx.api('POST', '/api/accounts', { name: '重启测试号' });
+    assert.equal(created.statusCode, 201, created.body);
+    const account = created.json().account;
+    // 仅添加账号、尚未扫码登录时，注册项标记为不自动启动。
+    const initialRegistry = JSON.parse(readFileSync(path.join(sharedDataDir, 'local-accounts.json'), 'utf8')) as Record<string, { autoStart?: boolean }>;
+    assert.equal(initialRegistry[account.id].autoStart, false);
+
+    await ctx.api('POST', '/api/onboarding/login', { accountId: account.id, forceQr: true });
+    await waitFor(async () => {
+      const login = (await ctx.api('GET', `/api/onboarding/login?accountId=${account.id}`)).json().login;
+      return login.status === 'waiting';
+    }, 6000);
+    writeFileSync(env.flagFile, 'ok');
+    await waitFor(async () => {
+      const login = (await ctx.api('GET', `/api/onboarding/login?accountId=${account.id}`)).json().login;
+      return login.status === 'success';
+    }, 12000);
+    assert.equal(readStarts(), 1);
+    const loggedOut = await ctx.api('POST', `/api/accounts/${account.id}/logout`);
+    assert.equal(loggedOut.statusCode, 200, loggedOut.body);
+    const logoutRegistry = JSON.parse(readFileSync(path.join(sharedDataDir, 'local-accounts.json'), 'utf8')) as Record<string, { autoStart?: boolean }>;
+    assert.equal(logoutRegistry[account.id].autoStart, false);
+
+    await ctx.app.close();
+    second = await createTestApp({ overrides: { ...overrides, dataDir: sharedDataDir } });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.equal(readStarts(), 1, '登出后重启不应自动启动 sidecar');
+
+    const relogin = await second.api('POST', '/api/onboarding/login', { accountId: account.id, forceQr: true });
+    assert.equal(relogin.statusCode, 200, relogin.body);
+    await waitFor(async () => {
+      const login = (await second!.api('GET', `/api/onboarding/login?accountId=${account.id}`)).json().login;
+      return login.status === 'success';
+    }, 12000);
+    assert.equal(readStarts(), 2, '重新扫码登录成功后才启动 sidecar');
+  } finally {
+    if (second) await second.close();
+    else await ctx.app.close().catch(() => undefined);
+    rmSync(sharedDataDir, { recursive: true, force: true });
     rmSync(env.dir, { recursive: true, force: true });
   }
 });
