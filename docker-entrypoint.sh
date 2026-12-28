@@ -4,6 +4,8 @@ set -eu
 DATA_DIR="${WX_BRIDGE_DATA_DIR:-/data}"
 mkdir -p "$DATA_DIR/native-core" "$DATA_DIR/local-accounts" "$DATA_DIR/local-logins"
 chmod 700 "$DATA_DIR" "$DATA_DIR/native-core" "$DATA_DIR/local-accounts" "$DATA_DIR/local-logins" 2>/dev/null || true
+# 容器重启会创建新的 PID 命名空间；旧容器遗留的 pid=1 锁文件不能按宿主机进程判断。
+rm -f "$DATA_DIR/wx-bridge.lock"
 
 if [ ! -s "$DATA_DIR/native-agent.token" ]; then
   node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex')+'\n')" > "$DATA_DIR/native-agent.token"
