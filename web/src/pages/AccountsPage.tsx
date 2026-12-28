@@ -228,7 +228,6 @@ function LoginModal({
 }) {
   const { message: toast } = App.useApp();
   const queryClient = useQueryClient();
-  const [qrTick, setQrTick] = useState(() => Date.now());
   const queryKey = ['onboarding', 'login', accountId] as const;
   const accountQuery = accountId ? `accountId=${encodeURIComponent(accountId)}` : '';
 
@@ -272,9 +271,6 @@ function LoginModal({
   useEffect(() => {
     if (!open || !accountId) return;
     start();
-    setQrTick(Date.now());
-    const timer = window.setInterval(() => setQrTick(Date.now()), 2000);
-    return () => window.clearInterval(timer);
     // 仅在打开弹窗或切换账号时启动一轮新登录
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, accountId]);
@@ -334,12 +330,7 @@ function LoginModal({
               {login?.authenticated ? (
                 <BeSpin />
               ) : login?.qrReady ? (
-                <img
-                  key={qrTick}
-                  src={`/api/onboarding/login/qr.png?${accountQuery}&t=${qrTick}`}
-                  alt="微信登录二维码"
-                  draggable={false}
-                />
+                <QrCodeImage accountQuery={accountQuery} />
               ) : (
                 <div className="wb-login-qr-placeholder">
                   <BeSpin />
@@ -361,6 +352,66 @@ function LoginModal({
       </div>
     </BeModal>
   );
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function QrCodeImage({ accountQuery }: { accountQuery: string }) {
+  const [src, setSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let timer: number | undefined;
+    let currentUrl: string | null = null;
+    let lastBytes: Uint8Array | null = null;
+    const controller = new AbortController();
+
+    const load = async () => {
+      try {
+        const response = await fetch(`/api/onboarding/login/qr.png?${accountQuery}&t=${Date.now()}`, {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (response.ok) {
+          const bytes = new Uint8Array(await response.arrayBuffer());
+          if (!cancelled && (!lastBytes || !sameBytes(lastBytes, bytes))) {
+            lastBytes = bytes;
+            const nextUrl = URL.createObjectURL(new Blob([bytes], { type: response.headers.get('content-type') || 'image/png' }));
+            if (currentUrl) URL.revokeObjectURL(currentUrl);
+            currentUrl = nextUrl;
+            setSrc(nextUrl);
+          }
+        }
+      } catch {
+        // 网络抖动时保留上一张二维码，下一轮继续拉取
+      }
+      if (!cancelled) timer = window.setTimeout(load, 2000);
+    };
+
+    void load();
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (timer !== undefined) window.clearTimeout(timer);
+      if (currentUrl) URL.revokeObjectURL(currentUrl);
+    };
+  }, [accountQuery]);
+
+  if (!src) {
+    return (
+      <div className="wb-login-qr-placeholder">
+        <BeSpin />
+        <span>正在加载二维码…</span>
+      </div>
+    );
+  }
+  return <img src={src} alt="微信登录二维码" draggable={false} />;
 }
 
 function AccountModal({
