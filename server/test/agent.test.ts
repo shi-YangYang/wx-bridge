@@ -360,6 +360,52 @@ test('Agent 取消：工具执行中途取消不留下孤立 tool_calls，后续
   }
 });
 
+test('Agent 取消：工具在账号登出后完成入队也会清理迟到消息', async () => {
+  const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
+  try {
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    let toolStartedResolve: (() => void) | undefined;
+    const toolStarted = new Promise<void>((resolve) => { toolStartedResolve = resolve; });
+    let releaseTool: (() => void) | undefined;
+    const internal = ctx.bridge.agent as unknown as {
+      toolMap: Map<string, { execute: (args: Record<string, unknown>, context: { accountId: string; runId: string; sessionId: string }) => Promise<string> }>;
+    };
+    const tool = internal.toolMap.get('wx_remember');
+    assert.ok(tool);
+    tool.execute = async (_args, context) => {
+      toolStartedResolve?.();
+      await new Promise<void>((resolve) => { releaseTool = resolve; });
+      const item = ctx.bridge.outbox.enqueue({
+        accountId: context.accountId,
+        conversationId: 'wxid_late_tool',
+        content: '工具在取消后才入队的消息',
+        source: 'api',
+        meta: { agent: { runId: context.runId, sessionId: context.sessionId, tool: 'wx_remember' } },
+      });
+      return `queued:${item.id}`;
+    };
+    const pending = ctx.bridge.agent.chat({
+      accountId: account.id,
+      conversationId: 'wxid_late_tool',
+      text: 'CALL wx_remember {"key":"late","content":"late"}',
+      deliver: false,
+    });
+    await toolStarted;
+    await waitFor(() => releaseTool !== undefined);
+    assert.equal(ctx.bridge.agent.cancelRunsForAccount(account.id), 1);
+    releaseTool!();
+    await assert.rejects(pending, (error: any) => error?.code === 'agent_run_cancelled');
+    const rows = ctx.bridge.db.prepare(
+      "SELECT status, reason FROM outbox WHERE account_id = ? AND conversation_id = 'wxid_late_tool'",
+    ).all(account.id) as Array<{ status: string; reason: string | null }>;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].status, 'cancelled');
+    assert.equal(rows[0].reason, 'agent_run_cancelled');
+  } finally {
+    await ctx.close();
+  }
+});
+
 test('wx-bridge 能力工具：发送、会话/消息查询、画像读取与更新', async () => {
   const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
   try {

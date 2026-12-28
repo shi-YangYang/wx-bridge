@@ -327,6 +327,24 @@ export class OutboxService {
     return rows.length;
   }
 
+  /** 取消某次 Agent 运行产生的待发消息，避免工具在账号登出后才完成时留下迟到外发。 */
+  cancelPendingForAgentRun(runId: string, reason = 'agent_run_cancelled'): number {
+    const now = this.clock.now();
+    const rows = this.db.prepare(`
+      SELECT id FROM outbox
+      WHERE status IN ('pending', 'sending')
+        AND json_extract(meta_json, '$.agent.runId') = ?
+    `).all(runId) as Array<{ id: string }>;
+    for (const row of rows) {
+      this.db.prepare(`
+        UPDATE outbox SET status = 'cancelled', decision = 'cancel', reason = ?, next_attempt_at = ?, updated_at = ?
+        WHERE id = ? AND status IN ('pending', 'sending')
+      `).run(reason, now, now, row.id);
+      this.events.emit('outbox', { item: this.get(row.id) });
+    }
+    return rows.length;
+  }
+
   markRetry(id: string, now: number, error: string, until: number, kind: 'transient' | 'offline' | 'risk'): void {
     this.db.prepare(`
       UPDATE outbox SET status = 'pending', decision = 'retry', reason = ?, next_attempt_at = ?, last_error = ?, updated_at = ?

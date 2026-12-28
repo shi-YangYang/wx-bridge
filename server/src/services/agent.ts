@@ -225,6 +225,7 @@ export class AgentService {
   private readonly tools: AgentToolDefinition[];
   private readonly toolMap: Map<string, AgentToolDefinition>;
   private readonly queues = new Map<string, Promise<void>>();
+  private readonly cancelledRunIds = new Set<string>();
 
   constructor(private readonly deps: AgentServiceDeps) {
     const allTools = buildAgentTools(deps.config.agentWorkspace, {
@@ -1016,6 +1017,7 @@ export class AgentService {
       WHERE account_id = ? AND status IN ('queued', 'running')
     `).run(reason, now, accountId);
     for (const row of rows) {
+      this.cancelledRunIds.add(row.id);
       this.deps.events.emit('agent', { action: 'failed', runId: row.id, reason: 'account_logged_out', error: reason });
     }
     return rows.length;
@@ -1029,7 +1031,12 @@ export class AgentService {
   }
 
   private assertRunActive(runId: string): void {
-    if (!this.isRunRunning(runId)) throw new AgentRunCancelledError();
+    if (!this.isRunRunning(runId)) {
+      if (this.cancelledRunIds.delete(runId)) {
+        this.deps.outbox.cancelPendingForAgentRun(runId);
+      }
+      throw new AgentRunCancelledError();
+    }
   }
 
   private providerTools(): ProviderToolSchema[] {
@@ -1271,7 +1278,10 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
   private async executeRun(runId: string): Promise<AgentChatResult> {
     const runRow = this.deps.db.prepare('SELECT * FROM agent_runs WHERE id = ?').get(runId) as RunRow | undefined;
     if (!runRow) throw notFound('agent_run_not_found', 'Agent 运行记录不存在');
-    if (runRow.status !== 'queued') throw new AgentRunCancelledError();
+    if (runRow.status !== 'queued') {
+      this.cancelledRunIds.delete(runId);
+      throw new AgentRunCancelledError();
+    }
     const startedAt = this.deps.clock.now();
     this.migrateRunStatus(runId, 'running', startedAt);
     const toolLogs: AgentToolLog[] = [];
@@ -1453,6 +1463,8 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
       this.deps.events.emit('agent', { action: 'failed', runId, error: message });
       if (error instanceof AppError) throw error;
       throw new AppError(502, 'agent_failed', `Agent 运行失败：${message}`);
+    } finally {
+      this.cancelledRunIds.delete(runId);
     }
   }
 }

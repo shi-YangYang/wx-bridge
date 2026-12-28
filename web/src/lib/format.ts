@@ -110,6 +110,7 @@ export const REASON_LABEL: Record<string, string> = {
   send_error: '发送失败',
   cancelled_by_user: '已手动取消',
   account_logged_out: '账号已登出，未发送',
+  agent_run_cancelled: '任务已取消，未发送',
 };
 
 export const RISK_TYPE_LABEL: Record<string, string> = {
