@@ -99,6 +99,14 @@ function Shell() {
   useEffect(() => {
     setMobileNavOpen(false);
   }, [location.pathname]);
+  useEffect(() => {
+    if (!mobileNavOpen) return undefined;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMobileNavOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [mobileNavOpen]);
 
   const handleEvent = useCallback((type: string, payload?: unknown) => {
     const pending = pendingQueriesRef.current;
@@ -176,7 +184,7 @@ function Shell() {
 
   return (
     <div className="wb-shell">
-      <aside className={`wb-sider${mobileNavOpen ? ' is-mobile-open' : ''}`}>
+      <aside id="wb-primary-nav" className={`wb-sider${mobileNavOpen ? ' is-mobile-open' : ''}`}>
         <div className="wb-brand">
           <img src="/favicon.svg" alt="" width={36} height={36} draggable={false} style={{ flex: '0 0 36px' }} />
           <div className="wb-brand-text">
@@ -267,6 +275,7 @@ function Shell() {
               className="wb-mobile-menu-btn"
               icon={<MenuOutlined />}
               aria-label="打开导航菜单"
+              aria-controls="wb-primary-nav"
               aria-expanded={mobileNavOpen}
               title="导航菜单"
               onClick={() => setMobileNavOpen(true)}
