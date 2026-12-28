@@ -7223,3 +7223,49 @@ body {
   }
   .wb-chat-back.ant-btn { display: inline-flex; margin-left: -6px; }
 }
+
+/* 回复管理移动端：把宽表改为逐会话卡片，避免横向滚动才能点到控制项 */
+@media (max-width: 760px) {
+  .wb-reply-table-card .ant-table-content {
+    overflow-x: visible !important;
+  }
+  .wb-reply-table-card .ant-table-content > table {
+    display: block !important;
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+  .wb-reply-table-card .ant-table-thead { display: none; }
+  .wb-reply-table-card .ant-table-tbody { display: flex; flex-direction: column; }
+  .wb-reply-table-card .ant-table-tbody > tr.ant-table-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "conversation status" "mode mode";
+    gap: 10px 12px;
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--wb-line);
+  }
+  .wb-reply-table-card .ant-table-tbody > tr.ant-table-row > td {
+    display: block;
+    padding: 0 !important;
+    border: 0 !important;
+  }
+  .wb-reply-table-card .ant-table-tbody > tr.ant-table-row > td:nth-child(1) {
+    grid-area: conversation;
+    min-width: 0;
+  }
+  .wb-reply-table-card .ant-table-tbody > tr.ant-table-row > td:nth-child(2) {
+    display: none !important;
+  }
+  .wb-reply-table-card .ant-table-tbody > tr.ant-table-row > td:nth-child(3) {
+    grid-area: status;
+    align-self: center;
+    justify-self: end;
+  }
+  .wb-reply-table-card .ant-table-tbody > tr.ant-table-row > td:nth-child(4) {
+    grid-area: mode;
+  }
+  .wb-reply-table-card .wb-reply-conversation { min-width: 0; }
+  .wb-reply-table-card .wb-reply-mode.ant-segmented { width: 100%; }
+  .wb-reply-table-card .wb-reply-mode .ant-segmented-group { width: 100%; }
+  .wb-reply-table-card .wb-reply-mode .ant-segmented-item { flex: 1 1 0; }
+}
