@@ -363,7 +363,7 @@ async function qrLogin(config, flags) {
   out('需要手机微信扫码登录（统一入口 npm run dev 会自动调用此流程）：');
   out(`  登录页：${page.url}  （本次登录期间可刷新/保存书签，登录结束自动关闭）`);
   out(`  二维码图片：${path.join(loginDir, 'qr.png')}（失效后自动刷新为 qr-1.png 等）`);
-  out('确认登录后服务器将保存设备信任，之后 `npm run dev` 不需要重复扫码。');
+  out('登录成功后设备信任保存在服务器；运行期间保持登录，正常关闭后下次启动需重新扫码。');
   out('');
   const timeoutSeconds = Math.min(900, Math.max(30, Number(flags.timeout || 900)));
   const child = spawn(
