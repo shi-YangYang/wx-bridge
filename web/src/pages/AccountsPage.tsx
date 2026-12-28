@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Form } from 'antd';
 import { CheckCircleFilled, EditOutlined, LogoutOutlined, PlusOutlined, QrcodeOutlined } from '@ant-design/icons';
@@ -453,6 +453,7 @@ function AccountModal({
 }) {
   const { message: toast } = App.useApp();
   const [form] = Form.useForm<AccountFormValues>();
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     if (!open) return;
@@ -469,14 +470,18 @@ function AccountModal({
       onSaved(data.account);
     },
     onError: (error) => toast.error(errorMessage(error)),
+    onSettled: () => { submittingRef.current = false; },
   });
 
   const submit = async () => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     try {
       const values = await form.validateFields();
       mutation.mutate(values);
     } catch {
       // 校验错误已展示在表单上
+      submittingRef.current = false;
     }
   };
 
@@ -488,10 +493,13 @@ function AccountModal({
       cancelText="取消"
       confirmLoading={mutation.isPending}
       onOk={() => void submit()}
-      onCancel={onClose}
+      onCancel={() => { if (!submittingRef.current) onClose(); }}
       width={440}
       destroyOnHidden
       maskClosable={!mutation.isPending}
+      closable={!mutation.isPending}
+      keyboard={!mutation.isPending}
+      cancelButtonProps={{ disabled: mutation.isPending }}
     >
       <Form<AccountFormValues> form={form} layout="vertical" requiredMark={false} style={{ marginTop: 12 }}>
         <Form.Item name="name" label="账号名称" rules={[{ required: true, whitespace: true, message: '请填写账号名称' }, { max: 60, message: '不超过 60 个字符' }]}>
@@ -522,6 +530,7 @@ function AccountEditModal({
 }) {
   const { message: toast } = App.useApp();
   const [form] = Form.useForm<AccountEditValues>();
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     if (!account) return;
@@ -542,14 +551,18 @@ function AccountEditModal({
       onSaved();
     },
     onError: (error) => toast.error(errorMessage(error)),
+    onSettled: () => { submittingRef.current = false; },
   });
 
   const submit = async () => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     try {
       const values = await form.validateFields();
       mutation.mutate(values);
     } catch {
       // 校验错误已显示在表单中
+      submittingRef.current = false;
     }
   };
 
@@ -561,11 +574,13 @@ function AccountEditModal({
       cancelText="取消"
       confirmLoading={mutation.isPending}
       onOk={() => void submit()}
-      onCancel={onClose}
+      onCancel={() => { if (!submittingRef.current) onClose(); }}
       width={440}
       destroyOnHidden
       maskClosable={!mutation.isPending}
       cancelButtonProps={{ disabled: mutation.isPending }}
+      closable={!mutation.isPending}
+      keyboard={!mutation.isPending}
     >
       <Form<AccountEditValues>
         form={form}
