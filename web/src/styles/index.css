@@ -7331,3 +7331,63 @@ body {
     backdrop-filter: blur(1px);
   }
 }
+
+/* 发送队列移动端：宽表改为逐条卡片，状态与取消/重试无需横向滚动 */
+@media (max-width: 760px) {
+  .wb-table-surface-body .ant-table-header { display: none; }
+  .wb-table-surface-body .ant-table-body {
+    max-height: none !important;
+    overflow: visible !important;
+  }
+  .wb-table-surface-body .ant-table-body > table {
+    display: block !important;
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+  .wb-table-surface-body .ant-table-tbody { display: flex; flex-direction: column; }
+  .wb-table-surface-body .ant-table-tbody > tr.ant-table-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "content content"
+      "conversation status"
+      "time actions";
+    gap: 8px 12px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--wb-line);
+  }
+  .wb-table-surface-body .ant-table-tbody > tr.ant-table-row > td {
+    display: block;
+    padding: 0 !important;
+    border: 0 !important;
+  }
+  .wb-table-surface-body .ant-table-tbody > tr.ant-table-row > td:nth-child(1) {
+    grid-area: content;
+    min-width: 0;
+  }
+  .wb-table-surface-body .ant-table-tbody > tr.ant-table-row > td:nth-child(2) {
+    grid-area: conversation;
+    min-width: 0;
+  }
+  .wb-table-surface-body .ant-table-tbody > tr.ant-table-row > td:nth-child(3),
+  .wb-table-surface-body .ant-table-tbody > tr.ant-table-row > td:nth-child(6) {
+    display: none !important;
+  }
+  .wb-table-surface-body .ant-table-tbody > tr.ant-table-row > td:nth-child(4) {
+    grid-area: status;
+    align-self: start;
+    justify-self: end;
+  }
+  .wb-table-surface-body .ant-table-tbody > tr.ant-table-row > td:nth-child(5) {
+    grid-area: time;
+    align-self: center;
+  }
+  .wb-table-surface-body .ant-table-tbody > tr.ant-table-row > td:nth-child(7) {
+    grid-area: actions;
+    align-self: center;
+    justify-self: end;
+  }
+  .wb-table-surface-body .wb-outbox-content-cell { min-width: 0; }
+  .wb-table-surface-body .wb-outbox-content-trigger.ant-btn { max-width: 100%; }
+  .wb-table-surface-body .wb-outbox-reason { max-width: 132px; }
+}
