@@ -1455,7 +1455,10 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
         ...(deliveryError ? { deliveryError } : {}),
       };
     } catch (error) {
-      if (error instanceof AgentRunCancelledError) throw error;
+      if (error instanceof AgentRunCancelledError) {
+        if (this.cancelledRunIds.delete(runId)) this.deps.outbox.cancelPendingForAgentRun(runId);
+        throw error;
+      }
       const message = error instanceof Error ? error.message : String(error);
       const finishedAt = this.deps.clock.now();
       this.deps.db.prepare("UPDATE agent_runs SET status = 'failed', error = ?, steps = ?, finished_at = ? WHERE id = ?")
