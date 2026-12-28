@@ -1363,14 +1363,19 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
         });
         this.assertRunActive(runId);
         if (completion.toolCalls.length > 0) {
-          this.insertMessage(runRow.session_id, 'assistant', completion.content ?? '', {
-            toolCallsJson: JSON.stringify(completion.toolCalls),
-          });
           llmMessages.push({ role: 'assistant', content: completion.content ?? null, tool_calls: completion.toolCalls });
+          const toolResults: Array<{ call: ToolCall; result: { ok: boolean; output: string } }> = [];
           for (const call of completion.toolCalls) {
             this.assertRunActive(runId);
             const result = await this.executeTool(call, context);
             this.assertRunActive(runId);
+            toolResults.push({ call, result });
+          }
+          // 整轮工具调用完成后一次性落库：中途取消或进程退出不会留下没有结果的 tool_calls 历史。
+          this.insertMessage(runRow.session_id, 'assistant', completion.content ?? '', {
+            toolCallsJson: JSON.stringify(completion.toolCalls),
+          });
+          for (const { call, result } of toolResults) {
             toolLogs.push({ name: call.function.name, ok: result.ok, output: truncateText(result.output, 500) });
             this.insertMessage(runRow.session_id, 'tool', result.output, {
               toolCallId: call.id,

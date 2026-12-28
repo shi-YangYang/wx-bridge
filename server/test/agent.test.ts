@@ -299,6 +299,67 @@ test('Agent 取消：账号登出时终止运行中的任务并阻止回复投�
   }
 });
 
+test('Agent 取消：工具执行中途取消不留下孤立 tool_calls，后续会话可继续', async () => {
+  let releaseTool: (() => void) | null = null;
+  let toolArrivedResolve: (() => void) | undefined;
+  const toolArrived = new Promise<void>((resolve) => { toolArrivedResolve = resolve; });
+  const slowToolServer = createServer((request, response) => {
+    request.resume();
+    request.on('end', () => {
+      releaseTool = () => {
+        if (response.writableEnded) return;
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('slow-tool-response');
+      };
+      toolArrivedResolve?.();
+    });
+  });
+  await new Promise<void>((resolve) => slowToolServer.listen(0, '127.0.0.1', () => resolve()));
+  const toolPort = (slowToolServer.address() as AddressInfo).port;
+  const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
+  try {
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    const pending = ctx.bridge.agent.chat({
+      accountId: account.id,
+      conversationId: 'wxid_cancel_tool',
+      text: `CALL web_fetch {"url":"http://127.0.0.1:${toolPort}/slow"}`,
+      deliver: false,
+    });
+    await toolArrived;
+    await waitFor(() => releaseTool !== null);
+    assert.equal(ctx.bridge.agent.cancelRunsForAccount(account.id), 1);
+    releaseTool!();
+    await assert.rejects(pending, (error: any) => error?.code === 'agent_run_cancelled');
+
+    const session = ctx.bridge.db.prepare(
+      "SELECT id FROM agent_sessions WHERE account_id = ? AND conversation_id = 'wxid_cancel_tool'",
+    ).get(account.id) as { id: string };
+    const afterCancel = ctx.bridge.db.prepare(
+      'SELECT role, tool_calls_json FROM agent_messages WHERE session_id = ? ORDER BY rowid',
+    ).all(session.id) as Array<{ role: string; tool_calls_json: string | null }>;
+    assert.deepEqual(afterCancel.map((row) => row.role), ['user']);
+    assert.equal(afterCancel.some((row) => Boolean(row.tool_calls_json)), false);
+
+    const next = await ctx.bridge.agent.chat({
+      accountId: account.id,
+      conversationId: 'wxid_cancel_tool',
+      text: '继续正常回复',
+      deliver: false,
+    });
+    assert.equal(next.reply, '收到：继续正常回复');
+    const afterNext = ctx.bridge.db.prepare(
+      'SELECT role, tool_calls_json FROM agent_messages WHERE session_id = ? ORDER BY rowid',
+    ).all(session.id) as Array<{ role: string; tool_calls_json: string | null }>;
+    assert.deepEqual(afterNext.map((row) => row.role), ['user', 'user', 'assistant']);
+    assert.equal(afterNext.some((row) => Boolean(row.tool_calls_json)), false);
+  } finally {
+    if (releaseTool) (releaseTool as () => void)();
+    await ctx.close();
+    slowToolServer.closeAllConnections?.();
+    await new Promise<void>((resolve) => slowToolServer.close(() => resolve()));
+  }
+});
+
 test('wx-bridge 能力工具：发送、会话/消息查询、画像读取与更新', async () => {
   const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
   try {
