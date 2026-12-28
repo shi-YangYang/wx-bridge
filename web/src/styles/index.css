@@ -7121,3 +7121,20 @@ body {
 @media (max-width: 760px) {
   .wb-ov-protect-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* API Key 页面：订阅预设收进表单，并压缩表单与模型选择区之间的间距 */
+.wb-apikey-page .wb-apikey-card {
+  padding-top: 18px;
+  padding-bottom: 14px;
+  gap: 10px;
+}
+.wb-apikey-page .wb-apikey-models-card {
+  padding-top: 8px;
+  padding-bottom: 18px;
+  gap: 10px;
+}
+.wb-apikey-page .wb-apikey-form {
+  margin-top: 0;
+  gap: 10px !important;
+}
+.wb-apikey-page .wb-apikey-models-status { margin-bottom: 0; }

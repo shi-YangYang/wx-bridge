@@ -8,7 +8,7 @@ import {
 import { api, errorMessage } from '@/lib/api';
 import type { AgentApiKeysResponse, AgentApiProfile, AgentModelInfo, AgentSettingsResponse, ApiConnectionResult } from '@/lib/types';
 import {
-  BeButton, BeDivider, BeFlex, BeIconButton, BeInput, BePanel, BePasswordInput, BePopconfirm, BeRow,
+  BeButton, BeFlex, BeIconButton, BeInput, BePanel, BePasswordInput, BePopconfirm,
   BeSelect, BeStack, BeTag, BeText,
 } from '@/components/beui';
 import { PageActions } from '@/components/PageChrome';
@@ -75,7 +75,6 @@ export function ApiKeysPage() {
   const [testResult, setTestResult] = useState<ApiConnectionResult | null>(null);
   const [selectedModel, setSelectedModel] = useState('');
   const [selectedEffort, setSelectedEffort] = useState('');
-  const [modelSearch, setModelSearch] = useState('');
   const initializedRef = useRef(false);
   const autoFetchedRef = useRef(new Set<string>());
 
@@ -168,7 +167,6 @@ export function ApiKeysPage() {
       const saved = next.profiles.find((profile) => profile.id === savedId);
       setForm(formFromProfile(saved));
       setTestResult(null);
-      setModelSearch('');
       void queryClient.invalidateQueries({ queryKey: ['agent', 'settings'] });
       void queryClient.invalidateQueries({ queryKey: ['agent', 'tools'] });
       toast.success('API 已保存，正在自动获取模型与思考强度');
@@ -211,7 +209,6 @@ export function ApiKeysPage() {
       setEditingId(nextProfile?.id ?? NEW_ID);
       setForm(formFromProfile(nextProfile));
       setTestResult(null);
-      setModelSearch('');
       setSelectedModel(settingsQuery.data?.model || '');
       setSelectedEffort(settingsQuery.data?.reasoningEffort || '');
       void queryClient.invalidateQueries({ queryKey: ['agent', 'settings'] });
@@ -236,13 +233,6 @@ export function ApiKeysPage() {
   });
 
   const modelInfo = useMemo(() => models.find((model) => model.id === selectedModel), [models, selectedModel]);
-  const filteredModels = useMemo(() => {
-    const needle = modelSearch.trim().toLowerCase();
-    const list = needle
-      ? models.filter((model) => model.id.toLowerCase().includes(needle))
-      : models;
-    return list.slice(0, 80);
-  }, [models, modelSearch]);
 
   const updateForm = (patch: Partial<FormState>) => {
     setForm((current) => ({ ...current, ...patch }));
@@ -252,13 +242,20 @@ export function ApiKeysPage() {
     setEditingId(profile.id);
     setForm(formFromProfile(profile));
     setTestResult(null);
-    setModelSearch('');
   };
   const startPreset = (preset: SubscriptionPreset) => {
     setEditingId(NEW_ID);
     setForm(formFromPreset(preset));
     setTestResult(null);
-    setModelSearch('');
+  };
+  const applyPreset = (preset: SubscriptionPreset) => {
+    setForm((current) => ({
+      ...current,
+      name: preset.name,
+      baseUrl: preset.baseUrl,
+      presetId: preset.id,
+    }));
+    setTestResult(null);
   };
   const chooseModel = (id: string) => {
     setSelectedModel(id);
@@ -288,7 +285,6 @@ export function ApiKeysPage() {
   const canSave = Boolean(form.name.trim() && form.baseUrl.trim() && (!isNew || form.apiKey.trim()));
   const canTest = Boolean(form.baseUrl.trim() && (!isNew || form.apiKey.trim()));
   const fetchingModels = modelsMutation.isPending || modelsQuery.isFetching;
-  const hasReasoningModels = models.some((model) => model.reasoning);
 
   return (
     <>
@@ -314,22 +310,20 @@ export function ApiKeysPage() {
       </PageActions>
     <BeStack className="wb-apikey-page" gap={0}>
       <BePanel className="wb-apikey-card">
-        <BeStack className="wb-apikey-presets" gap={8}>
-          <BeFlex gap={8} wrap="wrap">
-            {PRESETS.map((preset) => (
-              <BeButton
-                key={preset.id}
-                size="small"
-                className={`wb-apikey-preset${form.presetId === preset.id ? ' is-active' : ''}`}
-                onClick={() => { if (form.presetId !== preset.id) startPreset(preset); }}
-              >
-                {preset.label}
-              </BeButton>
-            ))}
-          </BeFlex>
-        </BeStack>
-
         <BeStack className="wb-apikey-form" gap={12}>
+          <BeStack className="wb-apikey-field" gap={5}>
+            <BeText as="label" strong className="wb-apikey-label">订阅预设</BeText>
+            <BeSelect
+              value={form.presetId}
+              options={PRESETS.map((preset) => ({ value: preset.id, label: preset.label }))}
+              onChange={(value) => {
+                const preset = presetById(String(value));
+                if (preset && preset.id !== form.presetId) applyPreset(preset);
+              }}
+              disabled={saving}
+              style={{ width: '100%' }}
+            />
+          </BeStack>
           <BeStack className="wb-apikey-field" gap={5}>
             <BeText as="label" strong className="wb-apikey-label">名称</BeText>
             <BeInput
@@ -383,7 +377,7 @@ export function ApiKeysPage() {
               disabled={saving || !canTest}
               onClick={() => testMutation.mutate()}
             >
-              测试连接
+              连通性测试
             </BeButton>
             <BeButton
               icon={<ReloadOutlined />}
@@ -434,9 +428,9 @@ export function ApiKeysPage() {
       </BePanel>
 
       <BePanel className="wb-apikey-card wb-apikey-models-card">
-        {fetchingModels || hasReasoningModels ? (
+        {fetchingModels ? (
           <BeFlex className="wb-apikey-models-status" justify="flex-end" gap={6} wrap="wrap">
-            {fetchingModels ? <BeTag color="processing">获取中…</BeTag> : hasReasoningModels ? <BeTag color="purple">思考强度已自动读取</BeTag> : null}
+            <BeTag color="processing">获取中…</BeTag>
           </BeFlex>
         ) : null}
 
@@ -482,43 +476,6 @@ export function ApiKeysPage() {
           <BeTag color="processing" className="wb-apikey-current-model">{currentModel}</BeTag>
           {currentEffort ? <BeTag color="purple">思考强度 {currentEffort}</BeTag> : null}
         </BeFlex>
-
-        <BeDivider />
-
-        {models.length === 0 ? (
-          <BeFlex className="wb-apikey-models-empty" justify="center" align="center">
-            <BeText type="secondary">{isNew ? '保存 API 后自动获取模型与思考强度' : fetchingModels ? '正在获取模型与思考强度…' : '暂无模型，点击「获取模型 ID」重试'}</BeText>
-          </BeFlex>
-        ) : (
-          <BeStack className="wb-apikey-model-area" gap={8}>
-            <BeInput
-              allowClear
-              value={modelSearch}
-              onChange={(event) => setModelSearch(event.target.value)}
-              placeholder="搜索模型 ID"
-              className="wb-apikey-model-search"
-            />
-            <BeStack className="wb-apikey-model-list" gap={5}>
-              {filteredModels.length === 0 ? (
-                <BeText type="secondary" className="wb-apikey-model-no-match">没有匹配的模型</BeText>
-              ) : filteredModels.map((model) => (
-                <BeButton
-                  key={model.id}
-                  type="text"
-                  className={`wb-apikey-model-row${selectedModel === model.id ? ' is-selected' : ''}`}
-                  onClick={() => chooseModel(model.id)}
-                >
-                  <BeFlex className="wb-apikey-model-line" justify="space-between" align="center" gap={10} wrap="wrap">
-                    <BeText as="span" strong className="wb-apikey-model-id">{model.id}</BeText>
-                    {model.reasoning ? (
-                      <BeTag color="purple" className="wb-apikey-model-effort">思考 {model.reasoningEfforts.join(' / ')}</BeTag>
-                    ) : null}
-                  </BeFlex>
-                </BeButton>
-              ))}
-            </BeStack>
-          </BeStack>
-        )}
       </BePanel>
     </BeStack>
     </>
