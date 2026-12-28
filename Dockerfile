@@ -3,10 +3,13 @@
 FROM node:24-bookworm-slim AS build
 WORKDIR /app
 
+ARG NPM_REGISTRY=https://registry.npmjs.org/
+
 COPY package.json package-lock.json ./
+COPY cli/package.json cli/package.json
 COPY server/package.json server/package.json
 COPY web/package.json web/package.json
-RUN npm ci --no-audit --no-fund
+RUN npm config set registry "$NPM_REGISTRY" && npm ci --no-audit --no-fund
 
 COPY server/tsconfig.json server/tsconfig.json
 COPY server/src server/src
