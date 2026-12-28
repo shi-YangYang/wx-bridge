@@ -448,16 +448,18 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
       || replyingConversations.has(selectedConversation)),
   );
   const latestMessageAt = messages.length > 0 ? messages[messages.length - 1].createdAt : 0;
+  const latestPendingAt = pending.length > 0 ? pending[pending.length - 1].createdAt : 0;
+  const latestActivityAt = Math.max(latestMessageAt, latestPendingAt);
   const failedRun = useMemo(() => {
-    if (isReplying || latestMessageAt === 0) return null;
+    if (isReplying || latestActivityAt === 0) return null;
     return conversationRuns.find((run) => (
       run.deliver
       && run.status === 'failed'
       && Boolean(run.error)
       && !/运行已取消/.test(run.error ?? '')
-      && (run.finishedAt ?? run.createdAt) > latestMessageAt
+      && (run.finishedAt ?? run.createdAt) > latestActivityAt
     )) ?? null;
-  }, [conversationRuns, isReplying, latestMessageAt]);
+  }, [conversationRuns, isReplying, latestActivityAt]);
   const filteredConversations = useMemo(() => {
     const keyword = filter.trim().toLowerCase();
     if (!keyword) return conversations;
