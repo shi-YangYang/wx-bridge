@@ -88,7 +88,9 @@ export function registerAccountRoutes(app: FastifyInstance, bridge: Bridge, loca
 
   app.post('/api/accounts/:id/enable', async (request) => {
     const { id } = request.params as { id: string };
-    return { account: view(await bridge.runtime.setEnabled(id, true)) };
+    const account = await bridge.runtime.setEnabled(id, true);
+    localLogin?.ensureManagedRunning(id);
+    return { account: view(account) };
   });
 
   app.post('/api/accounts/:id/disable', async (request) => {

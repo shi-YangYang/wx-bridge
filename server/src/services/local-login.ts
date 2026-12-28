@@ -181,11 +181,17 @@ export class LocalLoginService {
 
   async init(): Promise<void> {
     for (const [accountId, entry] of this.registry) {
-      const account = this.accounts.find(accountId);
-      if (!account || !account.enabled) continue;
-      if (entry.autoStart === false) continue;
-      this.startManagedSidecar(entry);
+      this.ensureManagedRunning(accountId);
     }
+  }
+
+  /** 账号启用或服务启动时，仅对已登录且未登出的本机账号恢复 sidecar。 */
+  ensureManagedRunning(accountId: string): void {
+    const entry = this.registry.get(accountId);
+    if (!entry) return;
+    const account = this.accounts.find(accountId);
+    if (!account || !account.enabled || entry.autoStart === false) return;
+    this.startManagedSidecar(entry);
   }
 
   async prepareManagedAccount(): Promise<PreparedLocalAccount> {
