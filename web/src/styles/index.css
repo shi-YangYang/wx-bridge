@@ -7122,6 +7122,41 @@ body {
   .wb-ov-protect-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+/* 消息页：Agent 回复中状态 */
+.wb-conv-top .wb-conv-name { flex: 1 1 auto; min-width: 0; }
+.wb-conv-replying {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  color: var(--wb-accent-ink);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.wb-conv-replying i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--wb-accent);
+  animation: wb-reply-pulse 1.2s infinite ease-in-out;
+}
+@keyframes wb-reply-pulse {
+  0%, 100% { opacity: .35; transform: scale(.8); }
+  50% { opacity: 1; transform: scale(1); }
+}
+.wb-chat-replying-tag.ant-tag { margin-inline-start: 6px !important; margin-inline-end: 0; font-weight: 500; }
+.wb-replying-row { margin-top: 2px; }
+.wb-bubble.wb-replying-bubble {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+}
+.wb-replying-bubble .wb-typing-bubble { min-width: 0; padding: 0; gap: 4px; }
+.wb-replying-label { color: var(--wb-ink-2); font-size: 12.5px; font-weight: 550; }
+
 /* API Key 页面：订阅预设收进表单，并压缩表单与模型选择区之间的间距 */
 .wb-apikey-page .wb-apikey-card {
   padding-top: 18px;

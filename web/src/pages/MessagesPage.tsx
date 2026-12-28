@@ -5,7 +5,7 @@ import { App } from 'antd';
 import { FileTextOutlined, HistoryOutlined, LinkOutlined, MessageOutlined, PaperClipOutlined, PictureOutlined, SettingOutlined, SmileOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import { formatClock, formatRelative, formatShort, isOutgoingMessage, linkHost, outboxStatusMeta, reasonText, safeHttpUrl, truncate } from '@/lib/format';
-import type { ConversationSummary, Message, OutboxItem, StickerInfo } from '@/lib/types';
+import type { AgentRun, ConversationSummary, Message, OutboxItem, StickerInfo } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
 import { EmptyState, ErrorState, EntityAvatar, NoAccountState } from '@/components/ui';
 import { PageActions } from '@/components/PageChrome';
@@ -345,6 +345,21 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
     queryFn: () => api<{ conversations: ConversationSummary[] }>(`/api/conversations?accountId=${accountId}&limit=200`),
   });
   const conversations = useMemo(() => conversationsQuery.data?.conversations ?? [], [conversationsQuery.data]);
+  const agentRunsQuery = useQuery({
+    queryKey: ['agent', 'runs', accountId],
+    queryFn: () => api<{ runs: AgentRun[] }>(`/api/agent/runs?accountId=${encodeURIComponent(accountId)}&limit=100`),
+    refetchInterval: (query) => (
+      (query.state.data?.runs ?? []).some((run) => run.status === 'queued' || run.status === 'running') ? 2500 : false
+    ),
+  });
+  const replyingConversations = useMemo(
+    () => new Set(
+      (agentRunsQuery.data?.runs ?? [])
+        .filter((run) => run.status === 'queued' || run.status === 'running')
+        .map((run) => run.conversationId),
+    ),
+    [agentRunsQuery.data],
+  );
 
   useEffect(() => {
     if (conversations.length === 0) {
@@ -408,6 +423,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
   );
 
   const currentConversation = conversations.find((item) => item.conversationId === selectedConversation) ?? null;
+  const isReplying = Boolean(selectedConversation && replyingConversations.has(selectedConversation));
   const filteredConversations = useMemo(() => {
     const keyword = filter.trim().toLowerCase();
     if (!keyword) return conversations;
@@ -489,7 +505,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
   useEffect(() => {
     const node = scrollRef.current;
     if (node) node.scrollTop = node.scrollHeight;
-  }, [selectedConversation, messages.length, pending.length, messagesQuery.dataUpdatedAt]);
+  }, [selectedConversation, messages.length, pending.length, messagesQuery.dataUpdatedAt, isReplying]);
 
   const rows = useMemo<ChatRow[]>(() => {
     const result: ChatRow[] = [];
@@ -579,6 +595,9 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                     <span className="wb-conv-body">
                       <span className="wb-conv-top">
                         <span className="wb-conv-name">{item.name}</span>
+                        {replyingConversations.has(item.conversationId) ? (
+                          <span className="wb-conv-replying" role="status"><i />回复中</span>
+                        ) : null}
                         <span className="wb-conv-time">{formatRelative(item.lastAt)}</span>
                       </span>
                       <span className="wb-conv-last" style={{ display: 'block' }}>
@@ -610,6 +629,9 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                         <BeTag bordered={false} style={{ marginLeft: 8, fontWeight: 500 }}>
                           {currentConversation.conversationType === 'group' ? '群聊' : '私聊'}
                         </BeTag>
+                        {isReplying ? (
+                          <BeTag color="processing" bordered={false} className="wb-chat-replying-tag" role="status">回复中</BeTag>
+                        ) : null}
                       </div>
                       <div className="wb-chat-head-id">{currentConversation.conversationId}</div>
                     </div>
@@ -727,6 +749,16 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                       );
                     })
                   )}
+                  {isReplying ? (
+                    <div className="wb-bubble-row out wb-replying-row" role="status" aria-live="polite">
+                      <div className="wb-bubble-wrap">
+                        <div className="wb-bubble wb-replying-bubble">
+                          <span className="wb-replying-label">回复中</span>
+                          <span className="wb-typing-bubble" aria-hidden="true"><i /><i /><i /></span>
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
 
                 <div className="wb-composer">

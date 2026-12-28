@@ -4,7 +4,6 @@ import { App } from 'antd';
 import { ArrowRightOutlined, MessageOutlined, SendOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import {
-  ADAPTER_LABEL,
   formatCountdown,
   formatShort,
   RISK_TYPE_LABEL,
@@ -13,7 +12,6 @@ import {
 } from '@/lib/format';
 import type { AccountOverview, Message } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
-import { PageActions } from '@/components/PageChrome';
 import {
   ActivityChart,
   ActivityLegend,
@@ -83,10 +81,6 @@ function OverviewContent({ accountId }: { accountId: string }) {
 
   return (
     <>
-      <PageActions>
-        <span className="wb-context-pill">{ADAPTER_LABEL[account.adapter]}</span>
-      </PageActions>
-
       <div className="wb-stack">
         {account.status === 'risk_paused' || account.status === 'paused' ? (
           <BeAlert
