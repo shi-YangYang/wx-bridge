@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Form } from 'antd';
-import { CheckCircleFilled, EditOutlined, PlusOutlined, QrcodeOutlined } from '@ant-design/icons';
+import { CheckCircleFilled, EditOutlined, LogoutOutlined, PlusOutlined, QrcodeOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import { formatDateTime, formatShort, RISK_TYPE_LABEL } from '@/lib/format';
 import type { AccountView } from '@/lib/types';
@@ -80,6 +80,15 @@ export function AccountsPage() {
     onError: (error) => toast.error(errorMessage(error)),
   });
 
+  const logoutMutation = useMutation({
+    mutationFn: (id: string) => api(`/api/accounts/${id}/logout`, { method: 'POST' }),
+    onSuccess: () => {
+      toast.success('已退出登录，下次需重新扫码');
+      void invalidateBridgeQueries(queryClient);
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
+
   const beginLogin = (accountId: string, name: string) => {
     queryClient.setQueryData<LoginResponse>(['onboarding', 'login', accountId], startingLogin());
     setLoginAccountId(accountId);
@@ -117,6 +126,7 @@ export function AccountsPage() {
           {accounts.map((account) => {
             const seniority = `接入于 ${formatDateTime(account.warmupStartedAt ?? account.createdAt)}`;
             const canLogin = localAccountIds.has(account.id) && !account.connected;
+            const canLogout = localAccountIds.has(account.id) && account.connected;
             return (
               <div className="wb-account-card" key={account.id}>
                 <div className="wb-account-top">
@@ -153,6 +163,24 @@ export function AccountsPage() {
                     >
                       扫码登录
                     </BeButton>
+                  ) : null}
+                  {canLogout ? (
+                    <BePopconfirm
+                      title="退出这个微信账号？"
+                      description="登出后会清除登录态，下次需要重新扫码登录。"
+                      okText="退出登录"
+                      cancelText="取消"
+                      okButtonProps={{ danger: true }}
+                      onConfirm={() => logoutMutation.mutate(account.id)}
+                    >
+                      <BeButton
+                        size="small"
+                        icon={<LogoutOutlined />}
+                        loading={logoutMutation.isPending && logoutMutation.variables === account.id}
+                      >
+                        登出
+                      </BeButton>
+                    </BePopconfirm>
                   ) : null}
                   <BeButton
                     size="small"

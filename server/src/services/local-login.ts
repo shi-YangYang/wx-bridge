@@ -252,6 +252,55 @@ export class LocalLoginService {
     }
   }
 
+  /**
+   * 登出本机账号：通知微信退出并清除本地登录凭据，同时停止该账号由核心托管的 sidecar。
+   * 账号记录、消息历史与本地注册信息保留，下次可重新扫码登录。
+   */
+  async logoutAccount(accountId: string): Promise<{ remoteOutcome: string | null; loggedOut: boolean }> {
+    const account = this.accounts.get(accountId);
+    const entry = this.registry.get(accountId);
+    let alias: string | null = entry?.alias ?? null;
+    if (!alias && this.primaryAvailable
+      && account.adapter === 'sidecar'
+      && normalizeUrl(account.adapterConfig.baseUrl) === normalizeUrl(this.config.localSidecarUrl)) {
+      alias = '';
+    }
+    if (alias === null) throw unprocessable('local_login_unavailable', '该账号不是本机账号，无法登出');
+    const accountArgs = alias ? ['--account', alias] : [];
+
+    const logout = await this.runWx(['auth', 'logout', '--wait', '8', ...accountArgs], 15_000);
+    let remoteOutcome: string | null = null;
+    try {
+      const parsed = JSON.parse(logout.stdout.trim()) as { result?: { remoteOutcome?: string } };
+      remoteOutcome = typeof parsed?.result?.remoteOutcome === 'string' ? parsed.result.remoteOutcome : null;
+    } catch {
+      // 极旧版本或异常输出可能没有 JSON；本地登出围栏仍以下方结果为准
+    }
+    const forget = await this.runWx(['auth', 'forget', '--yes', ...accountArgs], 12_000);
+    if (logout.code !== 0 && forget.code !== 0) {
+      const detail = `${logout.stderr || forget.stderr || logout.stdout || forget.stdout || ''}`.trim().slice(-200);
+      throw unprocessable('local_logout_failed', `登出失败${detail ? `：${detail}` : ''}`);
+    }
+
+    if (entry) {
+      const sidecar = this.sidecars.get(entry.alias);
+      if (sidecar && sidecar.exitCode === null) {
+        try {
+          sidecar.kill('SIGTERM');
+        } catch {
+          // sidecar 可能已退出
+        }
+      }
+      this.sidecars.delete(entry.alias);
+    }
+    const deadline = Date.now() + 3000;
+    while (this.hooks.isAdapterConnected?.(accountId) === true && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    this.accounts.applyAdapterStatus(accountId, false);
+    return { remoteOutcome, loggedOut: true };
+  }
+
   private resolveJob(accountId?: string): { account: Account; job: LoginJob | undefined } {
     let account: Account | undefined;
     if (accountId) {

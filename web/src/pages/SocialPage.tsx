@@ -155,10 +155,6 @@ function SocialContent({ accountId, section }: { accountId: string; section: Soc
   const capabilitiesQuery = useQuery({
     queryKey: ['social', accountId, 'capabilities'],
     queryFn: () => api<{ capabilities: JsonRecord }>(`/api/social/capabilities?accountId=${encodeURIComponent(accountId)}`),
-    refetchInterval: (query) => {
-      const caps = query.state.data?.capabilities;
-      return caps?.adapter === 'sidecar' && caps?.connected !== true ? 1500 : false;
-    },
   });
   const caps = capabilitiesQuery.data?.capabilities;
   if (capabilitiesQuery.isLoading) return <LoadingBlock rows={4} />;
@@ -184,7 +180,7 @@ function SocialContent({ accountId, section }: { accountId: string; section: Soc
   return (
     <div className="wb-social-page">
       {!adapterSupported ? <div className="wb-state"><BeEmpty description="当前账号适配器不支持该功能（仅 sidecar）" /></div> : !connected ? (
-        <div className="wb-state"><BeEmpty description="账号正在连接，请稍候…" /></div>
+        <div className="wb-state"><BeEmpty description="账号当前离线，请先扫码登录" /></div>
       ) : !sectionEnabled ? <div className="wb-state"><BeEmpty description="当前微信内核暂不支持该功能" /></div> : (
         <>
           {section === 'requests' && <FriendRequestsTab accountId={accountId} remoteReject={caps?.friendRequestRemoteReject === true} />}

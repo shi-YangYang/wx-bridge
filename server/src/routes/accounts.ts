@@ -77,6 +77,15 @@ export function registerAccountRoutes(app: FastifyInstance, bridge: Bridge, loca
     return { ok: true };
   });
 
+  app.post('/api/accounts/:id/logout', async (request) => {
+    const { id } = request.params as { id: string };
+    if (!localLogin || typeof localLogin.logoutAccount !== 'function') {
+      throw unprocessable('local_login_unavailable', '当前服务未配置本机账号登出能力');
+    }
+    const result = await localLogin.logoutAccount(id);
+    return { ok: true, ...result };
+  });
+
   app.post('/api/accounts/:id/enable', async (request) => {
     const { id } = request.params as { id: string };
     return { account: view(await bridge.runtime.setEnabled(id, true)) };

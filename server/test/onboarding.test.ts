@@ -254,6 +254,17 @@ test('新增本机账号扫码登录：独立 wx alias 登录成功后启动对�
     const capabilities = (await ctx.api('GET', `/api/social/capabilities?accountId=${account.id}`)).json().capabilities;
     assert.equal(capabilities.adapter, 'sidecar');
     assert.equal(capabilities.connected, true);
+
+    const loggedOut = await ctx.api('POST', `/api/accounts/${account.id}/logout`);
+    assert.equal(loggedOut.statusCode, 200, loggedOut.body);
+    assert.equal(loggedOut.json().ok, true);
+    const afterLogout = (await ctx.api('GET', `/api/accounts/${account.id}`)).json().account;
+    assert.equal(afterLogout.status, 'offline');
+    assert.equal(afterLogout.connected, false);
+    assert.ok((await ctx.api('GET', '/api/onboarding')).json().local.accountIds.includes(account.id));
+    const logoutInvocations = readFileSync(env.logFile, 'utf8');
+    assert.match(logoutInvocations, new RegExp(`auth logout --wait 8 --account ${alias}`));
+    assert.match(logoutInvocations, new RegExp(`auth forget --yes --account ${alias}`));
   } finally {
     await ctx.close();
     rmSync(env.dir, { recursive: true, force: true });
