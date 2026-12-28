@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useBlocker, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App } from 'antd';
 import { ArrowRightOutlined, InfoCircleOutlined } from '@ant-design/icons';
@@ -96,6 +96,7 @@ function AgentSettingsContent() {
     ),
     [form, loaded, savedForm],
   );
+  const blocker = useBlocker(dirty);
 
   const settingsMutation = useMutation({
     mutationFn: (payload: SettingsForm) => api<AgentSettingsResponse>('/api/agent/settings', {
@@ -113,34 +114,33 @@ function AgentSettingsContent() {
 
   const resetForm = () => setForm(savedForm);
 
-  // 未保存的设置：刷新/关闭页面走原生提示，站内链接在捕获阶段确认，避免静默丢失长提示词。
+  // 未保存的设置：刷新/关闭页面走原生提示，SPA 路由切换由 useBlocker 统一确认。
   useEffect(() => {
     if (!dirty) return undefined;
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = '';
     };
-    const handleDocumentClick = (event: MouseEvent) => {
-      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-      const target = event.target instanceof Element ? event.target.closest('a[href]') : null;
-      if (!target || target.hasAttribute('download')) return;
-      const linkTarget = target.getAttribute('target');
-      if (linkTarget && linkTarget !== '_self') return;
-      const url = new URL((target as HTMLAnchorElement).href, window.location.href);
-      if (url.origin !== window.location.origin) return;
-      if (url.pathname === window.location.pathname && url.search === window.location.search && url.hash === window.location.hash) return;
-      if (!window.confirm('有未保存的修改，离开后将丢失。确定离开？')) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-    };
     window.addEventListener('beforeunload', handleBeforeUnload);
-    document.addEventListener('click', handleDocumentClick, true);
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload);
-      document.removeEventListener('click', handleDocumentClick, true);
     };
   }, [dirty]);
+
+  // 统一拦截所有 SPA 导航（链接、程序化跳转、浏览器前进/后退）。
+  useEffect(() => {
+    if (blocker.state !== 'blocked') return undefined;
+    const instance = modal.confirm({
+      title: '有未保存的修改',
+      content: '离开后将丢失当前提示词和参数修改。确定离开？',
+      okText: '离开',
+      cancelText: '继续编辑',
+      okButtonProps: { danger: true },
+      onOk: () => blocker.proceed(),
+      onCancel: () => blocker.reset(),
+    });
+    return () => instance.destroy();
+  }, [blocker.state]);
 
   const tools = toolsQuery.data?.tools ?? [];
   const toolOptions = tools.map((tool) => ({

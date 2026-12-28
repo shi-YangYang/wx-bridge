@@ -1,9 +1,10 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
-import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
+import { Navigate, NavLink, Route, RouterProvider, Routes, createBrowserRouter, useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { App as AntdApp, Select } from 'antd';
 import {
   CameraOutlined,
+  ContactsOutlined,
   ControlOutlined,
   DashboardOutlined,
   DownOutlined,
@@ -17,6 +18,7 @@ import {
   TableOutlined,
   TeamOutlined,
   UserAddOutlined,
+  UsergroupAddOutlined,
 } from '@ant-design/icons';
 import { api } from '@/lib/api';
 import { STATUS_META } from '@/lib/format';
@@ -44,9 +46,9 @@ const NAV_ITEMS = [
 
 const SOCIAL_ITEMS = [
   { to: '/social/requests', label: '新的朋友', icon: <UserAddOutlined /> },
-  { to: '/social/contacts', label: '联系人', icon: <TeamOutlined /> },
+  { to: '/social/contacts', label: '联系人', icon: <ContactsOutlined /> },
   { to: '/social/moments', label: '朋友圈', icon: <CameraOutlined /> },
-  { to: '/social/groups', label: '群组', icon: <TeamOutlined /> },
+  { to: '/social/groups', label: '群组', icon: <UsergroupAddOutlined /> },
 ];
 
 const ROUTE_META: Record<string, { section: string; label: string }> = {
@@ -100,7 +102,17 @@ function Shell() {
       ? (payload as { data?: unknown }).data
       : payload;
     const action = eventData && typeof eventData === 'object' ? String((eventData as { action?: unknown }).action ?? '') : '';
-    if (type === 'message') add('conversations', 'messages', 'outbox', 'overview', 'account-overview', 'social');
+    if (type === 'message') {
+      const message = eventData && typeof eventData === 'object'
+        ? (eventData as { message?: { accountId?: unknown; conversationId?: unknown } }).message
+        : undefined;
+      if (message && typeof message.accountId === 'string' && typeof message.conversationId === 'string') {
+        add(`messages:${message.accountId}:${message.conversationId}`);
+      } else {
+        add('messages');
+      }
+      add('conversations', 'outbox', 'overview', 'account-overview', 'social');
+    }
     else if (type === 'account') add('accounts', 'onboarding', 'overview', 'account-overview', 'account-protections', 'social');
     else if (type === 'outbox') add('outbox', 'messages', 'overview', 'account-overview');
     else if (type === 'risk') add('risk-events', 'account-overview', 'account-protections', 'accounts', 'overview', 'outbox');
@@ -114,12 +126,26 @@ function Shell() {
     timerRef.current = window.setTimeout(() => {
       const prefixes = new Set(pending);
       pending.clear();
+      const allMessages = prefixes.has('messages');
+      const messageTargets = new Set(
+        [...prefixes].filter((key) => key.startsWith('messages:')).map((key) => key.slice('messages:'.length)),
+      );
       void queryClient.invalidateQueries({
-        predicate: (query) => query.queryKey[0] !== 'session' && prefixes.has(String(query.queryKey[0])),
+        predicate: (query) => {
+          const first = String(query.queryKey[0]);
+          if (first === 'session') return false;
+          if (first === 'messages') {
+            return allMessages || messageTargets.has(`${String(query.queryKey[1])}:${String(query.queryKey[2])}`);
+          }
+          return prefixes.has(first);
+        },
       });
     }, 120);
   }, [queryClient]);
-  useBridgeEvents(handleEvent, setLive);
+  const resyncAfterReconnect = useCallback(() => {
+    void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] !== 'session' });
+  }, [queryClient]);
+  useBridgeEvents(handleEvent, setLive, resyncAfterReconnect);
   useEffect(() => () => window.clearTimeout(timerRef.current), []);
 
   const routeMeta = ROUTE_META[location.pathname] ?? ROUTE_META['/'];
@@ -153,6 +179,8 @@ function Shell() {
                     className={`wb-nav-item wb-nav-group-toggle ${SOCIAL_ITEMS.some((entry) => entry.to === location.pathname) ? 'active-parent' : ''}`}
                     onClick={() => setSocialOpen((open) => !open)}
                     aria-expanded={socialOpen}
+                    aria-label="社交"
+                    title="社交"
                   >
                     <span className="wb-nav-icon"><TeamOutlined /></span>
                     <span className="wb-nav-text">社交</span>
@@ -161,7 +189,7 @@ function Shell() {
                   {socialOpen ? (
                     <div className="wb-nav-sub">
                       {SOCIAL_ITEMS.map((entry) => (
-                        <NavLink key={entry.to} to={entry.to} className={({ isActive }) => `wb-nav-item wb-nav-sub-item ${isActive ? 'active' : ''}`}>
+                        <NavLink key={entry.to} to={entry.to} className={({ isActive }) => `wb-nav-item wb-nav-sub-item ${isActive ? 'active' : ''}`} aria-label={entry.label} title={entry.label}>
                           <span className="wb-nav-icon">{entry.icon}</span>
                           <span className="wb-nav-text">{entry.label}</span>
                         </NavLink>
@@ -170,7 +198,7 @@ function Shell() {
                   ) : null}
                 </div>
               ) : null}
-              <NavLink to={item.to} end={item.end} className={({ isActive }) => `wb-nav-item ${isActive ? 'active' : ''}`} title={item.label}>
+              <NavLink to={item.to} end={item.end} className={({ isActive }) => `wb-nav-item ${isActive ? 'active' : ''}`} aria-label={item.label} title={item.label}>
                 <span className="wb-nav-icon">{item.icon}</span>
                 <span className="wb-nav-text">{item.label}</span>
                 {item.badge === 'pending' && pending > 0 ? <span className="wb-nav-badge">{pending}</span> : null}
@@ -183,6 +211,8 @@ function Shell() {
               className={`wb-nav-item wb-nav-group-toggle ${SETTINGS_ITEMS.some((item) => item.to === location.pathname) ? 'active-parent' : ''}`}
               onClick={() => setSettingsOpen((open) => !open)}
               aria-expanded={settingsOpen}
+              aria-label="设置"
+              title="设置"
             >
               <span className="wb-nav-icon"><SettingOutlined /></span>
               <span className="wb-nav-text">设置</span>
@@ -191,7 +221,7 @@ function Shell() {
             {settingsOpen ? (
               <div className="wb-nav-sub">
                 {SETTINGS_ITEMS.map((item) => (
-                  <NavLink key={item.to} to={item.to} className={({ isActive }) => `wb-nav-item wb-nav-sub-item ${isActive ? 'active' : ''}`}>
+                  <NavLink key={item.to} to={item.to} className={({ isActive }) => `wb-nav-item wb-nav-sub-item ${isActive ? 'active' : ''}`} aria-label={item.label} title={item.label}>
                     <span className="wb-nav-icon">{item.icon}</span>
                     <span className="wb-nav-text">{item.label}</span>
                   </NavLink>
@@ -288,6 +318,8 @@ function Shell() {
   );
 }
 
+const router = createBrowserRouter([{ path: '*', element: <Shell /> }]);
+
 export default function App() {
   useNativeBehaviorGuard();
   const queryClient = useQueryClient();
@@ -321,9 +353,7 @@ export default function App() {
   }
   return (
     <AppStateProvider>
-      <BrowserRouter>
-        <Shell />
-      </BrowserRouter>
+      <RouterProvider router={router} />
     </AppStateProvider>
   );
 }

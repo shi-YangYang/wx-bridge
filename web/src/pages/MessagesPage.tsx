@@ -337,6 +337,10 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
   const [draft, setDraft] = useState('');
   const [stickerOpen, setStickerOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+  const previousMessageCountRef = useRef(0);
+  const previousPendingCountRef = useRef(0);
+  const wasReplyingRef = useRef(false);
   const stickerPickerRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -512,6 +516,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
     },
     onSuccess: (_data, variables) => {
       setDraft((current) => (current.trim() === variables.caption ? '' : current));
+      stickToBottomRef.current = true;
       toast.success(variables.kind === 'image' ? '图片已进入发送队列' : '文件已进入发送队列');
       void queryClient.invalidateQueries({ queryKey: ['outbox'] });
       void queryClient.invalidateQueries({ queryKey: ['overview'] });
@@ -529,13 +534,32 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
   const submit = () => {
     const text = draft.trim();
     if (!text || !selectedConversation || sendMutation.isPending || mediaSendMutation.isPending) return;
+    stickToBottomRef.current = true;
     sendMutation.mutate(text);
   };
 
   useEffect(() => {
+    stickToBottomRef.current = true;
+    previousMessageCountRef.current = 0;
+    previousPendingCountRef.current = 0;
+    wasReplyingRef.current = false;
     const node = scrollRef.current;
     if (node) node.scrollTop = node.scrollHeight;
-  }, [selectedConversation, messages.length, pending.length, messagesQuery.dataUpdatedAt, isReplying]);
+  }, [selectedConversation]);
+
+  useEffect(() => {
+    const node = scrollRef.current;
+    if (!node) return;
+    const messageGrew = messages.length > previousMessageCountRef.current;
+    const pendingGrew = pending.length > previousPendingCountRef.current;
+    const replyingStarted = !wasReplyingRef.current && isReplying;
+    if (stickToBottomRef.current && (messageGrew || pendingGrew || replyingStarted)) {
+      node.scrollTop = node.scrollHeight;
+    }
+    previousMessageCountRef.current = messages.length;
+    previousPendingCountRef.current = pending.length;
+    wasReplyingRef.current = isReplying;
+  }, [selectedConversation, messages.length, pending.length, isReplying]);
 
   const rows = useMemo<ChatRow[]>(() => {
     const result: ChatRow[] = [];
@@ -680,7 +704,14 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                   </div>
                 </div>
 
-                <div className="wb-chat-msgs" ref={scrollRef}>
+                <div
+                  className="wb-chat-msgs"
+                  ref={scrollRef}
+                  onScroll={(event) => {
+                    const node = event.currentTarget;
+                    stickToBottomRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
+                  }}
+                >
                   {messagesQuery.isLoading ? (
                     <div style={{ display: 'grid', placeItems: 'center', padding: 24 }}>
                       <BeSpin />

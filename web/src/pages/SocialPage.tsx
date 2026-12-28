@@ -1138,6 +1138,9 @@ function GroupsTab({ accountId }: { accountId: string }) {
   const [createOpen, setCreateOpen] = useState(false);
   const [createName, setCreateName] = useState('');
   const [createMembers, setCreateMembers] = useState('');
+  const [creatingGroup, setCreatingGroup] = useState(false);
+  const creatingGroupRef = useRef(false);
+  const createIdempotencyKeyRef = useRef('');
   const [syncing, setSyncing] = useState(false);
   const [prompt, setPrompt] = useState<PromptState | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -1179,14 +1182,26 @@ function GroupsTab({ accountId }: { accountId: string }) {
       refresh();
     } catch (e) { toast.error(err(e)); }
   };
+  const openCreateGroup = () => {
+    createIdempotencyKeyRef.current = uniqId();
+    setCreateOpen(true);
+  };
   const createGroup = async () => {
+    if (creatingGroupRef.current) return;
     const membersList = createMembers.split(/[\s,，]+/).map((x) => x.trim()).filter(Boolean);
     if (membersList.length < 2) { toast.warning('至少填写 2 个初始成员 wxid'); return; }
+    creatingGroupRef.current = true;
+    setCreatingGroup(true);
+    if (!createIdempotencyKeyRef.current) createIdempotencyKeyRef.current = uniqId();
     try {
-      const res = await api<JsonRecord>('/api/groups', { method: 'POST', body: { accountId, name: createName.trim() || undefined, members: membersList, idempotencyKey: uniqId() } });
+      const res = await api<JsonRecord>('/api/groups', { method: 'POST', body: { accountId, name: createName.trim() || undefined, members: membersList, idempotencyKey: createIdempotencyKeyRef.current } });
       toast.success('群聊已创建'); setCreateOpen(false); setCreateName(''); setCreateMembers(''); refresh();
       if (res.groupId) setSelectedGroup(String(res.groupId));
     } catch (e) { toast.error(err(e)); }
+    finally {
+      creatingGroupRef.current = false;
+      setCreatingGroup(false);
+    }
   };
   const openQr = async () => {
     if (!currentId) return;
@@ -1249,7 +1264,7 @@ function GroupsTab({ accountId }: { accountId: string }) {
           <span className="wb-social-count">{groups.length} 个群聊</span>
         </div>
         <div className="wb-social-toolbar-right">
-          <BeButton icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>创建群聊</BeButton>
+          <BeButton icon={<PlusOutlined />} onClick={openCreateGroup}>创建群聊</BeButton>
           <BeButton loading={syncing} onClick={() => { setSyncing(true); void api('/api/groups/sync', { method: 'POST', body: { accountId } }).then(() => { toast.success('群列表已同步'); refresh(); }).catch((e) => toast.error(err(e))).finally(() => setSyncing(false)); }}>同步群组</BeButton>
         </div>
       </div>
@@ -1258,7 +1273,7 @@ function GroupsTab({ accountId }: { accountId: string }) {
           <span className="wb-empty-icon"><TeamOutlined /></span>
           <strong>还没有群聊</strong>
           <span>可以创建一个新群，或从微信同步已有群组。</span>
-          <BeButton type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>创建群聊</BeButton>
+          <BeButton type="primary" icon={<PlusOutlined />} onClick={openCreateGroup}>创建群聊</BeButton>
         </div>
       ) : (
         <div className="wb-social-split">
@@ -1358,10 +1373,24 @@ function GroupsTab({ accountId }: { accountId: string }) {
           </div>
         </div>
       )}
-      <BeModal open={createOpen} title="创建群聊" okText="创建" cancelText="取消" onCancel={() => setCreateOpen(false)} onOk={() => void createGroup()} destroyOnHidden width={480}>
+      <BeModal
+        open={createOpen}
+        title="创建群聊"
+        okText={creatingGroup ? '创建中…' : '创建'}
+        cancelText="取消"
+        confirmLoading={creatingGroup}
+        closable={!creatingGroup}
+        maskClosable={!creatingGroup}
+        keyboard={!creatingGroup}
+        cancelButtonProps={{ disabled: creatingGroup }}
+        onCancel={() => { if (!creatingGroupRef.current) setCreateOpen(false); }}
+        onOk={() => void createGroup()}
+        destroyOnHidden
+        width={480}
+      >
         <div className="wb-social-form-grid">
-          <div className="wb-form-field"><label>群名称（可选）</label><BeInput value={createName} onChange={(e) => setCreateName(e.target.value)} maxLength={200} placeholder="给新群起个名字" /></div>
-          <div className="wb-form-field"><label>初始成员 wxid（2–40 个，逗号或换行分隔）</label><BeTextArea value={createMembers} onChange={(e) => setCreateMembers(e.target.value)} rows={4} placeholder="wxid_a, wxid_b" /></div>
+          <div className="wb-form-field"><label>群名称（可选）</label><BeInput value={createName} disabled={creatingGroup} onChange={(e) => setCreateName(e.target.value)} maxLength={200} placeholder="给新群起个名字" /></div>
+          <div className="wb-form-field"><label>初始成员 wxid（2–40 个，逗号或换行分隔）</label><BeTextArea value={createMembers} disabled={creatingGroup} onChange={(e) => setCreateMembers(e.target.value)} rows={4} placeholder="wxid_a, wxid_b" /></div>
         </div>
       </BeModal>
       <BeModal open={settingsOpen} title="群设置" onCancel={() => setSettingsOpen(false)} destroyOnHidden width={540}
