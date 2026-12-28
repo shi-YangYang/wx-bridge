@@ -144,7 +144,8 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
     await app.register(fastifyStatic, {
       root: config.webDist,
       prefix: '/',
-      wildcard: false,
+      // 用通配路由按请求读取磁盘，服务不重启也能拿到重新构建后的新 hash 资源。
+      wildcard: true,
       index: ['index.html'],
       cacheControl: true,
       maxAge: '1h',
