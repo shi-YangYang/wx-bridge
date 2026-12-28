@@ -35,6 +35,17 @@ export class AdapterRegistry {
     return false;
   }
 
+  /** 立即唤醒某账号的适配器重连（例如本机 sidecar 刚启动完成）。 */
+  reconnect(accountId: string): void {
+    for (const adapter of this.adapters.values()) {
+      try {
+        adapter.reconnect?.(accountId);
+      } catch {
+        // 重连唤醒失败不阻断登录流程
+      }
+    }
+  }
+
   async stopAll(): Promise<void> {
     for (const adapter of this.adapters.values()) {
       await adapter.stopAll();

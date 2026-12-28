@@ -155,10 +155,16 @@ function SocialContent({ accountId, section }: { accountId: string; section: Soc
   const capabilitiesQuery = useQuery({
     queryKey: ['social', accountId, 'capabilities'],
     queryFn: () => api<{ capabilities: JsonRecord }>(`/api/social/capabilities?accountId=${encodeURIComponent(accountId)}`),
+    refetchInterval: (query) => {
+      const caps = query.state.data?.capabilities;
+      return caps?.adapter === 'sidecar' && caps?.connected !== true ? 1500 : false;
+    },
   });
   const caps = capabilitiesQuery.data?.capabilities;
   if (capabilitiesQuery.isLoading) return <LoadingBlock rows={4} />;
   if (capabilitiesQuery.isError) return <ErrorState error={capabilitiesQuery.error} onRetry={() => void capabilitiesQuery.refetch()} />;
+  const adapterSupported = caps?.adapter === 'sidecar';
+  const connected = caps?.connected === true;
   const sectionEnabled = section === 'requests'
     ? Boolean(caps?.friendRequests)
     : section === 'contacts'
@@ -177,7 +183,9 @@ function SocialContent({ accountId, section }: { accountId: string; section: Soc
   };
   return (
     <div className="wb-social-page">
-      {!sectionEnabled ? <div className="wb-state"><BeEmpty description="当前账号适配器不支持该功能（仅 sidecar）" /></div> : (
+      {!adapterSupported ? <div className="wb-state"><BeEmpty description="当前账号适配器不支持该功能（仅 sidecar）" /></div> : !connected ? (
+        <div className="wb-state"><BeEmpty description="账号正在连接，请稍候…" /></div>
+      ) : !sectionEnabled ? <div className="wb-state"><BeEmpty description="当前微信内核暂不支持该功能" /></div> : (
         <>
           {section === 'requests' && <FriendRequestsTab accountId={accountId} remoteReject={caps?.friendRequestRemoteReject === true} />}
           {section === 'contacts' && (

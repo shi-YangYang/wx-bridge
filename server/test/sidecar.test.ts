@@ -421,3 +421,22 @@ test('Sidecar 状态与风险事件：health 重试、risk 暂停、status 离�
     await sidecar.close();
   }
 });
+
+test('Sidecar 适配器：reconnect 立即打断退避并恢复连接', async () => {
+  const sidecar = await FakeSidecar.start();
+  sidecar.healthOk = false;
+  const ctx = await createTestApp();
+  try {
+    const account = await registerSidecar(ctx, sidecar, { name: '退避唤醒号' });
+    await sleep(1200);
+    assert.equal((await accountOf(ctx, account.id)).status, 'offline');
+    sidecar.healthOk = true;
+    const startedAt = Date.now();
+    ctx.bridge.adapters.reconnect(account.id);
+    await waitFor(async () => (await accountOf(ctx, account.id)).status === 'online', 1000);
+    assert.ok(Date.now() - startedAt < 1200);
+  } finally {
+    await sidecar.close();
+    await ctx.close();
+  }
+});

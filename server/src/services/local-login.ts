@@ -38,6 +38,11 @@ interface ManagedEntry {
   createdAt: number;
 }
 
+interface LocalLoginHooks {
+  reconnectAdapter?: (accountId: string) => void;
+  isAdapterConnected?: (accountId: string) => boolean;
+}
+
 export interface PreparedLocalAccount {
   alias: string;
   port: number;
@@ -113,6 +118,7 @@ export class LocalLoginService {
     private readonly config: AppConfig,
     private readonly accounts: AccountService,
     private readonly logger: LoggerLike,
+    private readonly hooks: LocalLoginHooks = {},
   ) {
     this.registryFile = path.join(config.dataDir, 'local-accounts.json');
     this.accountsDir = path.join(config.dataDir, 'local-accounts');
@@ -522,11 +528,28 @@ export class LocalLoginService {
     const healthy = await this.waitSidecarHealthy(job, entry);
     if (job.cancelled) return;
     if (healthy) {
-      job.state = { ...job.state, status: 'success', message: '登录成功', authenticated: true, qrReady: false, finishedAt: Date.now() };
+      // 适配器可能在扫码期间已经退避到较长间隔；sidecar 就绪后立即唤醒，避免出现“登录成功但账号仍离线”。
+      this.hooks.reconnectAdapter?.(job.accountId);
+      const online = await this.waitManagedAccountOnline(job.accountId);
+      if (job.cancelled) return;
+      job.state = online
+        ? { ...job.state, status: 'success', message: '登录成功', authenticated: true, qrReady: false, finishedAt: Date.now() }
+        : { ...job.state, status: 'failed', message: '微信已登录，但本地服务连接超时，请重试', authenticated: false, qrReady: false, finishedAt: Date.now() };
+      if (!online) this.logger.warn({ accountId: job.accountId, port: entry.port }, 'managed account adapter did not become online after login');
     } else {
       job.state = { ...job.state, status: 'failed', message: '微信登录成功，但本地服务启动失败，请重试', authenticated: false, qrReady: false, finishedAt: Date.now() };
       this.logger.warn({ port: entry.port }, 'managed sidecar did not become healthy after login');
     }
+  }
+
+  private async waitManagedAccountOnline(accountId: string, timeoutMs = 10_000): Promise<boolean> {
+    const end = Date.now() + timeoutMs;
+    while (Date.now() < end) {
+      const connected = this.hooks.isAdapterConnected ? this.hooks.isAdapterConnected(accountId) : true;
+      if (connected && this.accounts.find(accountId)?.status === 'online') return true;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return false;
   }
 
   async snapshot(accountId?: string): Promise<LocalLoginSnapshot> {

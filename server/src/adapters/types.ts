@@ -43,6 +43,8 @@ export interface MessagingAdapter {
   ): Promise<Record<string, unknown>>;
   /** 可选：适配器运行时能力声明。 */
   capabilities?(account: Account): Record<string, unknown>;
+  /** 可选：立即打断退避并重新连接（外部依赖刚就绪时使用）。 */
+  reconnect?(accountId: string): void;
   stopAll(): Promise<void> | void;
 }
 

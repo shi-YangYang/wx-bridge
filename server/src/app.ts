@@ -93,7 +93,10 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
     logger,
   });
   const auth = createAuth(config);
-  const localLogin = new LocalLoginService(config, bridge.accounts, logger);
+  const localLogin = new LocalLoginService(config, bridge.accounts, logger, {
+    reconnectAdapter: (accountId) => bridge.adapters.reconnect(accountId),
+    isAdapterConnected: (accountId) => bridge.adapters.isConnected(accountId),
+  });
 
   await app.register(cookie);
   if (config.onebotEnabled) await app.register(websocket);

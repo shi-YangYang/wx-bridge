@@ -101,6 +101,7 @@ interface SidecarConn {
   stopped: boolean;
   sseAbort?: AbortController;
   wake?: () => void;
+  reconnectRequested?: boolean;
   task?: Promise<void>;
   capabilities?: Record<string, unknown>;
 }
@@ -125,7 +126,7 @@ const SOCIAL_REQUEST_PATHS = new Set([
 /**
  * Sidecar Protocol v1 客户端（核心主动连接 sidecar）：
  *   GET /health、GET /events (SSE)、POST /messages。
- * 断线自动重连（1s 起指数退避至 30s）；断开期间账号离线。
+ * 断线自动重连（1s 起指数退避至 5s）；断开期间账号离线。
  */
 export class SidecarAdapter implements MessagingAdapter {
   readonly type = 'sidecar' as const;
@@ -183,6 +184,13 @@ export class SidecarAdapter implements MessagingAdapter {
     return this.conns.get(accountId)?.connected === true;
   }
 
+  reconnect(accountId: string): void {
+    const conn = this.conns.get(accountId);
+    if (!conn || conn.stopped) return;
+    conn.reconnectRequested = true;
+    conn.wake?.();
+  }
+
   private headers(conn: SidecarConn, extra: Record<string, string>): Record<string, string> {
     return {
       ...(conn.apiKey ? { authorization: `Bearer ${conn.apiKey}` } : {}),
@@ -211,8 +219,18 @@ export class SidecarAdapter implements MessagingAdapter {
         await this.safe(() => conn.handlers.onStatus(conn.accountId, false));
       }
       if (conn.stopped) break;
+      if (conn.reconnectRequested) {
+        conn.reconnectRequested = false;
+        backoff = 1000;
+        continue;
+      }
       await this.sleep(conn, reached ? 1000 : backoff);
-      backoff = reached ? 1000 : Math.min(backoff * 2, 30_000);
+      if (conn.reconnectRequested) {
+        conn.reconnectRequested = false;
+        backoff = 1000;
+      } else {
+        backoff = reached ? 1000 : Math.min(backoff * 2, 5000);
+      }
     }
   }
 
@@ -596,6 +614,7 @@ export class SidecarAdapter implements MessagingAdapter {
   }
 
   private sleep(conn: SidecarConn, ms: number): Promise<void> {
+    if (conn.reconnectRequested) return Promise.resolve();
     return new Promise((resolve) => {
       const wake = () => {
         clearTimeout(timer);

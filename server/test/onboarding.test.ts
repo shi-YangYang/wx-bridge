@@ -250,6 +250,10 @@ test('新增本机账号扫码登录：独立 wx alias 登录成功后启动对�
     }, 12000);
     assert.equal(done.authenticated, true);
     assert.equal(done.message, '登录成功');
+    assert.equal((await ctx.api('GET', `/api/accounts/${account.id}`)).json().account.status, 'online');
+    const capabilities = (await ctx.api('GET', `/api/social/capabilities?accountId=${account.id}`)).json().capabilities;
+    assert.equal(capabilities.adapter, 'sidecar');
+    assert.equal(capabilities.connected, true);
   } finally {
     await ctx.close();
     rmSync(env.dir, { recursive: true, force: true });
