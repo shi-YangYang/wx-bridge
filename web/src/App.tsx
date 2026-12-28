@@ -9,6 +9,7 @@ import {
   DashboardOutlined,
   DownOutlined,
   KeyOutlined,
+  MenuOutlined,
   MessageOutlined,
   ReloadOutlined,
   RobotOutlined,
@@ -84,6 +85,7 @@ function Shell() {
   const [actionSlot, setActionSlot] = useState<HTMLDivElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(() => SETTINGS_ITEMS.some((item) => item.to === location.pathname));
   const [socialOpen, setSocialOpen] = useState(() => SOCIAL_ITEMS.some((item) => item.to === location.pathname));
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const timerRef = useRef<number | undefined>(undefined);
   const pendingQueriesRef = useRef<Set<string>>(new Set());
 
@@ -93,6 +95,9 @@ function Shell() {
 
   useEffect(() => {
     if (SOCIAL_ITEMS.some((item) => item.to === location.pathname)) setSocialOpen(true);
+  }, [location.pathname]);
+  useEffect(() => {
+    setMobileNavOpen(false);
   }, [location.pathname]);
 
   const handleEvent = useCallback((type: string, payload?: unknown) => {
@@ -162,7 +167,7 @@ function Shell() {
 
   return (
     <div className="wb-shell">
-      <aside className="wb-sider">
+      <aside className={`wb-sider${mobileNavOpen ? ' is-mobile-open' : ''}`}>
         <div className="wb-brand">
           <img src="/favicon.svg" alt="" width={36} height={36} draggable={false} style={{ flex: '0 0 36px' }} />
           <div className="wb-brand-text">
@@ -189,7 +194,7 @@ function Shell() {
                   {socialOpen ? (
                     <div className="wb-nav-sub">
                       {SOCIAL_ITEMS.map((entry) => (
-                        <NavLink key={entry.to} to={entry.to} className={({ isActive }) => `wb-nav-item wb-nav-sub-item ${isActive ? 'active' : ''}`} aria-label={entry.label} title={entry.label}>
+                        <NavLink key={entry.to} to={entry.to} onClick={() => setMobileNavOpen(false)} className={({ isActive }) => `wb-nav-item wb-nav-sub-item ${isActive ? 'active' : ''}`} aria-label={entry.label} title={entry.label}>
                           <span className="wb-nav-icon">{entry.icon}</span>
                           <span className="wb-nav-text">{entry.label}</span>
                         </NavLink>
@@ -198,7 +203,7 @@ function Shell() {
                   ) : null}
                 </div>
               ) : null}
-              <NavLink to={item.to} end={item.end} className={({ isActive }) => `wb-nav-item ${isActive ? 'active' : ''}`} aria-label={item.label} title={item.label}>
+              <NavLink to={item.to} end={item.end} onClick={() => setMobileNavOpen(false)} className={({ isActive }) => `wb-nav-item ${isActive ? 'active' : ''}`} aria-label={item.label} title={item.label}>
                 <span className="wb-nav-icon">{item.icon}</span>
                 <span className="wb-nav-text">{item.label}</span>
                 {item.badge === 'pending' && pending > 0 ? <span className="wb-nav-badge">{pending}</span> : null}
@@ -221,7 +226,7 @@ function Shell() {
             {settingsOpen ? (
               <div className="wb-nav-sub">
                 {SETTINGS_ITEMS.map((item) => (
-                  <NavLink key={item.to} to={item.to} className={({ isActive }) => `wb-nav-item wb-nav-sub-item ${isActive ? 'active' : ''}`} aria-label={item.label} title={item.label}>
+                  <NavLink key={item.to} to={item.to} onClick={() => setMobileNavOpen(false)} className={({ isActive }) => `wb-nav-item wb-nav-sub-item ${isActive ? 'active' : ''}`} aria-label={item.label} title={item.label}>
                     <span className="wb-nav-icon">{item.icon}</span>
                     <span className="wb-nav-text">{item.label}</span>
                   </NavLink>
@@ -236,10 +241,27 @@ function Shell() {
           </span>
         </div>
       </aside>
+      {mobileNavOpen ? (
+        <div
+          className="wb-mobile-nav-backdrop"
+          role="presentation"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      ) : null}
 
       <div className="wb-main">
         <header className="wb-topbar">
           <div className="wb-topbar-left">
+            <BeButton
+              type="text"
+              size="small"
+              className="wb-mobile-menu-btn"
+              icon={<MenuOutlined />}
+              aria-label="打开导航菜单"
+              aria-expanded={mobileNavOpen}
+              title="导航菜单"
+              onClick={() => setMobileNavOpen(true)}
+            />
             <div className="wb-route-crumb" aria-label="当前位置">
               <span className="wb-route-section">{routeMeta.section}</span>
               <span className="wb-route-sep" aria-hidden="true">/</span>

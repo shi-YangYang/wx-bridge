@@ -7269,3 +7269,65 @@ body {
   .wb-reply-table-card .wb-reply-mode .ant-segmented-group { width: 100%; }
   .wb-reply-table-card .wb-reply-mode .ant-segmented-item { flex: 1 1 0; }
 }
+
+/* 移动端导航：桌面侧栏在窄屏改为抽屉，主内容占满可用宽度 */
+.wb-mobile-menu-btn,
+.wb-mobile-nav-backdrop { display: none; }
+
+@media (max-width: 760px) {
+  .wb-mobile-menu-btn.ant-btn {
+    display: inline-flex;
+    flex: 0 0 auto;
+    width: 30px;
+    height: 30px;
+    margin-left: -7px;
+    color: var(--wb-ink-2);
+  }
+  .wb-sider {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    z-index: 1005;
+    width: 248px;
+    flex-basis: 248px;
+    height: 100dvh;
+    padding: 22px 14px 16px;
+    transform: translateX(-105%);
+    visibility: hidden;
+    transition: transform 0.22s ease, visibility 0.22s ease;
+  }
+  .wb-sider.is-mobile-open {
+    transform: translateX(0);
+    visibility: visible;
+    box-shadow: 18px 0 48px -22px rgba(2, 6, 23, 0.6);
+  }
+  .wb-sider .wb-brand-text,
+  .wb-sider .wb-nav-text,
+  .wb-sider .wb-nav-label,
+  .wb-sider .wb-sider-foot .wb-foot-text {
+    display: block;
+  }
+  .wb-sider .wb-nav-badge { display: inline-flex; }
+  .wb-sider .wb-brand {
+    justify-content: flex-start;
+    padding: 2px 8px 22px;
+  }
+  .wb-sider .wb-nav > .wb-nav-item,
+  .wb-sider .wb-nav-group-toggle {
+    justify-content: flex-start;
+    padding: 10px 12px;
+  }
+  .wb-sider .wb-sider-foot {
+    align-items: flex-start;
+    padding: 14px 10px 2px;
+  }
+  .wb-mobile-nav-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 1004;
+    background: rgba(2, 6, 23, 0.42);
+    backdrop-filter: blur(1px);
+  }
+}
