@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App } from 'antd';
-import { ArrowLeftOutlined, FileTextOutlined, HistoryOutlined, LinkOutlined, MessageOutlined, PaperClipOutlined, PictureOutlined, SettingOutlined, SmileOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, ExclamationCircleOutlined, FileTextOutlined, HistoryOutlined, LinkOutlined, MessageOutlined, PaperClipOutlined, PictureOutlined, SettingOutlined, SmileOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import { formatClock, formatRelative, formatShort, isOutgoingMessage, linkHost, outboxStatusMeta, reasonText, safeHttpUrl, truncate } from '@/lib/format';
 import type { AgentRun, ConversationSummary, Message, OutboxItem, StickerInfo } from '@/lib/types';
@@ -361,6 +361,16 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
     ),
     [agentRunsQuery.data],
   );
+  const conversationRunsQuery = useQuery({
+    queryKey: ['agent', 'runs', accountId, 'conversation', selectedConversation],
+    queryFn: () => api<{ runs: AgentRun[] }>(
+      `/api/agent/runs?accountId=${encodeURIComponent(accountId)}&conversationId=${encodeURIComponent(selectedConversation ?? '')}&limit=20`,
+    ),
+    enabled: Boolean(selectedConversation),
+    refetchInterval: (query) => (
+      (query.state.data?.runs ?? []).some((run) => run.status === 'queued' || run.status === 'running') ? 2500 : false
+    ),
+  });
 
   useEffect(() => {
     if (conversations.length === 0) {
@@ -424,7 +434,26 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
   );
 
   const currentConversation = conversations.find((item) => item.conversationId === selectedConversation) ?? null;
-  const isReplying = Boolean(selectedConversation && replyingConversations.has(selectedConversation));
+  const conversationRuns = useMemo(
+    () => (selectedConversation ? conversationRunsQuery.data?.runs ?? [] : []),
+    [conversationRunsQuery.data, selectedConversation],
+  );
+  const isReplying = Boolean(
+    selectedConversation
+    && (conversationRuns.some((run) => run.status === 'queued' || run.status === 'running')
+      || replyingConversations.has(selectedConversation)),
+  );
+  const latestMessageAt = messages.length > 0 ? messages[messages.length - 1].createdAt : 0;
+  const failedRun = useMemo(() => {
+    if (isReplying || latestMessageAt === 0) return null;
+    return conversationRuns.find((run) => (
+      run.deliver
+      && run.status === 'failed'
+      && Boolean(run.error)
+      && !/运行已取消/.test(run.error ?? '')
+      && (run.finishedAt ?? run.createdAt) > latestMessageAt
+    )) ?? null;
+  }, [conversationRuns, isReplying, latestMessageAt]);
   const filteredConversations = useMemo(() => {
     const keyword = filter.trim().toLowerCase();
     if (!keyword) return conversations;
@@ -768,6 +797,16 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                         <div className="wb-bubble wb-replying-bubble">
                           <span className="wb-replying-label">回复中</span>
                           <span className="wb-typing-bubble" aria-hidden="true"><i /><i /><i /></span>
+                        </div>
+                      </div>
+                    </div>
+                  ) : failedRun ? (
+                    <div className="wb-bubble-row out wb-agent-error-row" role="alert">
+                      <div className="wb-bubble-wrap">
+                        <div className="wb-bubble wb-agent-error-bubble" title={failedRun.error ?? undefined}>
+                          <ExclamationCircleOutlined aria-hidden="true" />
+                          <span className="wb-agent-error-title">回复失败</span>
+                          <span className="wb-agent-error-text">{truncate(failedRun.error ?? '未知错误', 180)}</span>
                         </div>
                       </div>
                     </div>

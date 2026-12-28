@@ -484,6 +484,10 @@ test('Agent runs API：按账号/会话过滤，返回状态、回复、steps �
     assert.equal(filtered.statusCode, 200, filtered.body);
     assert.equal(filtered.json().runs.length, 1);
     assert.equal(filtered.json().runs[0].conversationId, 'wxid_runs_b');
+    const byConversation = await ctx.api('GET', `/api/agent/runs?accountId=${account.id}&conversationId=wxid_runs_a&limit=20`);
+    assert.equal(byConversation.statusCode, 200, byConversation.body);
+    assert.equal(byConversation.json().runs.length, 1);
+    assert.equal(byConversation.json().runs[0].conversationId, 'wxid_runs_a');
     const missing = await ctx.api('GET', '/api/agent/runs?accountId=missing-account');
     assert.equal(missing.statusCode, 404);
   } finally {

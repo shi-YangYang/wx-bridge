@@ -778,7 +778,7 @@ export class AgentService {
     }));
   }
 
-  listRuns(options: { accountId?: string; sessionId?: string; limit?: number } = {}): AgentRunRecord[] {
+  listRuns(options: { accountId?: string; sessionId?: string; conversationId?: string; limit?: number } = {}): AgentRunRecord[] {
     const where: string[] = [];
     const params: Array<string | number> = [];
     if (options.accountId) {
@@ -789,6 +789,10 @@ export class AgentService {
     if (options.sessionId) {
       where.push('session_id = ?');
       params.push(options.sessionId);
+    }
+    if (options.conversationId) {
+      where.push('conversation_id = ?');
+      params.push(options.conversationId);
     }
     const limit = Math.min(200, Math.max(1, options.limit ?? 30));
     const rows = this.deps.db.prepare(`

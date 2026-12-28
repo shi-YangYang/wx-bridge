@@ -7156,6 +7156,21 @@ body {
 }
 .wb-replying-bubble .wb-typing-bubble { min-width: 0; padding: 0; gap: 4px; }
 .wb-replying-label { color: var(--wb-ink-2); font-size: 12.5px; font-weight: 550; }
+.wb-bubble-row.out .wb-bubble.wb-agent-error-bubble {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  max-width: 460px;
+  padding: 9px 12px;
+  border-color: #f0c9c2;
+  background: #fff4f1;
+  color: #9c3429;
+  font-size: 12.8px;
+  line-height: 1.55;
+}
+.wb-agent-error-bubble .anticon { margin-top: 2px; flex: 0 0 auto; }
+.wb-agent-error-title { flex: 0 0 auto; font-weight: 620; }
+.wb-agent-error-text { min-width: 0; color: #b14a3d; overflow-wrap: anywhere; }
 
 /* API Key 页面：订阅预设收进表单，并压缩表单与模型选择区之间的间距 */
 .wb-apikey-page .wb-apikey-card {

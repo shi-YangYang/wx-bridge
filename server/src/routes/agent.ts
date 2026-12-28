@@ -106,6 +106,7 @@ export function registerAgentRoutes(app: FastifyInstance, bridge: Bridge): void 
       runs: bridge.agent.listRuns({
         accountId,
         sessionId: queryString(query.sessionId),
+        conversationId: queryString(query.conversationId),
         limit: queryInt(query.limit, 30, 1, 200),
       }),
     };
