@@ -7173,3 +7173,38 @@ body {
   gap: 10px !important;
 }
 .wb-apikey-page .wb-apikey-models-status { margin-bottom: 0; }
+
+/* 消息页移动端：会话列表与聊天区改为单栏切换，避免并排窄列被裁切 */
+.wb-chat-back { display: none; flex: 0 0 auto; }
+@media (max-width: 960px) {
+  .wb-chat {
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+    min-width: 0;
+    height: calc(100dvh - 120px);
+    min-height: 480px;
+    max-height: none;
+  }
+  .wb-chat-list,
+  .wb-chat-main {
+    width: 100%;
+    min-width: 0;
+  }
+  .wb-chat.is-mobile-list .wb-chat-main { display: none; }
+  .wb-chat.is-mobile-chat .wb-chat-list { display: none; }
+  .wb-chat.is-mobile-list .wb-chat-list {
+    height: 100%;
+    max-height: none;
+    border-right: 0;
+    border-bottom: 0;
+  }
+  .wb-chat.is-mobile-chat .wb-chat-main {
+    height: 100%;
+    min-height: 0;
+  }
+  .wb-chat.is-mobile-chat .wb-chat-msgs {
+    min-height: 0;
+    max-height: none;
+  }
+  .wb-chat-back.ant-btn { display: inline-flex; margin-left: -6px; }
+}

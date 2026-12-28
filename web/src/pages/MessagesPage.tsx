@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App } from 'antd';
-import { FileTextOutlined, HistoryOutlined, LinkOutlined, MessageOutlined, PaperClipOutlined, PictureOutlined, SettingOutlined, SmileOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, FileTextOutlined, HistoryOutlined, LinkOutlined, MessageOutlined, PaperClipOutlined, PictureOutlined, SettingOutlined, SmileOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import { formatClock, formatRelative, formatShort, isOutgoingMessage, linkHost, outboxStatusMeta, reasonText, safeHttpUrl, truncate } from '@/lib/format';
 import type { AgentRun, ConversationSummary, Message, OutboxItem, StickerInfo } from '@/lib/types';
@@ -332,6 +332,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [selectedConversation, setSelectedConversation] = useState<string | null>(null);
+  const [showMobileChat, setShowMobileChat] = useState(false);
   const [filter, setFilter] = useState('');
   const [draft, setDraft] = useState('');
   const [stickerOpen, setStickerOpen] = useState(false);
@@ -560,7 +561,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
           />
         </div>
       ) : (
-        <div className="wb-chat">
+        <div className={`wb-chat ${showMobileChat ? 'is-mobile-chat' : 'is-mobile-list'}`}>
           <div className="wb-chat-list">
             <div className="wb-chat-search">
               <BeInput
@@ -582,7 +583,10 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                     type="text"
                     key={item.conversationId}
                     className={`wb-conv ${item.conversationId === selectedConversation ? 'active' : ''}`}
-                    onClick={() => setSelectedConversation(item.conversationId)}
+                    onClick={() => {
+                      setSelectedConversation(item.conversationId);
+                      setShowMobileChat(true);
+                    }}
                   >
                     <EntityAvatar
                       name={item.name}
@@ -614,6 +618,15 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
             {currentConversation ? (
               <>
                 <div className="wb-chat-head">
+                  <BeButton
+                    type="text"
+                    size="small"
+                    icon={<ArrowLeftOutlined />}
+                    className="wb-chat-back"
+                    onClick={() => setShowMobileChat(false)}
+                    aria-label="返回会话列表"
+                    title="返回会话列表"
+                  />
                   <div className="wb-chat-head-info">
                     <EntityAvatar
                       name={currentConversation.name}
