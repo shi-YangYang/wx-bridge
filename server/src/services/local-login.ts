@@ -42,6 +42,7 @@ interface LocalLoginHooks {
   reconnectAdapter?: (accountId: string) => void;
   isAdapterConnected?: (accountId: string) => boolean;
   cancelPendingOutbox?: (accountId: string) => void;
+  cancelAgentRuns?: (accountId: string) => void;
 }
 
 export interface PreparedLocalAccount {
@@ -300,6 +301,7 @@ export class LocalLoginService {
     }
     this.accounts.applyAdapterStatus(accountId, false);
     this.hooks.cancelPendingOutbox?.(accountId);
+    this.hooks.cancelAgentRuns?.(accountId);
     return { remoteOutcome, loggedOut: true };
   }
 

@@ -214,6 +214,13 @@ export interface ConversationReplySettings {
   items: ConversationReplySetting[];
 }
 
+class AgentRunCancelledError extends AppError {
+  constructor(message = 'Agent 运行已取消') {
+    super(409, 'agent_run_cancelled', message);
+    this.name = 'AgentRunCancelledError';
+  }
+}
+
 export class AgentService {
   private readonly tools: AgentToolDefinition[];
   private readonly toolMap: Map<string, AgentToolDefinition>;
@@ -934,6 +941,7 @@ export class AgentService {
         .then(() => this.executeRun(runId))
         .then(() => undefined)
         .catch((error) => {
+          if (error instanceof AgentRunCancelledError) return;
           this.deps.logger.error({ err: error, runId, accountId: account.id }, 'agent inbound run failed');
         })
         .finally(() => {
@@ -992,7 +1000,33 @@ export class AgentService {
     }
   }
 
+  /** 取消账号下所有排队/运行中的 Agent 任务（登出、删除账号时调用），阻止后续工具调用和最终回复投递。 */
+  cancelRunsForAccount(accountId: string, reason = '账号已登出，运行已取消'): number {
+    const rows = this.deps.db.prepare(
+      "SELECT id FROM agent_runs WHERE account_id = ? AND status IN ('queued', 'running')",
+    ).all(accountId) as Array<{ id: string }>;
+    if (rows.length === 0) return 0;
+    const now = this.deps.clock.now();
+    this.deps.db.prepare(`
+      UPDATE agent_runs SET status = 'failed', error = ?, finished_at = ?
+      WHERE account_id = ? AND status IN ('queued', 'running')
+    `).run(reason, now, accountId);
+    for (const row of rows) {
+      this.deps.events.emit('agent', { action: 'failed', runId: row.id, reason: 'account_logged_out', error: reason });
+    }
+    return rows.length;
+  }
+
   // ---------- 执行 Agent 循环 ----------
+
+  private isRunRunning(runId: string): boolean {
+    const row = this.deps.db.prepare('SELECT status FROM agent_runs WHERE id = ?').get(runId) as { status?: string } | undefined;
+    return row?.status === 'running';
+  }
+
+  private assertRunActive(runId: string): void {
+    if (!this.isRunRunning(runId)) throw new AgentRunCancelledError();
+  }
 
   private providerTools(): ProviderToolSchema[] {
     return this.activeTools().map((tool) => ({
@@ -1051,9 +1085,11 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
     tools: ProviderToolSchema[];
     sessionId?: string;
     temperature?: number;
+    isActive?: () => boolean;
   }): Promise<Awaited<ReturnType<LlmProvider['complete']>>> {
     let lastError: unknown;
     for (let attempt = 0; attempt <= this.deps.config.agentMaxRetries; attempt += 1) {
+      if (input.isActive && !input.isActive()) throw new AgentRunCancelledError();
       try {
         return await this.activeProvider().complete(input);
       } catch (error) {
@@ -1066,6 +1102,7 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
           'agent LLM request failed; retrying',
         );
         await new Promise((resolve) => setTimeout(resolve, delayMs));
+        if (input.isActive && !input.isActive()) throw new AgentRunCancelledError();
       }
     }
     throw lastError;
@@ -1230,6 +1267,7 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
   private async executeRun(runId: string): Promise<AgentChatResult> {
     const runRow = this.deps.db.prepare('SELECT * FROM agent_runs WHERE id = ?').get(runId) as RunRow | undefined;
     if (!runRow) throw notFound('agent_run_not_found', 'Agent 运行记录不存在');
+    if (runRow.status !== 'queued') throw new AgentRunCancelledError();
     const startedAt = this.deps.clock.now();
     this.migrateRunStatus(runId, 'running', startedAt);
     const toolLogs: AgentToolLog[] = [];
@@ -1311,14 +1349,24 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
       let finalReply: string | null = null;
       for (let step = 1; step <= runSettings.maxSteps; step += 1) {
         steps = step;
-        const completion = await this.completeWithRetry({ messages: llmMessages, tools, sessionId: runRow.session_id, temperature: runSettings.temperature });
+        this.assertRunActive(runId);
+        const completion = await this.completeWithRetry({
+          messages: llmMessages,
+          tools,
+          sessionId: runRow.session_id,
+          temperature: runSettings.temperature,
+          isActive: () => this.isRunRunning(runId),
+        });
+        this.assertRunActive(runId);
         if (completion.toolCalls.length > 0) {
           this.insertMessage(runRow.session_id, 'assistant', completion.content ?? '', {
             toolCallsJson: JSON.stringify(completion.toolCalls),
           });
           llmMessages.push({ role: 'assistant', content: completion.content ?? null, tool_calls: completion.toolCalls });
           for (const call of completion.toolCalls) {
+            this.assertRunActive(runId);
             const result = await this.executeTool(call, context);
+            this.assertRunActive(runId);
             toolLogs.push({ name: call.function.name, ok: result.ok, output: truncateText(result.output, 500) });
             this.insertMessage(runRow.session_id, 'tool', result.output, {
               toolCallId: call.id,
@@ -1339,6 +1387,7 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
         break;
       }
       if (!finalReply) throw new Error(`超过最大工具调用步数（${runSettings.maxSteps}）`);
+      this.assertRunActive(runId);
       const formattedReply = formatWechatMarkdown(finalReply);
       if (!formattedReply) throw new Error('模型返回了空回复');
       this.insertMessage(runRow.session_id, 'assistant', formattedReply);
@@ -1387,6 +1436,7 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
         ...(deliveryError ? { deliveryError } : {}),
       };
     } catch (error) {
+      if (error instanceof AgentRunCancelledError) throw error;
       const message = error instanceof Error ? error.message : String(error);
       const finishedAt = this.deps.clock.now();
       this.deps.db.prepare("UPDATE agent_runs SET status = 'failed', error = ?, steps = ?, finished_at = ? WHERE id = ?")

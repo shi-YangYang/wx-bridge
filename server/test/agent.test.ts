@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
-import { createMockAccount, createTestApp, enableAutoReplyConversations } from './helpers.js';
+import { createMockAccount, createTestApp, enableAutoReplyConversations, waitFor } from './helpers.js';
 
 test('Agent 服务端运行时：入站触发 mock LLM，工具调用、会话持久化、规则/命令优先级与群聊默认接入', async () => {
   const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
@@ -235,6 +235,66 @@ test('Agent OpenAI-compatible provider：真实 HTTP 请求形状、Authorizatio
     assert.match(secondMessages[secondMessages.length - 1].content, /拿铁/);
   } finally {
     await ctx.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Agent 取消：账号登出时终止运行中的任务并阻止回复投递', async () => {
+  let respond: (() => void) | null = null;
+  let arrivedResolve: (() => void) | undefined;
+  const arrived = new Promise<void>((resolve) => { arrivedResolve = resolve; });
+  const server = createServer((request, response) => {
+    let raw = '';
+    request.on('data', (chunk) => { raw += chunk; });
+    request.on('end', () => {
+      void raw;
+      respond = () => {
+        if (response.writableEnded) return;
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '登出后不应发送的回复' } }] }));
+      };
+      arrivedResolve?.();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as AddressInfo).port;
+  const ctx = await createTestApp({
+    overrides: {
+      agentEnabled: true,
+      agentProvider: 'openai',
+      agentBaseUrl: `http://127.0.0.1:${port}`,
+      agentApiKey: 'test-agent-key-cancel',
+      agentModel: 'test-model',
+      agentMaxRetries: 0,
+    },
+  });
+  try {
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    const pending = ctx.bridge.agent.chat({
+      accountId: account.id,
+      conversationId: 'wxid_cancel_on_logout',
+      text: '运行中被取消',
+      deliver: true,
+    });
+    await arrived;
+    await waitFor(() => respond !== null);
+    assert.equal(ctx.bridge.agent.cancelRunsForAccount(account.id), 1);
+    respond!();
+    await assert.rejects(pending, (error: any) => error?.code === 'agent_run_cancelled');
+    const run = ctx.bridge.db.prepare(
+      'SELECT status, error, outbox_id FROM agent_runs WHERE account_id = ? ORDER BY created_at DESC LIMIT 1',
+    ).get(account.id) as { status: string; error: string | null; outbox_id: string | null };
+    assert.equal(run.status, 'failed');
+    assert.match(String(run.error), /账号已登出/);
+    assert.equal(run.outbox_id, null);
+    const outboxCount = (ctx.bridge.db.prepare(
+      "SELECT COUNT(*) AS c FROM outbox WHERE account_id = ? AND conversation_id = 'wxid_cancel_on_logout'",
+    ).get(account.id) as { c: number }).c;
+    assert.equal(outboxCount, 0);
+  } finally {
+    if (respond) (respond as () => void)();
+    await ctx.close();
+    server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
