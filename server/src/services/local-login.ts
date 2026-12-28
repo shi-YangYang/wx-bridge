@@ -308,13 +308,14 @@ export class LocalLoginService {
       }
       this.sidecars.delete(entry.alias);
     }
+    // 远端登出/清除凭据已确认后立即冻结队列与 Agent，避免等待适配器断线的窗口里继续外发。
+    this.hooks.cancelPendingOutbox?.(accountId);
+    this.hooks.cancelAgentRuns?.(accountId);
     const deadline = Date.now() + 3000;
     while (this.hooks.isAdapterConnected?.(accountId) === true && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     this.accounts.applyAdapterStatus(accountId, false);
-    this.hooks.cancelPendingOutbox?.(accountId);
-    this.hooks.cancelAgentRuns?.(accountId);
     return { remoteOutcome, loggedOut: true };
   }
 
