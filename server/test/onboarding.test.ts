@@ -344,3 +344,54 @@ test('本机账号登出后重启不自动拉起 sidecar，重新扫码成功后
     rmSync(env.dir, { recursive: true, force: true });
   }
 });
+
+test('已登录本机账号禁用期间重启不拉起 sidecar，重新启用后恢复启动', async () => {
+  const env = await prepareLocalEnv();
+  const overrides = {
+    localSidecarUrl: undefined,
+    localSidecarApiKey: 'local-sidecar-test-key',
+    localWxBin: env.localWxBin,
+    localAgentUrl: 'http://127.0.0.1:19990',
+    localAgentTokenFile: env.tokenFile,
+    localSidecarScript: env.localSidecarScript,
+    localPython: process.execPath,
+    localCliEntry: process.execPath,
+  };
+  const startLog = path.join(env.dir, 'scripts', 'sidecar-starts.log');
+  const readStarts = () => (readFileSync(startLog, 'utf8').match(/start/g) ?? []).length;
+  const ctx = await createTestApp({ overrides });
+  const sharedDataDir = ctx.dataDir;
+  let second: Awaited<ReturnType<typeof createTestApp>> | null = null;
+  try {
+    const created = await ctx.api('POST', '/api/accounts', { name: '禁用重启测试号' });
+    assert.equal(created.statusCode, 201, created.body);
+    const account = created.json().account;
+    await ctx.api('POST', '/api/onboarding/login', { accountId: account.id, forceQr: true });
+    await waitFor(async () => {
+      const login = (await ctx.api('GET', `/api/onboarding/login?accountId=${account.id}`)).json().login;
+      return login.status === 'waiting';
+    }, 6000);
+    writeFileSync(env.flagFile, 'ok');
+    await waitFor(async () => {
+      const login = (await ctx.api('GET', `/api/onboarding/login?accountId=${account.id}`)).json().login;
+      return login.status === 'success';
+    }, 12000);
+    assert.equal(readStarts(), 1);
+    const disabled = await ctx.api('POST', `/api/accounts/${account.id}/disable`);
+    assert.equal(disabled.statusCode, 200, disabled.body);
+
+    await ctx.app.close();
+    second = await createTestApp({ overrides: { ...overrides, dataDir: sharedDataDir } });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.equal(readStarts(), 1, '禁用账号重启时不应启动 sidecar');
+
+    const enabled = await second.api('POST', `/api/accounts/${account.id}/enable`);
+    assert.equal(enabled.statusCode, 200, enabled.body);
+    await waitFor(() => readStarts() === 2, 3000);
+  } finally {
+    if (second) await second.close();
+    else await ctx.app.close().catch(() => undefined);
+    rmSync(sharedDataDir, { recursive: true, force: true });
+    rmSync(env.dir, { recursive: true, force: true });
+  }
+});
