@@ -23,8 +23,19 @@ ENV NODE_ENV=production \
     WX_BRIDGE_HOST=0.0.0.0 \
     WX_BRIDGE_PORT=8787 \
     WX_BRIDGE_DATA_DIR=/data \
-    WX_BRIDGE_LOG_LEVEL=info
+    WX_BRIDGE_LOG_LEVEL=info \
+    WX_BRIDGE_LOCAL_WX_BIN=/app/native-core/wx \
+    WX_BRIDGE_LOCAL_AGENT_URL=http://127.0.0.1:18990 \
+    WX_BRIDGE_LOCAL_AGENT_TOKEN_FILE=/data/native-agent.token \
+    WX_BRIDGE_LOCAL_SIDECAR_SCRIPT=/app/sidecars/native_core/native_core_sidecar.py \
+    WX_BRIDGE_LOCAL_PYTHON=python3 \
+    WX_BRIDGE_CLI_ENTRY=/app/cli/bin/wx-bridge.mjs
 WORKDIR /app
+
+RUN if [ -f /etc/apt/sources.list.d/debian.sources ]; then sed -i 's|http://deb.debian.org|https://mirrors.tuna.tsinghua.edu.cn|g; s|http://security.debian.org|https://mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources; fi \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends python3 ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /app/package.json /app/package-lock.json ./
 COPY --from=build /app/node_modules ./node_modules
@@ -32,8 +43,14 @@ COPY --from=build /app/server/package.json ./server/package.json
 COPY --from=build /app/server/dist ./server/dist
 COPY --from=build /app/web/package.json ./web/package.json
 COPY --from=build /app/web/dist ./web/dist
+COPY cli ./cli
+COPY sidecars/native_core ./sidecars/native_core
+COPY native-core/target/release/wx ./native-core/wx
+COPY docker-entrypoint.sh ./docker-entrypoint.sh
 
-RUN mkdir -p /data && chown -R node:node /data /app
+RUN chmod 755 /app/docker-entrypoint.sh /app/native-core/wx \
+    && mkdir -p /data/native-core \
+    && chown -R node:node /data /app
 USER node
 VOLUME ["/data"]
 EXPOSE 8787
@@ -41,4 +58,4 @@ EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:8787/readyz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
-CMD ["node", "server/dist/index.js"]
+CMD ["/app/docker-entrypoint.sh"]

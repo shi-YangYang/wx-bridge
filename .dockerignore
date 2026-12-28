@@ -15,9 +15,12 @@ __pycache__
 *.pyc
 *.sqlite
 docs
-sidecars
 scripts
 specs
 constitution
 .ai
 AGENTS.md
+native-core/target/*
+!native-core/target/release/
+native-core/target/release/*
+!native-core/target/release/wx

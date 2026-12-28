@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Form, Radio } from 'antd';
+import { App, Form } from 'antd';
 import { CheckCircleFilled, EditOutlined, PlusOutlined, QrcodeOutlined } from '@ant-design/icons';
 import { api, errorMessage } from '@/lib/api';
 import { formatDateTime, formatShort, RISK_TYPE_LABEL } from '@/lib/format';
@@ -8,13 +8,10 @@ import type { AccountView } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
 import { EntityAvatar, LoadingBlock, StatusBadge } from '@/components/ui';
 import { PageActions } from '@/components/PageChrome';
-import { BeButton, BeInput, BePasswordInput, BeModal, BePopconfirm, BeSpin } from '@/components/beui';
+import { BeButton, BeInput, BeModal, BePopconfirm, BeSpin } from '@/components/beui';
 
 interface AccountFormValues {
   name: string;
-  adapter?: 'sidecar' | 'mock';
-  baseUrl?: string;
-  apiKey?: string;
 }
 
 interface OnboardingInfo {
@@ -55,7 +52,7 @@ const startingLogin = (): LoginResponse => ({
 });
 
 export function AccountsPage() {
-  const { accounts, loading, setSelectedId, overview } = useAppState();
+  const { accounts, loading, setSelectedId } = useAppState();
   const { message: toast } = App.useApp();
   const queryClient = useQueryClient();
   const [modalOpen, setModalOpen] = useState(false);
@@ -69,9 +66,8 @@ export function AccountsPage() {
     queryFn: () => api<OnboardingInfo>('/api/onboarding'),
     retry: false,
   });
-  const localMode = Boolean(onboardingQuery.data?.local.available);
   const localAccountIds = new Set(onboardingQuery.data?.local.accountIds ?? []);
-  const canAdd = onboardingQuery.data ? (!localMode || onboardingQuery.data.local.canAdd) : false;
+  const canAdd = Boolean(onboardingQuery.data?.local.canAdd);
 
   const invalidate = () => invalidateBridgeQueries(queryClient);
 
@@ -108,7 +104,7 @@ export function AccountsPage() {
           <div className="wb-onboarding-icon"><QrcodeOutlined /></div>
           <div className="wb-onboarding-title">添加你的微信</div>
           <div className="wb-onboarding-desc">
-            {localMode ? '输入一个账号名称，然后用手机微信扫码登录。' : '添加账号并连接微信，开始管理消息与自动回复。'}
+            输入一个账号名称，然后用手机微信扫码登录。
           </div>
           {canAdd ? (
             <BeButton type="primary" icon={<PlusOutlined />} onClick={() => setModalOpen(true)}>
@@ -191,14 +187,12 @@ export function AccountsPage() {
 
       <AccountModal
         open={modalOpen}
-        localMode={localMode}
-        mockAvailable={overview?.features.mock ?? false}
         onClose={() => setModalOpen(false)}
-        onSaved={(account, startLogin) => {
+        onSaved={(account) => {
           setModalOpen(false);
           if (account) setSelectedId(account.id);
           void invalidate();
-          if (startLogin && account) beginLogin(account.id, account.name || '微信');
+          if (account) beginLogin(account.id, account.name || '微信');
         }}
       />
 
@@ -371,51 +365,29 @@ function LoginModal({
 
 function AccountModal({
   open,
-  localMode,
-  mockAvailable,
   onClose,
   onSaved,
 }: {
   open: boolean;
-  localMode: boolean;
-  mockAvailable: boolean;
   onClose: () => void;
-  onSaved: (account?: { id: string; name?: string }, startLogin?: boolean) => void;
+  onSaved: (account?: { id: string; name?: string }) => void;
 }) {
   const { message: toast } = App.useApp();
   const [form] = Form.useForm<AccountFormValues>();
-  const adapter = Form.useWatch('adapter', form);
 
   useEffect(() => {
     if (!open) return;
     form.resetFields();
-    if (!localMode) form.setFieldsValue({ adapter: 'sidecar' });
-  }, [open, form, localMode]);
+  }, [open, form]);
 
   const mutation = useMutation({
-    mutationFn: (values: AccountFormValues) => {
-      if (localMode) {
-        return api<{ account: { id: string; name: string } }>('/api/accounts', {
-          method: 'POST',
-          body: { name: values.name.trim() },
-        });
-      }
-      const targetAdapter = values.adapter ?? 'sidecar';
-      const adapterConfig = targetAdapter === 'sidecar'
-        ? { baseUrl: (values.baseUrl ?? '').trim(), ...(values.apiKey?.trim() ? { apiKey: values.apiKey.trim() } : {}) }
-        : {};
-      return api<{ account: { id: string; name: string } }>('/api/accounts', {
-        method: 'POST',
-        body: {
-          name: values.name.trim(),
-          adapter: targetAdapter,
-          adapterConfig,
-        },
-      });
-    },
+    mutationFn: (values: AccountFormValues) => api<{ account: { id: string; name: string } }>('/api/accounts', {
+      method: 'POST',
+      body: { name: values.name.trim() },
+    }),
     onSuccess: (data) => {
-      toast.success(localMode ? '账号已添加，请扫码登录' : '账号已添加，正在连接');
-      onSaved(data.account, localMode);
+      toast.success('账号已添加，请扫码登录');
+      onSaved(data.account);
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
@@ -433,12 +405,12 @@ function AccountModal({
     <BeModal
       open={open}
       title="添加账号"
-      okText={localMode ? '添加并登录' : '添加并连接'}
+      okText="添加并登录"
       cancelText="取消"
       confirmLoading={mutation.isPending}
       onOk={() => void submit()}
       onCancel={onClose}
-      width={localMode ? 440 : 560}
+      width={440}
       destroyOnHidden
       maskClosable={!mutation.isPending}
     >
@@ -447,42 +419,10 @@ function AccountModal({
           <BeInput placeholder="例如：我的微信" maxLength={60} autoComplete="off" onPressEnter={() => void submit()} />
         </Form.Item>
 
-        {localMode ? (
-          <div className="wb-account-tip">
-            <QrcodeOutlined />
-            <span>下一步用手机微信扫码登录</span>
-          </div>
-        ) : (
-          <>
-            <Form.Item name="adapter" label="适配器类型">
-              <Radio.Group optionType="button" buttonStyle="solid">
-                <Radio.Button value="sidecar">Sidecar HTTP</Radio.Button>
-                {mockAvailable || adapter === 'mock' ? <Radio.Button value="mock">本地模拟（开发测试）</Radio.Button> : null}
-              </Radio.Group>
-            </Form.Item>
-            {adapter === 'sidecar' ? (
-              <>
-                <Form.Item
-                  name="baseUrl"
-                  label="Sidecar 地址"
-                  rules={[
-                    { required: true, message: '请填写 sidecar 地址' },
-                    { pattern: /^https?:\/\/.+/i, message: '请填写以 http:// 或 https:// 开头的地址' },
-                  ]}
-                >
-                  <BeInput placeholder="例如：http://192.168.1.10:8790" />
-                </Form.Item>
-                <Form.Item name="apiKey" label="API Key（可选）">
-                  <BePasswordInput placeholder="sidecar 的 API Key" autoComplete="new-password" />
-                </Form.Item>
-              </>
-            ) : (
-              <div className="wb-tryout-result" style={{ marginTop: 0, marginBottom: 14 }}>
-                本地模拟适配器不连接真实微信，用于开发与演示。
-              </div>
-            )}
-          </>
-        )}
+        <div className="wb-account-tip">
+          <QrcodeOutlined />
+          <span>下一步用手机微信扫码登录</span>
+        </div>
       </Form>
     </BeModal>
   );
