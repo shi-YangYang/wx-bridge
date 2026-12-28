@@ -241,13 +241,20 @@ export class AgentService {
   }
 
   isConfigured(): boolean {
-    return this.deps.config.agentEnabled;
+    return this.deps.config.agentEnabled || Boolean(this.activeApiProfile());
   }
 
   isAvailable(): boolean {
+    if (this.activeApiProfile() && this.readSetting('agent.enabled') === '1') return true;
     if (!this.deps.config.agentEnabled) return false;
     if (this.activeApiProfile()) return true;
     return this.deps.config.agentProvider === 'mock' || Boolean(this.deps.config.agentApiKey);
+  }
+
+  /** 控制台点击“应用到 Agent”后启用，无需重启服务端。 */
+  enableFromUi(): void {
+    if (!this.activeApiProfile()) throw unprocessable('api_profile_required', '请先保存 API 配置');
+    this.writeSetting('agent.enabled', '1');
   }
 
   private readSetting(key: string): string | undefined {
@@ -430,7 +437,7 @@ export class AgentService {
     }
     this.writeApiProfiles(profiles);
     const newIdValue = id || profiles[profiles.length - 1].id;
-    if (!id || !this.readSetting('agent.active_api_profile')) this.writeSetting('agent.active_api_profile', newIdValue);
+    if (!this.readSetting('agent.active_api_profile')) this.writeSetting('agent.active_api_profile', newIdValue);
     const cache = this.readModelsCache();
     delete cache[newIdValue];
     this.writeModelsCache(cache);
@@ -459,6 +466,15 @@ export class AgentService {
     const profile = this.readApiProfiles().find((item) => item.id === id);
     if (!profile) throw notFound('api_profile_not_found', 'API 配置不存在');
     this.writeSetting('agent.active_api_profile', id);
+    const cached = this.readModelsCache()[id]?.models ?? [];
+    const current = this.getSettings();
+    if (cached.length > 0 && !cached.some((model) => model.id === current.model)) {
+      const fallback = cached[0];
+      this.updateSettings({
+        model: fallback.id,
+        reasoningEffort: fallback.reasoning ? (fallback.defaultReasoningEffort || fallback.reasoningEfforts[0] || '') : '',
+      });
+    }
     this.deps.events.emit('agent', { action: 'api_profile_activated', id });
     return this.apiKeySettings();
   }

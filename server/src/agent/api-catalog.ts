@@ -178,13 +178,31 @@ export async function testApiConnection(baseUrlRaw: string, apiKey: string, pres
   const baseUrl = normalizeApiBaseUrl(baseUrlRaw);
   if (!apiKey.trim()) return { ok: false, status: 0, latencyMs: 0, message: '请填写 API Key' };
   const openrouter = isOpenRouterBase(baseUrl);
-  const url = `${baseUrl}${openrouter ? '/key' : '/models'}`;
+  let keyLatencyMs = 0;
   try {
-    const result = await requestUpstream(url, apiKey, presetId);
-    if (result.status < 200 || result.status >= 300) {
-      return { ok: false, status: result.status, latencyMs: result.latencyMs, message: upstreamMessage(result.data, result.text, result.status) };
+    if (openrouter) {
+      const keyResult = await requestUpstream(`${baseUrl}/key`, apiKey, presetId);
+      if (keyResult.status < 200 || keyResult.status >= 300) {
+        return { ok: false, status: keyResult.status, latencyMs: keyResult.latencyMs, message: upstreamMessage(keyResult.data, keyResult.text, keyResult.status) };
+      }
+      keyLatencyMs = keyResult.latencyMs;
     }
-    return { ok: true, status: result.status, latencyMs: result.latencyMs, message: openrouter ? '连接成功，API Key 有效' : '连接成功' };
+    const result = await requestUpstream(`${baseUrl}/models`, apiKey, presetId);
+    const latencyMs = keyLatencyMs + result.latencyMs;
+    if (result.status < 200 || result.status >= 300) {
+      return { ok: false, status: result.status, latencyMs, message: upstreamMessage(result.data, result.text, result.status) };
+    }
+    const models = parseModelsPayload(result.data);
+    if (models.length === 0) {
+      return { ok: false, status: result.status, latencyMs, message: '接口可访问，但没有返回可用的模型列表' };
+    }
+    return {
+      ok: true,
+      status: result.status,
+      latencyMs,
+      message: openrouter ? `连接成功，API Key 有效，可用模型 ${models.length} 个` : `连接成功，可用模型 ${models.length} 个`,
+      modelCount: models.length,
+    };
   } catch (error) {
     if (error instanceof AppError) return { ok: false, status: 0, latencyMs: 0, message: error.message };
     return { ok: false, status: 0, latencyMs: 0, message: '连接失败，请检查 API 地址或网络' };

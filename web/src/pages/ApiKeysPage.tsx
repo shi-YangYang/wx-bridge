@@ -67,6 +67,12 @@ function formFromProfile(profile?: AgentApiProfile): FormState {
   };
 }
 
+function effortForModel(model: AgentModelInfo | undefined, current?: string): string {
+  if (!model?.reasoning) return '';
+  if (current && model.reasoningEfforts.includes(current)) return current;
+  return model.defaultReasoningEffort || model.reasoningEfforts[0] || '';
+}
+
 export function ApiKeysPage() {
   const { message: toast } = App.useApp();
   const queryClient = useQueryClient();
@@ -75,6 +81,7 @@ export function ApiKeysPage() {
   const [testResult, setTestResult] = useState<ApiConnectionResult | null>(null);
   const [selectedModel, setSelectedModel] = useState('');
   const [selectedEffort, setSelectedEffort] = useState('');
+  const [modelErrors, setModelErrors] = useState<Record<string, string>>({});
   const initializedRef = useRef(false);
   const autoFetchedRef = useRef(new Set<string>());
 
@@ -106,10 +113,12 @@ export function ApiKeysPage() {
 
   useEffect(() => {
     const settings = settingsQuery.data;
-    if (!settings) return;
+    if (!settings || !data) return;
+    const active = data.profiles.find((profile) => profile.active);
+    if (!isNew && active?.id !== editingId) return;
     setSelectedModel((current) => current || settings.model);
     setSelectedEffort((current) => current || settings.reasoningEffort);
-  }, [settingsQuery.data]);
+  }, [settingsQuery.data, data, editingId, isNew]);
 
   const modelsQuery = useQuery({
     queryKey: ['agent', 'api-models', editingId],
@@ -117,10 +126,30 @@ export function ApiKeysPage() {
     enabled: !isNew,
   });
   const models = modelsQuery.data?.models ?? [];
+  const clearModelError = (id: string) => {
+    setModelErrors((previous) => {
+      if (!(id in previous)) return previous;
+      const next = { ...previous };
+      delete next[id];
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (isNew || !modelsQuery.data || modelsQuery.data.models.length === 0) return;
+    const list = modelsQuery.data.models;
+    const currentInfo = list.find((model) => model.id === selectedModel);
+    const target = currentInfo ?? list.find((model) => model.id === settingsQuery.data?.model) ?? list[0];
+    if (!currentInfo) setSelectedModel(target.id);
+    const nextEffort = effortForModel(target, currentInfo ? selectedEffort : undefined);
+    if (nextEffort !== selectedEffort) setSelectedEffort(nextEffort);
+  }, [isNew, modelsQuery.data, settingsQuery.data?.model, selectedModel, selectedEffort]);
 
   const modelsMutation = useMutation({
     mutationFn: (id: string) => api<{ profileId: string; fetchedAt: number; models: AgentModelInfo[] }>(`/api/agent/api-keys/${encodeURIComponent(id)}/models`, { method: 'POST', body: {} }),
+    onMutate: (id) => { clearModelError(id); },
     onSuccess: (result) => {
+      clearModelError(result.profileId);
       queryClient.setQueryData(['agent', 'api-models', result.profileId], { ...result });
       queryClient.setQueryData<AgentApiKeysResponse>(['agent', 'api-keys'], (old) => (
         old && old.activeId === result.profileId
@@ -134,7 +163,10 @@ export function ApiKeysPage() {
         }
       }
     },
-    onError: (error) => toast.error(errorMessage(error)),
+    onError: (error, id) => {
+      setModelErrors((previous) => ({ ...previous, [id]: errorMessage(error) }));
+      toast.error(errorMessage(error));
+    },
   });
 
   // 打开或保存已有 API 后自动获取模型目录与思考强度（10 分钟内复用缓存，无需手动点击）。
@@ -189,13 +221,20 @@ export function ApiKeysPage() {
   });
 
   const activateMutation = useMutation({
-    mutationFn: (id: string) => api<AgentApiKeysResponse>(`/api/agent/api-keys/${encodeURIComponent(id)}/activate`, { method: 'POST', body: {} }),
+    mutationFn: () => api<AgentSettingsResponse>('/api/agent/settings', {
+      method: 'PUT',
+      body: {
+        profileId: editingId,
+        model: selectedModel.trim(),
+        reasoningEffort: modelInfo?.reasoning ? selectedEffort : '',
+      },
+    }),
     onSuccess: (next) => {
-      queryClient.setQueryData(['agent', 'api-keys'], next);
-      autoFetchedRef.current.delete(next.activeId ?? '');
+      queryClient.setQueryData(['agent', 'settings'], next);
+      void queryClient.invalidateQueries({ queryKey: ['agent', 'api-keys'] });
       void queryClient.invalidateQueries({ queryKey: ['agent', 'settings'] });
       void queryClient.invalidateQueries({ queryKey: ['agent', 'tools'] });
-      toast.success('已切换当前 API');
+      toast.success('已切换当前 API 并应用模型');
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
@@ -221,13 +260,16 @@ export function ApiKeysPage() {
     mutationFn: () => api<AgentSettingsResponse>('/api/agent/settings', {
       method: 'PUT',
       body: {
+        ...(!isNew ? { profileId: editingId } : {}),
         model: selectedModel.trim(),
         reasoningEffort: modelInfo?.reasoning ? selectedEffort : '',
       },
     }),
     onSuccess: (next) => {
       queryClient.setQueryData(['agent', 'settings'], next);
-      toast.success('已更新 Agent 默认模型');
+      void queryClient.invalidateQueries({ queryKey: ['agent', 'api-keys'] });
+      void queryClient.invalidateQueries({ queryKey: ['agent', 'tools'] });
+      toast.success('已应用到 Agent');
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
@@ -242,11 +284,25 @@ export function ApiKeysPage() {
     setEditingId(profile.id);
     setForm(formFromProfile(profile));
     setTestResult(null);
+    const cached = queryClient.getQueryData<{ models: AgentModelInfo[] }>(['agent', 'api-models', profile.id])?.models ?? [];
+    const candidate = cached.find((model) => model.id === settingsQuery.data?.model) ?? cached[0];
+    if (candidate) {
+      setSelectedModel(candidate.id);
+      setSelectedEffort(effortForModel(candidate));
+    } else if (profile.active) {
+      setSelectedModel(settingsQuery.data?.model || '');
+      setSelectedEffort(settingsQuery.data?.reasoningEffort || '');
+    } else {
+      setSelectedModel('');
+      setSelectedEffort('');
+    }
   };
   const startPreset = (preset: SubscriptionPreset) => {
     setEditingId(NEW_ID);
     setForm(formFromPreset(preset));
     setTestResult(null);
+    setSelectedModel('');
+    setSelectedEffort('');
   };
   const applyPreset = (preset: SubscriptionPreset) => {
     setForm((current) => ({
@@ -285,6 +341,9 @@ export function ApiKeysPage() {
   const canSave = Boolean(form.name.trim() && form.baseUrl.trim() && (!isNew || form.apiKey.trim()));
   const canTest = Boolean(form.baseUrl.trim() && (!isNew || form.apiKey.trim()));
   const fetchingModels = modelsMutation.isPending || modelsQuery.isFetching;
+  const modelLoadError = !isNew
+    ? (modelErrors[editingId] ?? (modelsQuery.isError ? errorMessage(modelsQuery.error) : ''))
+    : '';
 
   return (
     <>
@@ -395,9 +454,10 @@ export function ApiKeysPage() {
               <BeButton
                 icon={<ThunderboltOutlined />}
                 loading={activateMutation.isPending}
-                onClick={() => activateMutation.mutate(editingId)}
+                disabled={!selectedModel || models.length === 0 || saving || fetchingModels || applyModelMutation.isPending}
+                onClick={() => activateMutation.mutate()}
               >
-                设为当前
+                设为当前并应用
               </BeButton>
             ) : null}
             {!isNew ? (
@@ -428,6 +488,24 @@ export function ApiKeysPage() {
       </BePanel>
 
       <BePanel className="wb-apikey-card wb-apikey-models-card">
+        {modelLoadError ? (
+          <BePanel className="wb-apikey-model-error">
+            <BeFlex align="center" gap={8} wrap="wrap">
+              <ExclamationCircleFilled />
+              <BeText className="wb-apikey-model-error-text">获取模型失败：{modelLoadError}</BeText>
+              <BeButton
+                size="small"
+                loading={fetchingModels}
+                onClick={() => {
+                  if (modelsQuery.isError) void modelsQuery.refetch();
+                  else modelsMutation.mutate(editingId);
+                }}
+              >
+                重试
+              </BeButton>
+            </BeFlex>
+          </BePanel>
+        ) : null}
         {fetchingModels ? (
           <BeFlex className="wb-apikey-models-status" justify="flex-end" gap={6} wrap="wrap">
             <BeTag color="processing">获取中…</BeTag>
@@ -464,7 +542,7 @@ export function ApiKeysPage() {
             type="primary"
             icon={<ThunderboltOutlined />}
             loading={applyModelMutation.isPending}
-            disabled={!selectedModel || saving || fetchingModels}
+            disabled={!selectedModel || models.length === 0 || saving || fetchingModels || isNew || activateMutation.isPending}
             onClick={() => applyModelMutation.mutate()}
           >
             应用到 Agent

@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { createMockAccount, createTestApp } from './helpers.js';
-import { isOpenRouterBase, maskApiKey, parseModelsPayload, presetHeaders } from '../src/agent/api-catalog.js';
+import { isOpenRouterBase, maskApiKey, parseModelsPayload, presetHeaders, testApiConnection } from '../src/agent/api-catalog.js';
 import { OpenAiProvider } from '../src/agent/provider.js';
 
 test('Agent API Key 配置：脱敏、测试连接、自动解析 OpenRouter 模型/思考强度、动态 provider 与工具白名单', async () => {
@@ -194,6 +194,87 @@ test('Agent API Key 配置：脱敏、测试连接、自动解析 OpenRouter 模
     assert.equal((await ctx.api('GET', '/api/agent/settings')).json().provider.baseUrl, 'http://127.0.0.1:1/v1');
   } finally {
     await ctx.close();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+  }
+});
+
+test('Agent 配置流程：控制台保存 API 并应用到 Agent 后无需重启即可启用，API 与模型原子切换', async () => {
+  const ctx = await createTestApp({
+    overrides: {
+      agentEnabled: false,
+      agentProvider: 'openai',
+      agentBaseUrl: 'http://127.0.0.1:1/v1',
+      agentApiKey: undefined,
+    },
+  });
+  try {
+    const before = (await ctx.api('GET', '/api/agent/settings')).json();
+    assert.equal(before.available, false);
+    assert.equal(before.configured, false);
+
+    const first = await ctx.api('POST', '/api/agent/api-keys', {
+      name: '第一服务', baseUrl: 'http://127.0.0.1:2/v1', apiKey: 'sk-first-123456', presetId: 'opencode-go',
+    });
+    assert.equal(first.statusCode, 200, first.body);
+    const firstId = first.json().savedProfileId as string;
+    const afterSave = (await ctx.api('GET', '/api/agent/settings')).json();
+    assert.equal(afterSave.available, false, '仅保存 API 尚未应用到 Agent 时不应自动开启');
+    assert.equal(afterSave.configured, true);
+
+    const applied = await ctx.api('PUT', '/api/agent/settings', {
+      profileId: firstId,
+      model: 'model-first',
+      reasoningEffort: 'high',
+    });
+    assert.equal(applied.statusCode, 200, applied.body);
+    assert.equal(applied.json().available, true);
+    assert.equal(applied.json().model, 'model-first');
+    assert.equal(applied.json().reasoningEffort, 'high');
+    assert.equal(applied.json().provider.baseUrl, 'http://127.0.0.1:2/v1');
+    const tools = (await ctx.api('GET', '/api/agent/tools')).json();
+    assert.equal(tools.enabled, true);
+
+    const second = await ctx.api('POST', '/api/agent/api-keys', {
+      name: '第二服务', baseUrl: 'http://127.0.0.1:3/v1', apiKey: 'sk-second-123456', presetId: 'opencode-go',
+    });
+    assert.equal(second.statusCode, 200, second.body);
+    const secondId = second.json().savedProfileId as string;
+    assert.equal(second.json().activeId, firstId, '新增第二个 API 不应自动切换当前 API');
+
+    const switched = await ctx.api('PUT', '/api/agent/settings', {
+      profileId: secondId,
+      model: 'model-second',
+      reasoningEffort: '',
+    });
+    assert.equal(switched.statusCode, 200, switched.body);
+    assert.equal(switched.json().provider.baseUrl, 'http://127.0.0.1:3/v1');
+    assert.equal(switched.json().model, 'model-second');
+    const keys = (await ctx.api('GET', '/api/agent/api-keys')).json();
+    assert.equal(keys.activeId, secondId);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('API 连通性测试：HTTP 200 但没有模型列表时判定失败', async () => {
+  const upstream = createServer((request, response) => {
+    request.resume();
+    if (request.url === '/v1/models') {
+      response.writeHead(200, { 'content-type': 'text/html' });
+      response.end('<!doctype html><html><body>login page</body></html>');
+      return;
+    }
+    response.writeHead(404);
+    response.end();
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', () => resolve()));
+  const port = (upstream.address() as AddressInfo).port;
+  try {
+    const result = await testApiConnection(`http://127.0.0.1:${port}/v1`, 'sk-test-123456');
+    assert.equal(result.ok, false);
+    assert.equal(result.status, 200);
+    assert.match(result.message, /没有返回可用的模型列表/);
+  } finally {
     await new Promise<void>((resolve) => upstream.close(() => resolve()));
   }
 });

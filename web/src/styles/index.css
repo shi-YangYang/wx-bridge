@@ -7397,3 +7397,38 @@ body {
   .wb-table-surface-body .wb-outbox-content-trigger.ant-btn { max-width: 100%; }
   .wb-table-surface-body .wb-outbox-reason { max-width: 132px; }
 }
+
+/* 回复管理：显式的新会话默认开关，解释与单会话覆盖的关系 */
+.wb-reply-default-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 30px;
+  border-bottom: 1px solid var(--wb-line);
+  border-radius: 0;
+  background: transparent;
+}
+.wb-reply-default-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.wb-reply-default-copy strong { color: var(--wb-ink); font-size: 14px; font-weight: 640; }
+.wb-reply-default-copy span { color: var(--wb-muted); font-size: 12.5px; line-height: 1.5; }
+.wb-reply-default-control { flex: 0 0 auto; }
+@media (max-width: 760px) {
+  .wb-reply-default-card {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 9px;
+    padding: 13px 16px;
+  }
+  .wb-reply-default-control { align-self: flex-end; }
+}
+
+/* API Key：模型目录获取失败时保留错误与重试入口，不依赖一次性 toast */
+.wb-apikey-page .wb-apikey-model-error {
+  padding: 8px 10px;
+  border: 1px solid #fecaca;
+  border-radius: 10px;
+  background: #fef2f2;
+  color: #b91c1c;
+}
+.wb-apikey-model-error-text { flex: 1 1 200px; font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }

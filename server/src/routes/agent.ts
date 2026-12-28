@@ -23,8 +23,13 @@ export function registerAgentRoutes(app: FastifyInstance, bridge: Bridge): void 
 
   app.put('/api/agent/settings', async (request) => {
     const body = parseBody(agentSettingsSchema, request.body);
+    const { profileId, ...patch } = body;
+    if (profileId) {
+      bridge.agent.activateApiProfile(profileId);
+      if (patch.model !== undefined) bridge.agent.enableFromUi();
+    }
     return {
-      ...bridge.agent.updateSettings(body),
+      ...bridge.agent.updateSettings(patch),
       available: bridge.agent.isAvailable(),
       configured: bridge.agent.isConfigured(),
       provider: bridge.agent.providerInfo(),

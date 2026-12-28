@@ -155,6 +155,7 @@ export const agentChatSchema = z.object({
 });
 
 export const agentSettingsSchema = z.object({
+  profileId: z.string().trim().min(1, '缺少 API 配置 ID').max(120).optional(),
   autoReply: z.boolean().optional(),
   systemPrompt: z.string().max(12_000, '系统提示词不能超过 12000 个字符').optional(),
   temperature: z.number().min(0, 'temperature 范围为 0–2').max(2, 'temperature 范围为 0–2').optional(),

@@ -12,6 +12,7 @@ import {
 import { api, errorMessage } from '@/lib/api';
 import { formatDateTime, formatRelative } from '@/lib/format';
 import type {
+  AgentSettingsResponse,
   AgentToolsResponse,
   ConversationReplyMode,
   ConversationReplySetting,
@@ -19,7 +20,7 @@ import type {
 } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
 import { EmptyState, EntityAvatar, ErrorState, NoAccountState } from '@/components/ui';
-import { BeButton, BeFlex, BeInput, BePanel, BeRow, BeSegmented, BeSpin, BeStack, BeTag, BeText, BeTitle, BeTooltip } from '@/components/beui';
+import { BeButton, BeFlex, BeInput, BePanel, BeRow, BeSegmented, BeSpin, BeStack, BeSwitch, BeTag, BeText, BeTitle, BeTooltip } from '@/components/beui';
 
 function effectiveFor(mode: ConversationReplyMode, globalDefault: boolean): boolean {
   if (mode === 'on') return true;
@@ -93,6 +94,30 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
     onError: (error) => toast.error(errorMessage(error)),
   });
 
+  const globalMutation = useMutation({
+    mutationFn: (enabled: boolean) => api<AgentSettingsResponse>('/api/agent/settings', {
+      method: 'PUT',
+      body: { autoReply: enabled },
+    }),
+    onSuccess: (next) => {
+      queryClient.setQueryData<ConversationReplySettings>(queryKey, (previous) => (
+        previous
+          ? {
+              ...previous,
+              globalAutoReply: next.autoReply,
+              items: previous.items.map((item) => ({ ...item, effective: effectiveFor(item.mode, next.autoReply) })),
+            }
+          : previous
+      ));
+      queryClient.setQueryData<AgentSettingsResponse>(['agent', 'settings'], next);
+      queryClient.setQueryData<AgentToolsResponse>(['agent', 'tools'], (previous) => (
+        previous ? { ...previous, autoReply: next.autoReply } : previous
+      ));
+      toast.success(next.autoReply ? '新会话默认自动回复已开启' : '新会话默认自动回复已关闭');
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
+
   const stats = useMemo(() => ({
     effective: items.filter((item) => item.effective).length,
     on: items.filter((item) => item.mode === 'on').length,
@@ -105,7 +130,7 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
     return items.filter((item) => item.name.toLowerCase().includes(needle));
   }, [items, keyword]);
 
-  const controlsLocked = bulkMutation.isPending;
+  const controlsLocked = bulkMutation.isPending || globalMutation.isPending;
 
   const columns: ColumnsType<ConversationReplySetting> = [
     {
@@ -189,6 +214,25 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
           {toolsQuery.isSuccess && !toolsQuery.data.enabled ? (
             <BePanel className="wb-agent-settings-warning">Agent 当前未启用；开启回复时，Agent 不可用的会话仍按旧规则（如满足触发条件）兜底。</BePanel>
           ) : null}
+
+          <BePanel className="wb-reply-default-card">
+            <div className="wb-reply-default-copy">
+              <strong>新会话默认自动回复</strong>
+              <span>只影响「跟随全局」的会话；单独开启或关闭的会话不受影响。</span>
+            </div>
+            <BeRow className="wb-reply-default-control" align="center" gap={10}>
+              <span className={`wb-reply-global-state ${listQuery.data?.globalAutoReply ? 'on' : ''}`}>
+                {listQuery.data?.globalAutoReply ? '已开启' : '已关闭'}
+              </span>
+              <BeSwitch
+                checked={Boolean(listQuery.data?.globalAutoReply)}
+                loading={globalMutation.isPending}
+                disabled={globalMutation.isPending}
+                aria-label="新会话默认自动回复"
+                onChange={(checked) => globalMutation.mutate(checked)}
+              />
+            </BeRow>
+          </BePanel>
 
           <BePanel className="wb-reply-surface">
           <BeStack className="wb-reply-table-card" gap={0}>
