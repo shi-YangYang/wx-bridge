@@ -96,7 +96,10 @@ function Shell() {
   const handleEvent = useCallback((type: string, payload?: unknown) => {
     const pending = pendingQueriesRef.current;
     const add = (...keys: string[]) => { for (const key of keys) pending.add(key); };
-    const action = payload && typeof payload === 'object' ? String((payload as { action?: unknown }).action ?? '') : '';
+    const eventData = payload && typeof payload === 'object' && 'data' in payload
+      ? (payload as { data?: unknown }).data
+      : payload;
+    const action = eventData && typeof eventData === 'object' ? String((eventData as { action?: unknown }).action ?? '') : '';
     if (type === 'message') add('conversations', 'messages', 'outbox', 'overview', 'account-overview', 'social');
     else if (type === 'account') add('accounts', 'onboarding', 'overview', 'account-overview', 'account-protections', 'social');
     else if (type === 'outbox') add('outbox', 'messages', 'overview', 'account-overview');

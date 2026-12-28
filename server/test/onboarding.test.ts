@@ -254,6 +254,13 @@ test('新增本机账号扫码登录：独立 wx alias 登录成功后启动对�
     const capabilities = (await ctx.api('GET', `/api/social/capabilities?accountId=${account.id}`)).json().capabilities;
     assert.equal(capabilities.adapter, 'sidecar');
     assert.equal(capabilities.connected, true);
+    const queued = ctx.bridge.outbox.enqueue({
+      accountId: account.id,
+      conversationId: 'wxid_logout_pending',
+      content: '登出前尚未发出的消息',
+      source: 'api',
+      notBefore: Date.now() + 3_600_000,
+    });
 
     const loggedOut = await ctx.api('POST', `/api/accounts/${account.id}/logout`);
     assert.equal(loggedOut.statusCode, 200, loggedOut.body);
@@ -261,6 +268,9 @@ test('新增本机账号扫码登录：独立 wx alias 登录成功后启动对�
     const afterLogout = (await ctx.api('GET', `/api/accounts/${account.id}`)).json().account;
     assert.equal(afterLogout.status, 'offline');
     assert.equal(afterLogout.connected, false);
+    const cancelledItem = (await ctx.api('GET', `/api/outbox/${queued.id}`)).json().outbox;
+    assert.equal(cancelledItem.status, 'cancelled');
+    assert.equal(cancelledItem.reason, 'account_logged_out');
     assert.ok((await ctx.api('GET', '/api/onboarding')).json().local.accountIds.includes(account.id));
     const logoutInvocations = readFileSync(env.logFile, 'utf8');
     assert.match(logoutInvocations, new RegExp(`auth logout --wait 8 --account ${alias}`));

@@ -41,6 +41,7 @@ interface ManagedEntry {
 interface LocalLoginHooks {
   reconnectAdapter?: (accountId: string) => void;
   isAdapterConnected?: (accountId: string) => boolean;
+  cancelPendingOutbox?: (accountId: string) => void;
 }
 
 export interface PreparedLocalAccount {
@@ -298,6 +299,7 @@ export class LocalLoginService {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     this.accounts.applyAdapterStatus(accountId, false);
+    this.hooks.cancelPendingOutbox?.(accountId);
     return { remoteOutcome, loggedOut: true };
   }
 
@@ -595,7 +597,9 @@ export class LocalLoginService {
     const end = Date.now() + timeoutMs;
     while (Date.now() < end) {
       const connected = this.hooks.isAdapterConnected ? this.hooks.isAdapterConnected(accountId) : true;
-      if (connected && this.accounts.find(accountId)?.status === 'online') return true;
+      const status = this.accounts.find(accountId)?.status;
+      // 暂停/风控暂停的账号重新登录后仍保持暂停状态，但登录流程本身已经完成。
+      if (connected && (status === 'online' || status === 'paused' || status === 'risk_paused')) return true;
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     return false;
