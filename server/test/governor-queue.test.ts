@@ -610,3 +610,36 @@ test('调度稳定性：重启时发送中任务延迟恢复、保留尝试次�
     await ctx.close();
   }
 });
+
+test('返工：登出取消同时覆盖发送中任务，失败与重启恢复都不会重新排队', async () => {
+  const ctx = await createTestApp();
+  try {
+    ctx.clock.set('2026-12-24T10:00:00+08:00');
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    const job = ctx.bridge.outbox.enqueue({
+      accountId: account.id,
+      conversationId: 'wxid_logout_sending',
+      content: '登出时正在发送的消息',
+      source: 'api',
+    });
+    const now = ctx.clock.now();
+    assert.equal(ctx.bridge.outbox.markSending(job.id, now), true);
+    assert.equal(ctx.bridge.outbox.cancelPendingForAccount(account.id), 1);
+    assert.equal((await outbox(ctx, job.id)).status, 'cancelled');
+    assert.equal((await outbox(ctx, job.id)).reason, 'account_logged_out');
+
+    // 在途发送失败只能保持取消，不能回到 pending 等待重登补发。
+    ctx.bridge.outbox.markRetry(job.id, now + 1000, '发送中账号已登出', now + 5000, 'offline');
+    assert.equal((await outbox(ctx, job.id)).status, 'cancelled');
+
+    // 模拟崩溃重启：resetStuckSending 只恢复真正的 sending 任务。
+    assert.equal(ctx.bridge.outbox.resetStuckSending(now + 1000), 0);
+    ctx.bridge.outbox.wakeAccount(account.id, now + 5000);
+    ctx.clock.advance(5000);
+    await tick(ctx);
+    assert.equal((await outbox(ctx, job.id)).status, 'cancelled');
+    assert.equal((await listMessages(ctx, account.id, 'wxid_logout_sending')).length, 0);
+  } finally {
+    await ctx.close();
+  }
+});

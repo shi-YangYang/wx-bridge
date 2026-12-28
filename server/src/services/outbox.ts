@@ -311,14 +311,16 @@ export class OutboxService {
     `).run(reason, now, now, id);
   }
 
-  /** 账号登出时取消尚未发送的排队消息，避免重新登录后补发旧内容。 */
+  /** 账号登出时取消尚未完成的排队/发送中任务，避免重登或重启后补发旧内容。 */
   cancelPendingForAccount(accountId: string, reason = 'account_logged_out'): number {
     const now = this.clock.now();
-    const rows = this.db.prepare("SELECT id FROM outbox WHERE account_id = ? AND status = 'pending'").all(accountId) as Array<{ id: string }>;
+    const rows = this.db.prepare(
+      "SELECT id FROM outbox WHERE account_id = ? AND status IN ('pending', 'sending')",
+    ).all(accountId) as Array<{ id: string }>;
     for (const row of rows) {
       this.db.prepare(`
         UPDATE outbox SET status = 'cancelled', decision = 'cancel', reason = ?, next_attempt_at = ?, updated_at = ?
-        WHERE id = ? AND status = 'pending'
+        WHERE id = ? AND status IN ('pending', 'sending')
       `).run(reason, now, now, row.id);
       this.events.emit('outbox', { item: this.get(row.id) });
     }
