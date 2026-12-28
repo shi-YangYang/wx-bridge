@@ -203,8 +203,9 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
   if (config.onebotEnabled) registerOneBotRoutes(app, onebot);
   if (config.enableDevRoutes) registerDevRoutes(app, bridge);
 
-  await bridge.init();
+  // 先拉起已注册账号的本地 sidecar，再启动适配器探测，避免核心重启后先失败一轮退避。
   await localLogin.init();
+  await bridge.init();
   if (options.startScheduler !== false) bridge.startScheduler();
 
   /**

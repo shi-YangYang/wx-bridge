@@ -83,6 +83,7 @@ function Shell() {
   const [settingsOpen, setSettingsOpen] = useState(() => SETTINGS_ITEMS.some((item) => item.to === location.pathname));
   const [socialOpen, setSocialOpen] = useState(() => SOCIAL_ITEMS.some((item) => item.to === location.pathname));
   const timerRef = useRef<number | undefined>(undefined);
+  const pendingQueriesRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (SETTINGS_ITEMS.some((item) => item.to === location.pathname)) setSettingsOpen(true);
@@ -92,10 +93,27 @@ function Shell() {
     if (SOCIAL_ITEMS.some((item) => item.to === location.pathname)) setSocialOpen(true);
   }, [location.pathname]);
 
-  const handleEvent = useCallback(() => {
+  const handleEvent = useCallback((type: string, payload?: unknown) => {
+    const pending = pendingQueriesRef.current;
+    const add = (...keys: string[]) => { for (const key of keys) pending.add(key); };
+    const action = payload && typeof payload === 'object' ? String((payload as { action?: unknown }).action ?? '') : '';
+    if (type === 'message') add('conversations', 'messages', 'outbox', 'overview', 'account-overview', 'social');
+    else if (type === 'account') add('accounts', 'onboarding', 'overview', 'account-overview', 'account-protections', 'social');
+    else if (type === 'outbox') add('outbox', 'messages', 'overview', 'account-overview');
+    else if (type === 'risk') add('risk-events', 'account-overview', 'account-protections', 'accounts', 'overview', 'outbox');
+    else if (type === 'social') add('social', 'conversations');
+    else if (type === 'agent') {
+      if (['queued', 'tool_called', 'tool_failed', 'completed', 'failed', 'delivery_failed'].includes(action)) add('agent');
+      else add('agent', 'overview', 'outbox');
+    }
+    if (pending.size === 0) return;
     window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => {
-      void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] !== 'session' });
+      const prefixes = new Set(pending);
+      pending.clear();
+      void queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey[0] !== 'session' && prefixes.has(String(query.queryKey[0])),
+      });
     }, 120);
   }, [queryClient]);
   useBridgeEvents(handleEvent, setLive);

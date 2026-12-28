@@ -7,7 +7,7 @@ export const EVENT_TYPES = ['message', 'account', 'rule', 'outbox', 'risk', 'web
  * 订阅管理端 SSE 事件流：断线后 3 秒重连；通过回调通知调用方刷新查询与在线状态。
  * 事件内容由 React Query 重新拉取，SSE 只作为失效信号。
  */
-export function useBridgeEvents(onEvent: (type: string) => void, onLiveChange?: (live: boolean) => void): void {
+export function useBridgeEvents(onEvent: (type: string, payload?: unknown) => void, onLiveChange?: (live: boolean) => void): void {
   const eventRef = useRef(onEvent);
   const liveRef = useRef(onLiveChange);
   eventRef.current = onEvent;
@@ -29,7 +29,16 @@ export function useBridgeEvents(onEvent: (type: string) => void, onLiveChange?: 
         if (!stopped) retryTimer = window.setTimeout(connect, 3000);
       };
       for (const type of EVENT_TYPES) {
-        source.addEventListener(type, () => eventRef.current(type));
+        source.addEventListener(type, (event) => {
+          const raw = (event as MessageEvent).data;
+          let payload: unknown;
+          try {
+            payload = typeof raw === 'string' ? JSON.parse(raw) : undefined;
+          } catch {
+            payload = undefined;
+          }
+          eventRef.current(type, payload);
+        });
       }
     };
 
