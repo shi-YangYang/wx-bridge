@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { App as AntdApp, Select } from 'antd';
 import {
   CameraOutlined,
+  CloseOutlined,
   ContactsOutlined,
   ControlOutlined,
   DashboardOutlined,
@@ -190,6 +191,15 @@ function Shell() {
           <div className="wb-brand-text">
             <div className="wb-brand-name">wx-bridge</div>
           </div>
+          <BeButton
+            type="text"
+            size="small"
+            className="wb-mobile-drawer-close"
+            icon={<CloseOutlined />}
+            aria-label="关闭导航菜单"
+            title="关闭导航菜单"
+            onClick={() => setMobileNavOpen(false)}
+          />
         </div>
         <nav className="wb-nav" aria-label="主导航">
           {NAV_ITEMS.map((item) => (

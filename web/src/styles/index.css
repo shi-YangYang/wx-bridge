@@ -7272,6 +7272,7 @@ body {
 
 /* 移动端导航：桌面侧栏在窄屏改为抽屉，主内容占满可用宽度 */
 .wb-mobile-menu-btn,
+.wb-mobile-drawer-close,
 .wb-mobile-nav-backdrop { display: none; }
 
 @media (max-width: 760px) {
@@ -7329,6 +7330,11 @@ body {
     z-index: 1004;
     background: rgba(2, 6, 23, 0.42);
     backdrop-filter: blur(1px);
+  }
+  .wb-sider .wb-mobile-drawer-close.ant-btn {
+    display: inline-flex;
+    margin-left: auto;
+    color: #cbd5e1;
   }
 }
 
