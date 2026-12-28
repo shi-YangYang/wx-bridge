@@ -123,7 +123,8 @@ function Shell() {
     else if (type === 'risk') add('risk-events', 'account-overview', 'account-protections', 'accounts', 'overview', 'outbox');
     else if (type === 'social') add('social', 'conversations');
     else if (type === 'agent') {
-      if (['queued', 'tool_called', 'tool_failed', 'completed', 'failed', 'delivery_failed'].includes(action)) add('agent');
+      if (['queued', 'tool_called', 'tool_failed', 'completed', 'failed', 'delivery_failed'].includes(action)) add('agent:runs');
+      else if (action === 'reply_policy' || action === 'reply_policy_bulk') add('agent:conversation-replies');
       else add('agent', 'overview', 'outbox');
     }
     if (pending.size === 0) return;
@@ -132,6 +133,8 @@ function Shell() {
       const prefixes = new Set(pending);
       pending.clear();
       const allMessages = prefixes.has('messages');
+      const agentRuns = prefixes.has('agent:runs');
+      const agentReplies = prefixes.has('agent:conversation-replies');
       const messageTargets = new Set(
         [...prefixes].filter((key) => key.startsWith('messages:')).map((key) => key.slice('messages:'.length)),
       );
@@ -141,6 +144,12 @@ function Shell() {
           if (first === 'session') return false;
           if (first === 'messages') {
             return allMessages || messageTargets.has(`${String(query.queryKey[1])}:${String(query.queryKey[2])}`);
+          }
+          if (first === 'agent' && !prefixes.has('agent')) {
+            const second = String(query.queryKey[1]);
+            if (second === 'runs') return agentRuns;
+            if (second === 'conversation-replies') return agentReplies;
+            return false;
           }
           return prefixes.has(first);
         },
