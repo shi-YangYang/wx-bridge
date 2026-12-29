@@ -234,6 +234,19 @@ export class AccountService {
     return updated;
   }
 
+  /** 显式登出后的账号状态：无论之前是暂停还是风控暂停，都回到离线并清除活动计时。 */
+  markLoggedOut(id: string): Account {
+    const account = this.get(id);
+    const now = this.clock.now();
+    this.db.prepare(`
+      UPDATE accounts SET status = 'offline', adapter_online = 0, risk_until = NULL, risk_reason = NULL,
+             pace_until = 0, updated_at = ? WHERE id = ?
+    `).run(now, id);
+    const updated = this.get(id);
+    this.events.emit('account', { account: this.publicView(updated) });
+    return updated;
+  }
+
   listRiskDue(now: number): Account[] {
     const rows = this.db.prepare("SELECT * FROM accounts WHERE status = 'risk_paused' AND risk_until IS NOT NULL AND risk_until <= ?")
       .all(now) as Row[];

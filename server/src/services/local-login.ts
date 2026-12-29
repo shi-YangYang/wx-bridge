@@ -347,7 +347,7 @@ export class LocalLoginService {
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
     }
-    this.accounts.applyAdapterStatus(accountId, false);
+    this.accounts.markLoggedOut(accountId);
     return { remoteOutcome, loggedOut: true };
   }
 

@@ -428,6 +428,9 @@ test('主账号流程：登出立即断开适配器并可重新扫码，删除�
       const account = (await ctx.api('GET', `/api/accounts/${accountId}`)).json().account;
       return account.status === 'online' && account.connected === true;
     }, 4000);
+    const paused = await ctx.api('POST', `/api/accounts/${accountId}/pause`);
+    assert.equal(paused.statusCode, 200, paused.body);
+    assert.equal(paused.json().account.status, 'paused');
 
     const logout = await ctx.api('POST', `/api/accounts/${accountId}/logout`);
     assert.equal(logout.statusCode, 200, logout.body);
