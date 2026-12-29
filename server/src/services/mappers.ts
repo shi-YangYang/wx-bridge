@@ -31,6 +31,7 @@ export function mapAccount(row: Row): Account {
     adapterConfig: parseJson(row.adapter_config, {}),
     enabled: Boolean(row.enabled),
     status: row.status as Account['status'],
+    adapterOnline: Boolean(row.adapter_online),
     wxid: (row.wxid as string | null) ?? null,
     nickname: (row.nickname as string | null) ?? null,
     profile: row.profile as Account['profile'],

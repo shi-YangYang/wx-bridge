@@ -72,8 +72,9 @@ export function registerAccountRoutes(app: FastifyInstance, bridge: Bridge, loca
 
   app.delete('/api/accounts/:id', async (request) => {
     const { id } = request.params as { id: string };
-    await bridge.runtime.deleteAccount(id);
+    if (localLogin?.isLocalAccount(id)) await localLogin.logoutAccount(id);
     await localLogin?.removeAccount(id);
+    await bridge.runtime.deleteAccount(id);
     return { ok: true };
   });
 
@@ -95,6 +96,8 @@ export function registerAccountRoutes(app: FastifyInstance, bridge: Bridge, loca
 
   app.post('/api/accounts/:id/disable', async (request) => {
     const { id } = request.params as { id: string };
+    await localLogin?.cancel(id);
+    localLogin?.stopManagedSidecar(id);
     return { account: view(await bridge.runtime.setEnabled(id, false)) };
   });
 

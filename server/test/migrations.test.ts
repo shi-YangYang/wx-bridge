@@ -18,7 +18,9 @@ test('迁移 v7-v17：从 v6 重建 outbox 保留历史记录并允许 sticker/v
   `).run('out_old', 'acc_migrate', 'wxid_old', '历史文本', 1000, 1000, 'old-key', '{"old":true}', 1000, 1005, 1005);
 
   migrate(db);
-  assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 17);
+  assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 18);
+  const accountColumns = (db.prepare('PRAGMA table_info(accounts)').all() as Array<{ name: string }>).map((column) => column.name);
+  assert.equal(accountColumns.includes('adapter_online'), true);
   const messageColumns = (db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>).map((column) => column.name);
   assert.equal(messageColumns.includes('media_path'), true);
   assert.equal(messageColumns.includes('role'), true);
@@ -124,7 +126,7 @@ test('迁移 v17：历史手机端发出的自消息从 direction=in 修正为 o
     db.prepare('INSERT INTO messages (id, account_id, conversation_id, conversation_type, sender_id, direction, kind, content, external_id, is_self, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run('m_agent', 'acc_dir', 'room@chatroom', 'group', 'wxid_own', 'out', 'text', 'Agent 发出', null, 1, 'agent', 1004);
     migrate(db);
-    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 17);
+    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 18);
     const rows = db.prepare('SELECT id, direction, is_self, role FROM messages ORDER BY id').all() as Array<Record<string, unknown>>;
     assert.deepEqual(rows.map((row) => ({ ...row })), [
       { id: 'm_agent', direction: 'out', is_self: 1, role: 'agent' },

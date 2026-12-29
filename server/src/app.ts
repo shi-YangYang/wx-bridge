@@ -95,6 +95,8 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
   const auth = createAuth(config);
   const localLogin = new LocalLoginService(config, bridge.accounts, logger, {
     reconnectAdapter: (accountId) => bridge.adapters.reconnect(accountId),
+    restartAdapter: (accountId) => { bridge.runtime.restartAdapter(accountId); },
+    stopAdapter: (accountId) => { bridge.adapters.stop(accountId); },
     isAdapterConnected: (accountId) => bridge.adapters.isConnected(accountId),
     cancelPendingOutbox: (accountId) => { bridge.outbox.cancelPendingForAccount(accountId); },
     cancelAgentRuns: (accountId) => { bridge.agent.cancelRunsForAccount(accountId); },

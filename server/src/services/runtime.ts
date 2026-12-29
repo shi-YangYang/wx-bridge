@@ -113,6 +113,14 @@ export class AccountRuntime {
     }
   }
 
+  /** 账号重新扫码登录或登出后重建适配器连接；不会绕过 enabled 状态启动已停用账号。 */
+  restartAdapter(id: string): void {
+    const account = this.accounts.get(id);
+    if (!account.enabled) return;
+    this.adapters.stop(id);
+    this.startOne(account);
+  }
+
   async createAccount(input: Omit<CreateAccountInput, 'adapterConfig'> & { adapterConfig?: Record<string, unknown> }): Promise<Account> {
     const adapterConfig = normalizeAdapterConfig(input.adapter, input.adapterConfig ?? {}, this.config);
     const account = this.accounts.create({ ...input, adapterConfig });

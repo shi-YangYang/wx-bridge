@@ -131,6 +131,7 @@ export class Bridge {
 
   /** 启动前复位上次进程遗留的 sending 状态并连接所有启用账号。 */
   async init(): Promise<void> {
+    this.accounts.resetAdapterPresence();
     this.outbox.resetStuckSending(this.clock.now());
     this.agent.recoverInterruptedRuns();
     // 恢复崩溃/重启前未终态的 Webhook 投递（按库中 next_attempt_at 调度重试）

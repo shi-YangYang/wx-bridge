@@ -254,6 +254,31 @@ test('返工：session_expired 不把 paused / risk_paused 降级为可被上线
   }
 });
 
+test('返工：暂停期间离线或会话失效后，恢复发送显示离线并等待适配器重新上报在线', async () => {
+  const ctx = await createTestApp();
+  try {
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    await ctx.api('POST', `/api/accounts/${account.id}/pause`);
+    await ctx.bridge.mock.simulateRisk(account.id, { type: 'session_expired', message: '暂停期间会话失效' });
+    let acc = await accountOf(ctx, account.id);
+    assert.equal(acc.status, 'paused');
+    assert.equal(acc.adapterOnline, false);
+    const resumed = await ctx.api('POST', `/api/accounts/${account.id}/resume`);
+    assert.equal(resumed.statusCode, 200, resumed.body);
+    assert.equal(resumed.json().account.status, 'offline');
+    assert.equal(resumed.json().account.adapterOnline, false);
+    ctx.bridge.mock.disconnect(account.id);
+    await sleep(10);
+    ctx.bridge.mock.connect(account.id);
+    await sleep(10);
+    acc = await accountOf(ctx, account.id);
+    assert.equal(acc.status, 'online');
+    assert.equal(acc.adapterOnline, true);
+  } finally {
+    await ctx.close();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // 返工回归 4：账号删除（DELETE /api/accounts/:id）
 // ---------------------------------------------------------------------------

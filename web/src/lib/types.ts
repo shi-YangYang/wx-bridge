@@ -54,6 +54,7 @@ export interface Account {
   adapterConfig: { baseUrl?: string; apiKey?: string };
   enabled: boolean;
   status: AccountStatus;
+  adapterOnline: boolean;
   wxid: string | null;
   nickname: string | null;
   profile: GovernorProfile;

@@ -8,7 +8,7 @@ import type { AccountView } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
 import { EntityAvatar, LoadingBlock, StatusBadge } from '@/components/ui';
 import { PageActions } from '@/components/PageChrome';
-import { BeButton, BeInput, BeModal, BePopconfirm, BeSpin } from '@/components/beui';
+import { BeButton, BeInput, BeModal, BePopconfirm, BeSpin, BeTag } from '@/components/beui';
 
 interface AccountFormValues {
   name: string;
@@ -89,6 +89,24 @@ export function AccountsPage() {
     onError: (error) => toast.error(errorMessage(error)),
   });
 
+  const enableMutation = useMutation({
+    mutationFn: (id: string) => api(`/api/accounts/${id}/enable`, { method: 'POST', body: {} }),
+    onSuccess: () => {
+      toast.success('账号已启用');
+      void invalidateBridgeQueries(queryClient);
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
+
+  const disableMutation = useMutation({
+    mutationFn: (id: string) => api(`/api/accounts/${id}/disable`, { method: 'POST', body: {} }),
+    onSuccess: () => {
+      toast.success('账号已停用，聊天记录与登录态保留');
+      void invalidateBridgeQueries(queryClient);
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
+
   const beginLogin = (accountId: string, name: string) => {
     queryClient.setQueryData<LoginResponse>(['onboarding', 'login', accountId], startingLogin());
     setLoginAccountId(accountId);
@@ -125,8 +143,8 @@ export function AccountsPage() {
         <div className="wb-account-grid">
           {accounts.map((account) => {
             const seniority = `接入于 ${formatDateTime(account.warmupStartedAt ?? account.createdAt)}`;
-            const canLogin = localAccountIds.has(account.id) && !account.connected;
-            const canLogout = localAccountIds.has(account.id) && account.connected;
+            const canLogin = localAccountIds.has(account.id) && account.enabled && account.status === 'offline';
+            const canLogout = localAccountIds.has(account.id) && account.enabled && account.status !== 'offline';
             return (
               <div className="wb-account-card" key={account.id}>
                 <div className="wb-account-top">
@@ -139,7 +157,7 @@ export function AccountsPage() {
                       </div>
                     </div>
                   </div>
-                  <StatusBadge status={account.status} />
+                  {account.enabled ? <StatusBadge status={account.status} /> : <BeTag>已停用</BeTag>}
                 </div>
 
                 <dl className="wb-kv">
@@ -154,6 +172,32 @@ export function AccountsPage() {
                 </dl>
 
                 <div className="wb-account-actions">
+                  {!account.enabled ? (
+                    <BeButton
+                      size="small"
+                      type="primary"
+                      loading={enableMutation.isPending && enableMutation.variables === account.id}
+                      onClick={() => enableMutation.mutate(account.id)}
+                    >
+                      启用账号
+                    </BeButton>
+                  ) : (
+                    <BePopconfirm
+                      title="停用这个账号？"
+                      description="停用后会停止连接并取消待发任务，聊天记录与登录态保留，之后可重新启用。"
+                      okText="停用"
+                      cancelText="取消"
+                      okButtonProps={{ danger: true }}
+                      onConfirm={() => disableMutation.mutate(account.id)}
+                    >
+                      <BeButton
+                        size="small"
+                        loading={disableMutation.isPending && disableMutation.variables === account.id}
+                      >
+                        停用
+                      </BeButton>
+                    </BePopconfirm>
+                  )}
                   {canLogin ? (
                     <BeButton
                       size="small"

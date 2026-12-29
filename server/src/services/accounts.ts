@@ -156,7 +156,7 @@ export class AccountService {
     } else {
       // 停用时一并清理暂停/风控计时与节奏，避免残留旧 reason 或旧的 pace 约束
       this.db.prepare(`
-        UPDATE accounts SET enabled = 0, status = 'offline', risk_until = NULL, risk_reason = NULL,
+        UPDATE accounts SET enabled = 0, status = 'offline', adapter_online = 0, risk_until = NULL, risk_reason = NULL,
                pace_until = 0, updated_at = ? WHERE id = ?
       `).run(now, id);
     }
@@ -174,6 +174,7 @@ export class AccountService {
     const nickname = info?.nickname ?? existing.nickname;
     let status = existing.status;
     let riskReason = existing.riskReason;
+    const adapterOnline = online && existing.enabled;
     if (online) {
       if (existing.enabled && (status === 'offline' || status === 'online')) {
         status = 'online';
@@ -182,10 +183,11 @@ export class AccountService {
     } else if (status === 'online') {
       status = 'offline';
     }
-    const changed = status !== existing.status || wxid !== existing.wxid || nickname !== existing.nickname || riskReason !== existing.riskReason;
+    const changed = status !== existing.status || adapterOnline !== existing.adapterOnline
+      || wxid !== existing.wxid || nickname !== existing.nickname || riskReason !== existing.riskReason;
     if (!changed) return existing;
-    this.db.prepare('UPDATE accounts SET status = ?, wxid = ?, nickname = ?, risk_reason = ?, updated_at = ? WHERE id = ?')
-      .run(status, wxid, nickname, riskReason, now, id);
+    this.db.prepare('UPDATE accounts SET status = ?, adapter_online = ?, wxid = ?, nickname = ?, risk_reason = ?, updated_at = ? WHERE id = ?')
+      .run(status, adapterOnline ? 1 : 0, wxid, nickname, riskReason, now, id);
     const account = this.get(id);
     this.events.emit('account', { account: this.publicView(account) });
     return account;
@@ -193,6 +195,15 @@ export class AccountService {
 
   setPaceUntil(id: string, paceUntil: number): void {
     this.db.prepare('UPDATE accounts SET pace_until = ?, updated_at = ? WHERE id = ?').run(paceUntil, this.clock.now(), id);
+  }
+
+  /** 进程重启时清空适配器在线标记，等待各适配器重新上报真实状态。 */
+  resetAdapterPresence(): void {
+    const result = this.db.prepare('UPDATE accounts SET adapter_online = 0 WHERE adapter_online <> 0').run();
+    if (Number(result.changes) === 0) return;
+    for (const account of this.list()) {
+      this.events.emit('account', { account: this.publicView(account) });
+    }
   }
 
   pause(id: string): Account {
@@ -214,7 +225,7 @@ export class AccountService {
     const account = this.get(id);
     const wasRisk = account.status === 'risk_paused';
     const now = this.clock.now();
-    const status = online && account.enabled ? 'online' : 'offline';
+    const status = online && account.enabled && account.adapterOnline ? 'online' : 'offline';
     this.db.prepare("UPDATE accounts SET status = ?, risk_until = NULL, risk_reason = NULL, updated_at = ? WHERE id = ?")
       .run(status, now, id);
     this.recordEvent(id, mode === 'auto' ? 'auto_resumed' : 'manual_resumed', 'info', wasRisk ? '风控暂停结束，恢复发送' : '手动恢复发送');
@@ -283,13 +294,16 @@ export class AccountService {
     if (!account) return null;
     const now = this.clock.now();
     if (account.status === 'paused' || account.status === 'risk_paused') {
+      this.db.prepare('UPDATE accounts SET adapter_online = 0, updated_at = ? WHERE id = ?').run(now, id);
       this.recordEvent(id, 'session_expired', 'warning', message ?? '微信会话已失效，需要重新登录 sidecar（保留当前暂停状态）', {
         preservedStatus: account.status,
       });
-      return account;
+      const updated = this.get(id);
+      this.events.emit('account', { account: this.publicView(updated) });
+      return updated;
     }
     this.recordEvent(id, 'session_expired', 'warning', message ?? '微信会话已失效，需要重新登录 sidecar');
-    this.db.prepare("UPDATE accounts SET status = 'offline', risk_reason = 'session_expired', updated_at = ? WHERE id = ?").run(now, id);
+    this.db.prepare("UPDATE accounts SET status = 'offline', adapter_online = 0, risk_reason = 'session_expired', updated_at = ? WHERE id = ?").run(now, id);
     const updated = this.get(id);
     this.events.emit('account', { account: this.publicView(updated) });
     return updated;

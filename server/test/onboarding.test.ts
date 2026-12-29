@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { createTestApp, waitFor } from './helpers.js';
+import { FakeSidecar, createTestApp, waitFor } from './helpers.js';
 
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -379,6 +379,9 @@ test('已登录本机账号禁用期间重启不拉起 sidecar，重新启用后
     assert.equal(readStarts(), 1);
     const disabled = await ctx.api('POST', `/api/accounts/${account.id}/disable`);
     assert.equal(disabled.statusCode, 200, disabled.body);
+    const blockedLogin = await ctx.api('POST', '/api/onboarding/login', { accountId: account.id, forceQr: true });
+    assert.equal(blockedLogin.statusCode, 422);
+    assert.equal(blockedLogin.json().error.code, 'account_disabled');
 
     await ctx.app.close();
     second = await createTestApp({ overrides: { ...overrides, dataDir: sharedDataDir } });
@@ -392,6 +395,115 @@ test('已登录本机账号禁用期间重启不拉起 sidecar，重新启用后
     if (second) await second.close();
     else await ctx.app.close().catch(() => undefined);
     rmSync(sharedDataDir, { recursive: true, force: true });
+    rmSync(env.dir, { recursive: true, force: true });
+  }
+});
+
+test('主账号流程：登出立即断开适配器并可重新扫码，删除前清理微信登录态', async () => {
+  const env = await prepareLocalEnv();
+  const sidecar = await FakeSidecar.start();
+  const primaryLogin = path.join(env.dir, 'primary-login.mjs');
+  writeFileSync(primaryLogin, 'process.exit(0);\n');
+  const ctx = await createTestApp({
+    overrides: {
+      localSidecarUrl: sidecar.baseUrl,
+      localSidecarApiKey: 'primary-sidecar-key',
+      localCliEntry: primaryLogin,
+      localWxBin: env.localWxBin,
+      localAgentUrl: 'http://127.0.0.1:19990',
+      localAgentTokenFile: env.tokenFile,
+      localSidecarScript: undefined,
+      localPython: process.execPath,
+    },
+  });
+  try {
+    const created = await ctx.api('POST', '/api/accounts', {
+      name: '主账号',
+      adapter: 'sidecar',
+      adapterConfig: { baseUrl: sidecar.baseUrl, apiKey: 'primary-sidecar-key' },
+    });
+    assert.equal(created.statusCode, 201, created.body);
+    const accountId = created.json().account.id as string;
+    await waitFor(async () => {
+      const account = (await ctx.api('GET', `/api/accounts/${accountId}`)).json().account;
+      return account.status === 'online' && account.connected === true;
+    }, 4000);
+
+    const logout = await ctx.api('POST', `/api/accounts/${accountId}/logout`);
+    assert.equal(logout.statusCode, 200, logout.body);
+    const offline = (await ctx.api('GET', `/api/accounts/${accountId}`)).json().account;
+    assert.equal(offline.status, 'offline');
+    assert.equal(offline.connected, false);
+    const invocationsAfterLogout = readFileSync(env.logFile, 'utf8');
+    assert.match(invocationsAfterLogout, /auth logout --wait 8/);
+    assert.match(invocationsAfterLogout, /auth forget --yes/);
+    assert.doesNotMatch(invocationsAfterLogout, /auth logout[^\n]*--account/);
+
+    const relogin = await ctx.api('POST', '/api/onboarding/login', { accountId, forceQr: true });
+    assert.equal(relogin.statusCode, 200, relogin.body);
+    await waitFor(async () => {
+      const account = (await ctx.api('GET', `/api/accounts/${accountId}`)).json().account;
+      return account.status === 'online' && account.connected === true;
+    }, 4000);
+
+    const removed = await ctx.api('DELETE', `/api/accounts/${accountId}`);
+    assert.equal(removed.statusCode, 200, removed.body);
+    assert.equal((await ctx.api('GET', `/api/accounts/${accountId}`)).statusCode, 404);
+    const logoutCount = (readFileSync(env.logFile, 'utf8').match(/auth logout --wait 8/g) ?? []).length;
+    const forgetCount = (readFileSync(env.logFile, 'utf8').match(/auth forget --yes/g) ?? []).length;
+    assert.equal(logoutCount, 2);
+    assert.equal(forgetCount, 2);
+  } finally {
+    await ctx.close();
+    await sidecar.close();
+    rmSync(env.dir, { recursive: true, force: true });
+  }
+});
+
+test('在线 managed 账号停用会停止 sidecar，启用后重新启动', async () => {
+  const env = await prepareLocalEnv();
+  const ctx = await createTestApp({
+    overrides: {
+      localSidecarUrl: undefined,
+      localSidecarApiKey: 'local-sidecar-test-key',
+      localWxBin: env.localWxBin,
+      localAgentUrl: 'http://127.0.0.1:19990',
+      localAgentTokenFile: env.tokenFile,
+      localSidecarScript: env.localSidecarScript,
+      localPython: process.execPath,
+      localCliEntry: process.execPath,
+    },
+  });
+  try {
+    const created = await ctx.api('POST', '/api/accounts', { name: '停用重启号' });
+    assert.equal(created.statusCode, 201, created.body);
+    const account = created.json().account;
+    await ctx.api('POST', '/api/onboarding/login', { accountId: account.id, forceQr: true });
+    await waitFor(async () => {
+      const login = (await ctx.api('GET', `/api/onboarding/login?accountId=${account.id}`)).json().login;
+      return login.status === 'waiting';
+    }, 6000);
+    writeFileSync(env.flagFile, 'ok');
+    await waitFor(async () => {
+      const login = (await ctx.api('GET', `/api/onboarding/login?accountId=${account.id}`)).json().login;
+      return login.status === 'success';
+    }, 12000);
+    const startLog = path.join(env.dir, 'scripts', 'sidecar-starts.log');
+    const readStarts = () => (readFileSync(startLog, 'utf8').match(/start/g) ?? []).length;
+    assert.equal(readStarts(), 1);
+
+    const disabled = await ctx.api('POST', `/api/accounts/${account.id}/disable`);
+    assert.equal(disabled.statusCode, 200, disabled.body);
+    const loginWhileDisabled = await ctx.api('POST', '/api/onboarding/login', { accountId: account.id, forceQr: true });
+    assert.equal(loginWhileDisabled.statusCode, 422);
+    assert.equal(loginWhileDisabled.json().error.code, 'account_disabled');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    const enabled = await ctx.api('POST', `/api/accounts/${account.id}/enable`);
+    assert.equal(enabled.statusCode, 200, enabled.body);
+    await waitFor(() => readStarts() === 2, 3000);
+  } finally {
+    await ctx.close();
     rmSync(env.dir, { recursive: true, force: true });
   }
 });

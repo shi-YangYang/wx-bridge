@@ -524,4 +524,8 @@ export const MIGRATIONS: string[] = [
   -- v17：发出方向以当前账号发送者身份为准；修复历史手机端发出但被存为 direction=in 的自消息。
   UPDATE messages SET direction = 'out' WHERE is_self = 1 AND direction = 'in';
   `,
+  `
+  -- v18：持久化适配器最近上报的在线状态；暂停/风控期间仍需记录离线与会话失效事实。
+  ALTER TABLE accounts ADD COLUMN adapter_online INTEGER NOT NULL DEFAULT 0;
+  `,
 ];

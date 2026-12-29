@@ -21,6 +21,8 @@ export interface Account {
   adapterConfig: SidecarConfig | Record<string, never>;
   enabled: boolean;
   status: AccountStatus;
+  /** 适配器最近一次上报是否在线；与 paused/risk_paused 等控制状态独立。 */
+  adapterOnline: boolean;
   wxid: string | null;
   nickname: string | null;
   profile: 'cautious' | 'balanced' | 'custom';

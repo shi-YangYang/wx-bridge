@@ -42,6 +42,8 @@ interface ManagedEntry {
 
 interface LocalLoginHooks {
   reconnectAdapter?: (accountId: string) => void;
+  restartAdapter?: (accountId: string) => void;
+  stopAdapter?: (accountId: string) => void;
   isAdapterConnected?: (accountId: string) => boolean;
   cancelPendingOutbox?: (accountId: string) => void;
   cancelAgentRuns?: (accountId: string) => void;
@@ -168,6 +170,38 @@ export class LocalLoginService {
     }
   }
 
+  private localAlias(accountId: string): { alias: string; entry?: ManagedEntry } | null {
+    const entry = this.registry.get(accountId);
+    if (entry) return { alias: entry.alias, entry };
+    const account = this.accounts.find(accountId);
+    if (!account) return null;
+    if (this.primaryAvailable
+      && account.adapter === 'sidecar'
+      && normalizeUrl(account.adapterConfig.baseUrl) === normalizeUrl(this.config.localSidecarUrl)) {
+      return { alias: '' };
+    }
+    return null;
+  }
+
+  isLocalAccount(accountId: string): boolean {
+    return this.localAlias(accountId) !== null;
+  }
+
+  /** 停止某个托管 sidecar，但保留注册信息与消息游标；重新启用时从原 cursor 继续。 */
+  stopManagedSidecar(accountId: string): void {
+    const entry = this.registry.get(accountId);
+    if (!entry) return;
+    const sidecar = this.sidecars.get(entry.alias);
+    if (sidecar && sidecar.exitCode === null) {
+      try {
+        sidecar.kill('SIGTERM');
+      } catch {
+        // 已退出
+      }
+    }
+    this.sidecars.delete(entry.alias);
+  }
+
   /** 当前本机模式下的账号 ID（CLI 主账号 + Web 新增的本机账号） */
   localAccountIds(): string[] {
     const primaryUrl = normalizeUrl(this.config.localSidecarUrl);
@@ -270,15 +304,10 @@ export class LocalLoginService {
    * 账号记录、消息历史与本地注册信息保留，下次可重新扫码登录。
    */
   async logoutAccount(accountId: string): Promise<{ remoteOutcome: string | null; loggedOut: boolean }> {
-    const account = this.accounts.get(accountId);
-    const entry = this.registry.get(accountId);
-    let alias: string | null = entry?.alias ?? null;
-    if (!alias && this.primaryAvailable
-      && account.adapter === 'sidecar'
-      && normalizeUrl(account.adapterConfig.baseUrl) === normalizeUrl(this.config.localSidecarUrl)) {
-      alias = '';
-    }
-    if (alias === null) throw unprocessable('local_login_unavailable', '该账号不是本机账号，无法登出');
+    this.accounts.get(accountId);
+    const local = this.localAlias(accountId);
+    if (!local) throw unprocessable('local_login_unavailable', '该账号不是本机账号，无法登出');
+    const { alias, entry } = local;
     const accountArgs = alias ? ['--account', alias] : [];
 
     const logout = await this.runWx(['auth', 'logout', '--wait', '8', ...accountArgs], 15_000);
@@ -311,9 +340,12 @@ export class LocalLoginService {
     // 远端登出/清除凭据已确认后立即冻结队列与 Agent，避免等待适配器断线的窗口里继续外发。
     this.hooks.cancelPendingOutbox?.(accountId);
     this.hooks.cancelAgentRuns?.(accountId);
-    const deadline = Date.now() + 3000;
-    while (this.hooks.isAdapterConnected?.(accountId) === true && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
+    this.hooks.stopAdapter?.(accountId);
+    if (!this.hooks.stopAdapter) {
+      const deadline = Date.now() + 3000;
+      while (this.hooks.isAdapterConnected?.(accountId) === true && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
     }
     this.accounts.applyAdapterStatus(accountId, false);
     return { remoteOutcome, loggedOut: true };
@@ -342,6 +374,7 @@ export class LocalLoginService {
 
   async start(accountId: string | undefined, options: { forceQr?: boolean } = {}): Promise<LocalLoginSnapshot> {
     const { account, job } = this.resolveJob(accountId);
+    if (!account.enabled) throw unprocessable('account_disabled', '账号已停用，请先启用后再扫码登录');
     if (job?.child) return this.snapshot(account.id);
     if (this.registry.has(account.id)) return this.startManaged(account.id, options);
     if (this.primaryAvailable && normalizeUrl(account.adapterConfig.baseUrl) === normalizeUrl(this.config.localSidecarUrl)) {
@@ -384,6 +417,8 @@ export class LocalLoginService {
       if (job.cancelled || job.state.status === 'cancelled' || job.state.status === 'success') return;
       if (code === 0) {
         job.state = { ...job.state, status: 'success', message: '登录成功', authenticated: true, qrReady: false, finishedAt: Date.now() };
+        if (this.hooks.restartAdapter) this.hooks.restartAdapter(accountId);
+        else this.hooks.reconnectAdapter?.(accountId);
       } else {
         job.state = { ...job.state, status: 'failed', message: signal === 'SIGINT' ? '登录已取消' : '登录未完成，请重试', authenticated: false, qrReady: false, finishedAt: Date.now() };
         this.logger.warn({ code, signal }, 'primary login helper exited before completing');
@@ -587,6 +622,11 @@ export class LocalLoginService {
 
   private async activateManaged(job: LoginJob, entry: ManagedEntry): Promise<void> {
     if (job.cancelled || job.state.status === 'cancelled') return;
+    const account = this.accounts.find(job.accountId);
+    if (!account?.enabled) {
+      job.state = { ...job.state, status: 'failed', message: '账号已停用，登录后未启动本地服务，请先启用账号', authenticated: false, qrReady: false, finishedAt: Date.now() };
+      return;
+    }
     const child = this.startManagedSidecar(entry);
     if (!child) {
       job.state = { ...job.state, status: 'failed', message: '微信登录成功，但本地服务启动失败，请重试', authenticated: false, qrReady: false, finishedAt: Date.now() };
@@ -597,8 +637,9 @@ export class LocalLoginService {
     if (healthy) {
       entry.autoStart = true;
       this.saveRegistry();
-      // 适配器可能在扫码期间已经退避到较长间隔；sidecar 就绪后立即唤醒，避免出现“登录成功但账号仍离线”。
-      this.hooks.reconnectAdapter?.(job.accountId);
+      // 登出或禁用后适配器可能已被移除；sidecar 就绪后重建连接，避免出现“登录成功但账号仍离线”。
+      if (this.hooks.restartAdapter) this.hooks.restartAdapter(job.accountId);
+      else this.hooks.reconnectAdapter?.(job.accountId);
       const online = await this.waitManagedAccountOnline(job.accountId);
       if (job.cancelled) return;
       job.state = online
