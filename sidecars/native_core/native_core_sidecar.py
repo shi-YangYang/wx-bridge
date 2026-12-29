@@ -618,8 +618,21 @@ class NativeCoreDriver:
                 message = str(message_value or err.get("code") or "wx 命令失败")
                 code, message = _normalize_cli_error(code, message)
             else:
-                code = "unknown"
-                message = (proc.stderr or proc.stdout or "wx 命令失败（exit {}）".format(proc.returncode)).strip()
+                state = str(payload.get("state") or "") if isinstance(payload, dict) else ""
+                result = payload.get("result") if isinstance(payload, dict) and isinstance(payload.get("result"), dict) else {}
+                remote = str(result.get("remoteOutcome") or "")
+                uncertain = proc.returncode in (7, 8) or state in ("needs_review", "unknown") or remote == "unknown"
+                if uncertain:
+                    code = "outcome_unknown"
+                    op_id = ""
+                    if isinstance(payload, dict):
+                        op_id = str(payload.get("id") or payload.get("operationId") or "").strip()
+                    message = "wx 操作结果未知，请先核对原生内核状态"
+                    if op_id:
+                        message += "（operationId: {}）".format(op_id[:120])
+                else:
+                    code = "unknown"
+                    message = (proc.stderr or proc.stdout or "wx 命令失败（exit {}）".format(proc.returncode)).strip()
             raise CliFailure(code, message[:800])
         if payload is None:
             message = (proc.stderr or proc.stdout or "wx 返回了非 JSON 内容").strip()
@@ -796,12 +809,80 @@ class NativeCoreDriver:
             return
         self.hub.publish("message", event)
 
+    @staticmethod
+    def _cursor_digits(value):
+        if isinstance(value, bool) or value is None:
+            return None
+        text = str(value).strip()
+        return text if text.isdigit() else None
+
+    def _load_committed_cursor(self):
+        if not self.cursor_file:
+            return None
+        try:
+            with open(self.cursor_file, "r", encoding="utf-8") as fh:
+                raw = fh.read(16384).strip()
+        except FileNotFoundError:
+            return None
+        except Exception:
+            return None
+        direct = self._cursor_digits(raw)
+        if direct:
+            return direct
+        try:
+            payload = json.loads(raw)
+        except Exception:
+            return None
+        if isinstance(payload, dict):
+            return self._cursor_digits(payload.get("cursor"))
+        return None
+
+    def _save_committed_cursor(self, cursor: str) -> None:
+        if not self.cursor_file or not self._cursor_digits(cursor):
+            return
+        directory = os.path.dirname(os.path.abspath(self.cursor_file))
+        os.makedirs(directory, exist_ok=True)
+        temp = self.cursor_file + ".tmp"
+        with open(temp, "w", encoding="utf-8") as fh:
+            json.dump({"cursor": cursor}, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        try:
+            os.chmod(temp, 0o600)
+        except Exception:
+            pass
+        os.replace(temp, self.cursor_file)
+
+    def _newest_event_cursor(self):
+        """首次启动时以当前最新事件为起点，之后只由本 sidecar 提交已消费游标。"""
+        try:
+            payload, _ = self._run_json(["events", "list", "--limit", "1"], timeout=min(10.0, self.command_timeout))
+        except Exception:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        cursor = self._cursor_digits(payload.get("nextCursor"))
+        if cursor:
+            return cursor
+        items = payload.get("items")
+        if isinstance(items, list) and items and isinstance(items[-1], dict):
+            return self._cursor_digits(items[-1].get("cursor"))
+        return None
+
     def _watch_loop(self) -> None:
         failures = 0
+        committed = self._load_committed_cursor()
+        if not committed and self.cursor_file:
+            committed = self._newest_event_cursor()
+            if committed:
+                try:
+                    self._save_committed_cursor(committed)
+                except Exception as exc:
+                    stderr_log("warn: 无法保存消息消费起点：{}".format(exc))
         while not self._stop_event.is_set():
             args = ["messages", "watch"]
-            if self.cursor_file:
-                args += ["--cursor-file", self.cursor_file]
+            if committed:
+                args += ["--after", committed]
             cmd = self._command(args)
             proc = None
             try:
@@ -827,16 +908,24 @@ class NativeCoreDriver:
                     except Exception:
                         continue
                     event_kind = event.get("kind")
+                    event_cursor = self._cursor_digits(event.get("cursor"))
                     if event_kind in SOCIAL_EVENT_KINDS:
                         data = event.get("data") if isinstance(event.get("data"), dict) else {}
                         self.hub.publish("social", {"kind": event_kind, "data": data})
+                        if event_cursor:
+                            self._save_committed_cursor(event_cursor)
+                            committed = event_cursor
                         continue
                     if event_kind not in ("message.committed", "message.recalled"):
+                        if event_cursor:
+                            self._save_committed_cursor(event_cursor)
+                            committed = event_cursor
                         continue
                     data = event.get("data") or {}
                     message_id = data.get("messageId")
                     if not message_id:
-                        continue
+                        stderr_log("warn: 消息事件缺少 messageId，保留旧游标重试")
+                        break
                     message = self._fetch_message(str(message_id))
                     if message is None and event_kind == "message.recalled":
                         observed_at = str(data.get("observedAt") or datetime.now().astimezone().isoformat())
@@ -853,7 +942,7 @@ class NativeCoreDriver:
                         }
                     if message is None:
                         stderr_log("warn: 无法读取事件对应消息", str(message_id)[:24])
-                        continue
+                        break
                     if event_kind == "message.recalled" and not isinstance(message.get("recall"), dict):
                         # daemon 尚未把 stored message 切换为撤回壳时，仍按撤回事件补充元数据，避免漏记。
                         message = dict(message)
@@ -863,6 +952,14 @@ class NativeCoreDriver:
                         self._publish_message(message)
                     except Exception as exc:
                         stderr_log("warn: 转换消息失败：{}".format(exc))
+                        break
+                    if event_cursor:
+                        try:
+                            self._save_committed_cursor(event_cursor)
+                            committed = event_cursor
+                        except Exception as exc:
+                            stderr_log("warn: 无法保存消息消费游标：{}".format(exc))
+                            break
                     failures = 0
             except Exception as exc:
                 if not self._stop_event.is_set():

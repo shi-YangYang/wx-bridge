@@ -18,6 +18,7 @@ import urllib.request
 
 import native_core_sidecar as sc
 import native_protocol as np
+import social
 
 
 FAKE_WX = r'''#!/usr/bin/env python3
@@ -27,6 +28,10 @@ log = os.environ.get("FAKE_WX_LOG")
 if log:
     with open(log, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(args, ensure_ascii=False) + "\n")
+custom_result = os.environ.get("FAKE_WX_RESULT")
+if custom_result is not None:
+    print(custom_result)
+    sys.exit(int(os.environ.get("FAKE_WX_EXIT", "0")))
 if os.environ.get("FAKE_WX_ERROR_STDERR") == "2":
     print(json.dumps({"error": {"code": "article_link_required", "retryable": False}}), file=sys.stderr)
     sys.exit(1)
@@ -433,11 +438,13 @@ class DriverCliTest(unittest.TestCase):
             fh.write(FAKE_WX)
         os.chmod(self.wx, 0o755)
         self.log = os.path.join(self.tmp.name, "wx.log")
-        self.old_env = {k: os.environ.get(k) for k in ("FAKE_WX_LOG", "FAKE_WX_OFFLINE", "FAKE_WX_MESSAGE", "FAKE_WX_MESSAGES", "FAKE_WX_WATCH_EVENTS", "FAKE_WX_ERROR_STDERR")}
+        self.old_env = {k: os.environ.get(k) for k in ("FAKE_WX_LOG", "FAKE_WX_OFFLINE", "FAKE_WX_MESSAGE", "FAKE_WX_MESSAGES", "FAKE_WX_WATCH_EVENTS", "FAKE_WX_ERROR_STDERR", "FAKE_WX_RESULT", "FAKE_WX_EXIT")}
         os.environ["FAKE_WX_LOG"] = self.log
         os.environ.pop("FAKE_WX_OFFLINE", None)
         os.environ.pop("FAKE_WX_MESSAGES", None)
         os.environ.pop("FAKE_WX_WATCH_EVENTS", None)
+        os.environ.pop("FAKE_WX_RESULT", None)
+        os.environ.pop("FAKE_WX_EXIT", None)
         self.hub = sc.EventHub()
         self.driver = sc.NativeCoreDriver(
             self.hub,
@@ -571,6 +578,31 @@ class DriverCliTest(unittest.TestCase):
         self.assertEqual(no_message.exception.message, "article_link_required")
         self.assertNotIn("{", no_message.exception.message)
 
+    def test_cli_uncertain_outcomes_raise_outcome_unknown_with_operation_id(self):
+        cases = (
+            ("7", {"id": "op-exit-7", "state": "failed"}, "op-exit-7"),
+            ("8", {"operationId": "op-exit-8", "state": "failed"}, "op-exit-8"),
+            ("1", {"id": "op-needs-review", "state": "needs_review"}, "op-needs-review"),
+            ("1", {"operationId": "op-state-unknown", "state": "unknown"}, "op-state-unknown"),
+            ("1", {"id": "op-remote-unknown", "state": "failed", "result": {"remoteOutcome": "unknown"}}, "op-remote-unknown"),
+        )
+        for exit_code, payload, operation_id in cases:
+            with self.subTest(exit_code=exit_code, state=payload.get("state"), operation_id=operation_id):
+                os.environ["FAKE_WX_EXIT"] = exit_code
+                os.environ["FAKE_WX_RESULT"] = json.dumps(payload)
+                with self.assertRaises(sc.CliFailure) as ctx:
+                    self.driver._run_json(["messages", "send", "filehelper", "--text", "x"])
+                self.assertEqual(ctx.exception.code, "outcome_unknown")
+                self.assertIn("operationId", ctx.exception.message)
+                self.assertIn(operation_id, ctx.exception.message)
+
+        # 普通非零退出且没有未知状态时仍归为 unknown，避免把普通失败误判为结果未知。
+        os.environ["FAKE_WX_EXIT"] = "1"
+        os.environ["FAKE_WX_RESULT"] = json.dumps({"id": "op-plain-failure", "state": "failed"})
+        with self.assertRaises(sc.CliFailure) as plain:
+            self.driver._run_json(["messages", "send", "filehelper", "--text", "x"])
+        self.assertEqual(plain.exception.code, "unknown")
+
     def test_watch_loop_fetches_message_and_publishes_sidecar_event(self):
         os.environ["FAKE_WX_MESSAGES"] = json.dumps({
             "msg-1": {
@@ -658,6 +690,172 @@ class DriverCliTest(unittest.TestCase):
         self.assertTrue(recalled["recalled"])
         recall_args = [c for c in self.calls() if "messages" in c and "recall" in c][-1]
         self.assertEqual(recall_args[recall_args.index("--server-id") + 1], "srv-1")
+
+
+class WatchCursorTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.wx = os.path.join(self.tmp.name, "fake-wx")
+        with open(self.wx, "w", encoding="utf-8") as fh:
+            fh.write(FAKE_WX)
+        os.chmod(self.wx, 0o755)
+        self.log = os.path.join(self.tmp.name, "wx.log")
+        self.cursor = os.path.join(self.tmp.name, "cursor.json")
+        with open(self.cursor, "w", encoding="utf-8") as fh:
+            json.dump({"cursor": "100"}, fh)
+        self.old_env = {k: os.environ.get(k) for k in (
+            "FAKE_WX_LOG", "FAKE_WX_MESSAGE", "FAKE_WX_MESSAGES", "FAKE_WX_WATCH_EVENTS",
+            "FAKE_WX_RESULT", "FAKE_WX_EXIT", "FAKE_WX_ERROR_STDERR",
+        )}
+        os.environ["FAKE_WX_LOG"] = self.log
+        for key in ("FAKE_WX_MESSAGE", "FAKE_WX_MESSAGES", "FAKE_WX_WATCH_EVENTS", "FAKE_WX_RESULT", "FAKE_WX_EXIT", "FAKE_WX_ERROR_STDERR"):
+            os.environ.pop(key, None)
+        self.hub = sc.EventHub()
+        self.driver = sc.NativeCoreDriver(
+            self.hub,
+            wx_bin=self.wx,
+            server_url="http://127.0.0.1:18990",
+            token_file="/tmp/not-a-real-token-file",
+            account="wxbridge",
+            cursor_file=self.cursor,
+            poll_interval=0.1,
+            command_timeout=5.0,
+        )
+
+    def tearDown(self):
+        self.driver.stop()
+        for thread in list(self.driver._threads):
+            thread.join(timeout=3.0)
+        for key, value in self.old_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        self.tmp.cleanup()
+
+    def wait_for(self, predicate, timeout=8.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.05)
+        return predicate()
+
+    def instrument(self):
+        saved = []
+        watch_args = []
+        original_save = self.driver._save_committed_cursor
+        original_command = self.driver._command
+
+        def save(cursor):
+            saved.append(cursor)
+            original_save(cursor)
+
+        def command(args, use_account=True):
+            if list(args[:2]) == ["messages", "watch"]:
+                watch_args.append(list(args))
+            return original_command(args, use_account)
+
+        self.driver._save_committed_cursor = save
+        self.driver._command = command
+        return saved, watch_args
+
+    def test_watch_uses_after_cursor_and_keeps_committed_cursor_when_fetch_fails(self):
+        os.environ["FAKE_WX_WATCH_EVENTS"] = json.dumps([
+            {"kind": "message.committed", "cursor": "101", "data": {"messageId": "msg-1", "threadId": "filehelper", "direction": "incoming"}},
+            {"kind": "message.committed", "cursor": "102", "data": {"messageId": "msg-2", "threadId": "filehelper", "direction": "incoming"}},
+        ])
+        saved, watch_args = self.instrument()
+        fetch_calls = []
+
+        def fetch(message_id):
+            fetch_calls.append(message_id)
+            if message_id == "msg-1" and fetch_calls.count("msg-1") == 1:
+                return None
+            return {
+                "id": message_id,
+                "threadId": "filehelper",
+                "senderId": "filehelper",
+                "direction": "incoming",
+                "type": 1,
+                "body": "正文-" + message_id,
+                "createdAt": "2026-12-25T03:12:02+00:00",
+                "mentions": {"self": False},
+            }
+
+        self.driver._fetch_message = fetch
+        subscriber = self.hub.subscribe()
+        self.driver.start()
+        self.assertTrue(self.wait_for(lambda: saved == ["101", "102"]), saved)
+        self.driver.stop()
+
+        self.assertEqual(fetch_calls, ["msg-1", "msg-1", "msg-2"])
+        self.assertGreaterEqual(len(watch_args), 2)
+        for args in watch_args:
+            self.assertNotIn("--cursor-file", args)
+            self.assertEqual(args[:2], ["messages", "watch"])
+        self.assertEqual(watch_args[0], ["messages", "watch", "--after", "100"])
+        self.assertEqual(watch_args[1], ["messages", "watch", "--after", "100"])
+        with open(self.cursor, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["cursor"], "102")
+        frames = []
+        while True:
+            try:
+                frame = subscriber.get_nowait()
+            except queue.Empty:
+                break
+            if frame.startswith("event: message"):
+                frames.append(frame)
+        self.assertEqual(len(frames), 2)
+
+    def test_watch_commits_cursor_only_after_publish_success(self):
+        with open(self.cursor, "w", encoding="utf-8") as fh:
+            json.dump({"cursor": "200"}, fh)
+        os.environ["FAKE_WX_MESSAGE"] = json.dumps({
+            "id": "msg-pub", "threadId": "filehelper", "senderId": "filehelper",
+            "direction": "incoming", "type": 1, "body": "发布测试",
+            "createdAt": "2026-12-25T03:12:02+00:00", "mentions": {"self": False},
+        }, ensure_ascii=False)
+        os.environ["FAKE_WX_WATCH_EVENTS"] = json.dumps([
+            {"kind": "message.committed", "cursor": "201", "data": {"messageId": "msg-pub", "threadId": "filehelper", "direction": "incoming"}},
+        ])
+        saved, watch_args = self.instrument()
+        original_publish = self.driver._publish_message
+        attempts = []
+        published = []
+
+        def publish(message):
+            attempts.append(message.get("id"))
+            if len(attempts) == 1:
+                raise RuntimeError("simulated publish failure")
+            published.append(message.get("id"))
+            original_publish(message)
+
+        self.driver._publish_message = publish
+        subscriber = self.hub.subscribe()
+        self.driver.start()
+        self.assertTrue(self.wait_for(lambda: saved == ["201"]), saved)
+        self.driver.stop()
+
+        self.assertEqual(attempts, ["msg-pub", "msg-pub"])
+        self.assertEqual(published, ["msg-pub"])
+        self.assertGreaterEqual(len(watch_args), 2)
+        for args in watch_args:
+            self.assertNotIn("--cursor-file", args)
+            self.assertEqual(args[:2], ["messages", "watch"])
+        self.assertEqual(watch_args[0], ["messages", "watch", "--after", "200"])
+        self.assertEqual(watch_args[1], ["messages", "watch", "--after", "200"])
+        with open(self.cursor, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["cursor"], "201")
+        frames = []
+        while True:
+            try:
+                frame = subscriber.get_nowait()
+            except queue.Empty:
+                break
+            if frame.startswith("event: message"):
+                frames.append(frame)
+        self.assertEqual(len(frames), 1)
 
 
 
@@ -1059,6 +1257,24 @@ class NativeProtocolExtensionTest(unittest.TestCase):
         self.assertIn("translate", caps["writes"]["messages"])
         self.assertIn("reminder-add", caps["writes"]["messages"])
         self.assertNotIn("accept", caps["domains"].get("transfers", []))
+
+    def test_groups_admin_join_approval_and_pins_commands_omit_wait(self):
+        d = self.FakeDriver()
+        social.execute_social(d, "groups", "join-approval", {"id": "room@chatroom", "approval": "on"})
+        self.assertEqual(d.calls[-1][0], ["groups", "join-approval", "room@chatroom", "on"])
+        self.assertNotIn("--wait", d.calls[-1][0])
+
+        social.execute_social(d, "groups", "admins-add", {"id": "room@chatroom", "member": "wxid_a"})
+        self.assertEqual(d.calls[-1][0], ["groups", "admins", "add", "room@chatroom", "wxid_a"])
+        self.assertNotIn("--wait", d.calls[-1][0])
+
+        social.execute_social(d, "groups", "admins-remove", {"id": "room@chatroom", "member": "wxid_a"})
+        self.assertEqual(d.calls[-1][0], ["groups", "admins", "remove", "room@chatroom", "wxid_a"])
+        self.assertNotIn("--wait", d.calls[-1][0])
+
+        social.execute_social(d, "groups", "pins-add", {"id": "room@chatroom", "messageId": "msg-1", "replaceEarliest": True})
+        self.assertEqual(d.calls[-1][0], ["groups", "pins", "add", "room@chatroom", "msg-1", "--replace-earliest"])
+        self.assertNotIn("--wait", d.calls[-1][0])
 
 
 if __name__ == "__main__":

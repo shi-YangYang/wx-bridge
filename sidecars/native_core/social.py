@@ -563,7 +563,6 @@ def _groups(action: str, body: dict, driver) -> dict:
         if not ident or approval not in ("on", "off"):
             raise SocialActionError("invalid", "群 ID 与 approval(on/off) 不能为空")
         args = ["groups", "join-approval", ident, approval]
-        _wait(args, 30)
         return driver._run_json(args, timeout=40)[0]
     if action in ("announce", "clear-announcement"):
         ident = _text(body, "id")
@@ -585,7 +584,6 @@ def _groups(action: str, body: dict, driver) -> dict:
             raise SocialActionError("invalid", "群 ID 与成员 ID 不能为空")
         sub = "add" if action.endswith("add") else "remove"
         args = ["groups", "admins", sub, ident, member]
-        _wait(args, 30)
         return driver._run_json(args, timeout=45)[0]
     if action in ("members-add", "members-remove"):
         ident = _text(body, "id")
@@ -629,7 +627,6 @@ def _groups(action: str, body: dict, driver) -> dict:
         args = ["groups", "pins", "add", ident, message_id]
         if body.get("replaceEarliest"):
             args += ["--replace-earliest"]
-        _wait(args, 30)
         return driver._run_json(args, timeout=40)[0]
     if action == "pins-remove":
         ident = _text(body, "id")
