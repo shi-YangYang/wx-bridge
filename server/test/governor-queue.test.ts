@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  FakeSidecar,
   HOUR,
   MINUTE,
   createMockAccount,
@@ -675,6 +676,295 @@ test('发送重试流程：停用账号拒绝重试，恢复后重置时间并�
     assert.equal(retried.json().outbox.notBefore, retriedAt);
     await tick(ctx);
     assert.equal((await outbox(ctx, job.id)).status, 'sent');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('风控恢复：离线账号自动与手动恢复都会写入至少 15 秒的 paceUntil', async () => {
+  const ctx = await createTestApp();
+  try {
+    const auto = await createMockAccount(ctx, { profile: 'balanced' });
+    await ctx.bridge.mock.simulateRisk(auto.id, { type: 'verification_required', message: '需要验证' });
+    ctx.bridge.mock.disconnect(auto.id);
+    await waitFor(() => ctx.bridge.accounts.get(auto.id).adapterOnline === false);
+    ctx.clock.advance(HOUR);
+    await tick(ctx);
+    const autoAccount = await waitFor(async () => {
+      const account = (await ctx.api('GET', `/api/accounts/${auto.id}`)).json().account;
+      return account.status === 'offline' ? account : null;
+    });
+    assert.ok(autoAccount.paceUntil >= ctx.clock.now() + 15_000, `auto paceUntil=${autoAccount.paceUntil}`);
+
+    const manual = await createMockAccount(ctx, { profile: 'balanced' });
+    await ctx.bridge.mock.simulateRisk(manual.id, { type: 'verification_required', message: '需要验证' });
+    ctx.bridge.mock.disconnect(manual.id);
+    await waitFor(() => ctx.bridge.accounts.get(manual.id).adapterOnline === false);
+    const resumed = await ctx.api('POST', `/api/accounts/${manual.id}/resume`);
+    assert.equal(resumed.statusCode, 200, resumed.body);
+    assert.equal(resumed.json().account.status, 'offline');
+    const manualAccount = (await ctx.api('GET', `/api/accounts/${manual.id}`)).json().account;
+    assert.equal(manualAccount.status, 'offline');
+    assert.ok(manualAccount.paceUntil >= ctx.clock.now() + 15_000, `manual paceUntil=${manualAccount.paceUntil}`);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('wakeAccount 不会让 not_before 在未来的任务提前发送', async () => {
+  const ctx = await createTestApp();
+  try {
+    ctx.clock.set('2026-12-24T10:00:00+08:00');
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    const now = ctx.clock.now();
+    const job = ctx.bridge.outbox.enqueue({
+      accountId: account.id,
+      conversationId: 'wxid_not_before_future',
+      content: '未来才允许发送',
+      kind: 'text',
+      source: 'api',
+      notBefore: now + MINUTE,
+    });
+    ctx.bridge.outbox.markDeferred(job.id, 'defer', 'adapter_offline', now + 2 * MINUTE, now);
+    ctx.bridge.outbox.wakeAccount(account.id, now);
+    let state = ctx.bridge.outbox.get(job.id);
+    assert.equal(state.notBefore, now + MINUTE);
+    assert.equal(state.nextAttemptAt, now + MINUTE);
+
+    await tick(ctx);
+    assert.equal(ctx.bridge.outbox.get(job.id).status, 'pending');
+    assert.equal(ctx.bridge.outbox.get(job.id).attempts, 0);
+    ctx.clock.advance(MINUTE - 1);
+    await tick(ctx);
+    assert.equal(ctx.bridge.outbox.get(job.id).status, 'pending');
+    assert.equal(ctx.bridge.outbox.get(job.id).attempts, 0);
+    ctx.clock.advance(1);
+    await tick(ctx);
+    state = ctx.bridge.outbox.get(job.id);
+    assert.equal(state.status, 'sent');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('wakeAccount 只唤醒风控暂停与离线重试任务，不唤醒其他延迟原因', async () => {
+  const ctx = await createTestApp();
+  try {
+    ctx.clock.set('2026-12-24T10:00:00+08:00');
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    const now = ctx.clock.now();
+    const cases: Array<[string, boolean]> = [
+      ['send_risk_paused', true],
+      ['send_retry_offline', true],
+      ['adapter_offline', true],
+      ['account_paused', true],
+      ['recovered_after_restart', false],
+      ['quiet_hours', false],
+      ['send_retry_transient', false],
+    ];
+    const jobs = new Map<string, string>();
+    for (const [reason] of cases) {
+      const job = ctx.bridge.outbox.enqueue({
+        accountId: account.id,
+        conversationId: `wxid_wake_${reason}`,
+        content: `唤醒测试 ${reason}`,
+        kind: 'text',
+        source: 'api',
+      });
+      ctx.bridge.outbox.markDeferred(job.id, 'defer', reason, now + MINUTE, now);
+      jobs.set(reason, job.id);
+    }
+    ctx.bridge.outbox.wakeAccount(account.id, now);
+    for (const [reason, wakeable] of cases) {
+      const state = ctx.bridge.outbox.get(jobs.get(reason)!);
+      assert.equal(state.notBefore, now, reason);
+      assert.equal(
+        state.nextAttemptAt,
+        wakeable ? now : now + MINUTE,
+        `${reason} should ${wakeable ? '' : 'not '}be woken`,
+      );
+    }
+  } finally {
+    await ctx.close();
+  }
+});
+
+async function setupSidecarSendClock(ctx: TestApp) {
+  const sidecar = await FakeSidecar.start();
+  const created = await ctx.api('POST', '/api/accounts', {
+    name: '调度时钟侧车',
+    adapter: 'sidecar',
+    adapterConfig: { baseUrl: sidecar.baseUrl, apiKey: 'sc-key' },
+    profile: 'balanced',
+    warmupStartedAt: null,
+  });
+  assert.equal(created.statusCode, 201, created.body);
+  const accountId = created.json().account.id as string;
+  await waitFor(async () => (await ctx.api('GET', `/api/accounts/${accountId}`)).json().account.status === 'online');
+  return { sidecar, accountId };
+}
+
+test('同一 tick：首个任务失败但耗时推进时钟后，第二个回复任务按新时刻过期而不发送', async () => {
+  const ctx = await createTestApp();
+  let sidecar: FakeSidecar | null = null;
+  try {
+    const setup = await setupSidecarSendClock(ctx);
+    sidecar = setup.sidecar;
+    const { accountId } = setup;
+    enableAutoReplyConversations(ctx, accountId, 'wxid_ttl_same_tick');
+    await createRule(ctx, { name: '同 tick 回复', matchType: 'exact', pattern: 'ping', replyText: 'pong', cooldownSec: 0, maxPerDay: 0 });
+    sidecar.emit('message', {
+      conversationId: 'wxid_ttl_same_tick',
+      conversationName: '小明',
+      conversationType: 'private',
+      senderId: 'wxid_ttl_same_tick',
+      senderName: '小明',
+      kind: 'text',
+      content: 'ping',
+      externalId: 'ttl-same-tick-1',
+    });
+    const replyJob = await waitFor(async () => (await listOutbox(ctx, 'status=pending')).items
+      .find((item: any) => item.conversationId === 'wxid_ttl_same_tick') ?? null);
+    const first = ctx.bridge.outbox.enqueue({
+      accountId,
+      conversationId: 'wxid_first_same_tick',
+      content: '先失败但耗时',
+      kind: 'text',
+      source: 'api',
+      priority: 20,
+    });
+    ctx.clock.advance(replyJob.notBefore - ctx.clock.now());
+    let sends = 0;
+    sidecar.sendHandler = () => {
+      sends += 1;
+      if (sends === 1) {
+        ctx.clock.advance(301_000);
+        return { status: 200, body: { ok: false, error: { code: 'invalid', message: '模拟耗时后失败' } } };
+      }
+      return { status: 200, body: { ok: true, messageId: 'sc_msg_1' } };
+    };
+    await tick(ctx);
+    assert.equal((await outbox(ctx, first.id)).status, 'failed');
+    const replyState = await outbox(ctx, replyJob.id);
+    assert.equal(replyState.status, 'expired');
+    assert.equal(replyState.reason, 'reply_ttl_expired');
+    assert.equal(replyState.attempts, 0);
+    assert.equal(sends, 1, '第二个任务不能按 tick 开始时的旧时间发出');
+  } finally {
+    await ctx.close();
+    await sidecar?.close();
+  }
+});
+
+test('同一 tick：首个任务耗时推进到免打扰后，第二个任务延迟到次日 07:30', async () => {
+  const ctx = await createTestApp();
+  let sidecar: FakeSidecar | null = null;
+  try {
+    ctx.clock.set('2026-12-24T22:00:00+08:00');
+    const setup = await setupSidecarSendClock(ctx);
+    sidecar = setup.sidecar;
+    const { accountId } = setup;
+    const first = ctx.bridge.outbox.enqueue({
+      accountId,
+      conversationId: 'wxid_quiet_first',
+      content: '先失败但耗时',
+      kind: 'text',
+      source: 'api',
+      priority: 20,
+    });
+    const second = ctx.bridge.outbox.enqueue({
+      accountId,
+      conversationId: 'wxid_quiet_second',
+      content: '应进入免打扰延迟',
+      kind: 'text',
+      source: 'api',
+      priority: 5,
+    });
+    let sends = 0;
+    sidecar.sendHandler = () => {
+      sends += 1;
+      if (sends === 1) {
+        ctx.clock.advance(1.5 * HOUR);
+        return { status: 200, body: { ok: false, error: { code: 'invalid', message: '模拟耗时后失败' } } };
+      }
+      return { status: 200, body: { ok: true, messageId: 'sc_msg_1' } };
+    };
+    await tick(ctx);
+    assert.equal((await outbox(ctx, first.id)).status, 'failed');
+    const secondState = await outbox(ctx, second.id);
+    assert.equal(secondState.status, 'pending');
+    assert.equal(secondState.reason, 'quiet_hours');
+    assert.equal(secondState.nextAttemptAt, Date.parse('2026-12-25T07:30:00+08:00'));
+    assert.equal(secondState.attempts, 0);
+    assert.equal(sends, 1);
+  } finally {
+    await ctx.close();
+    await sidecar?.close();
+  }
+});
+
+test('outbox 发送记账事务：recordOutbound 抛错时回滚消息与 markSent，任务保持 sending', async () => {
+  const ctx = await createTestApp();
+  try {
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    const job = ctx.bridge.outbox.enqueue({
+      accountId: account.id,
+      conversationId: 'wxid_transaction_atomic',
+      content: '事务原子性',
+      source: 'api',
+    });
+    const now = ctx.clock.now();
+    assert.equal(ctx.bridge.outbox.markSending(job.id, now), true);
+    const accountRecord = ctx.bridge.accounts.get(account.id);
+    const original = ctx.bridge.messages.recordOutbound.bind(ctx.bridge.messages);
+    let partialInsert = false;
+    ctx.bridge.messages.recordOutbound = ((...args: Parameters<typeof original>) => {
+      partialInsert = true;
+      original(...args);
+      throw new Error('simulated recordOutbound failure');
+    }) as typeof ctx.bridge.messages.recordOutbound;
+    try {
+      assert.throws(() => {
+        ctx.bridge.outbox.transaction(() => {
+          const message = ctx.bridge.messages.recordOutbound(accountRecord, {
+            conversationId: job.conversationId,
+            conversationType: 'private',
+            conversationName: null,
+            content: job.content,
+            kind: job.kind,
+            mediaPath: job.mediaPath,
+            timestamp: now,
+            role: 'user',
+          });
+          ctx.bridge.outbox.markSent(job.id, now, message.id, false);
+        });
+      }, /simulated recordOutbound failure/);
+    } finally {
+      ctx.bridge.messages.recordOutbound = original;
+    }
+    assert.equal(partialInsert, true);
+    const rolledBack = ctx.bridge.outbox.get(job.id);
+    assert.equal(rolledBack.status, 'sending');
+    assert.equal(rolledBack.sentAt, null);
+    assert.equal(rolledBack.messageId, null);
+    assert.equal((await listMessages(ctx, account.id, 'wxid_transaction_atomic')).length, 0);
+
+    // 正常事务提交路径仍然写入消息并将任务置为 sent。
+    ctx.bridge.outbox.transaction(() => {
+      const message = ctx.bridge.messages.recordOutbound(accountRecord, {
+        conversationId: job.conversationId,
+        conversationType: 'private',
+        conversationName: null,
+        content: job.content,
+        kind: job.kind,
+        mediaPath: job.mediaPath,
+        timestamp: now,
+        role: 'user',
+      });
+      ctx.bridge.outbox.markSent(job.id, now, message.id, false);
+    });
+    assert.equal(ctx.bridge.outbox.get(job.id).status, 'sent');
+    assert.equal((await listMessages(ctx, account.id, 'wxid_transaction_atomic')).length, 1);
   } finally {
     await ctx.close();
   }

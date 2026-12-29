@@ -439,3 +439,41 @@ test('Agent wx_get_media：经 sidecar 下载非文本附件到 inbox，并可�
     await ctx.close();
   }
 });
+
+test('媒体 caption 幂等键：前 180 字符相同的两个长键仍生成独立 caption', async () => {
+  const ctx = await createTestApp();
+  try {
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    mkdirSync(ctx.config.mediaDir, { recursive: true });
+    const img = path.join(ctx.config.mediaDir, 'caption-collision.png');
+    writeFileSync(img, Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('caption-image')]));
+    const prefix = 'k'.repeat(180);
+    const send = (idempotencyKey: string, text: string) => ctx.api('POST', '/api/messages/send', {
+      conversationId: 'wxid_caption_collision',
+      kind: 'image',
+      mediaPath: img,
+      text,
+      idempotencyKey,
+    });
+    const first = await send(`${prefix}A`, '第一张图的说明');
+    assert.equal(first.statusCode, 202, first.body);
+    const second = await send(`${prefix}B`, '第二张图的说明');
+    assert.equal(second.statusCode, 202, second.body);
+    const firstItem = first.json().outbox;
+    const secondItem = second.json().outbox;
+    assert.notEqual(firstItem.id, secondItem.id);
+    const firstCaption = ctx.bridge.outbox.get(firstItem.meta.captionOutboxId);
+    const secondCaption = ctx.bridge.outbox.get(secondItem.meta.captionOutboxId);
+    assert.notEqual(firstCaption.id, secondCaption.id, '长幂等键不能因前 180 字符相同而复用同一条 caption');
+    assert.equal(firstCaption.content, '第一张图的说明');
+    assert.equal(secondCaption.content, '第二张图的说明');
+    assert.notEqual(firstCaption.idempotencyKey, secondCaption.idempotencyKey);
+    assert.match(String(firstCaption.idempotencyKey), /^cap:[0-9a-f]{64}$/);
+    const captionRows = ctx.bridge.db.prepare(
+      "SELECT id FROM outbox WHERE account_id = ? AND kind = 'text' AND json_extract(meta_json, '$.mediaCaptionOf') IS NOT NULL",
+    ).all(account.id);
+    assert.equal(captionRows.length, 2);
+  } finally {
+    await ctx.close();
+  }
+});

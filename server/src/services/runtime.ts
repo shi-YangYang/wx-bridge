@@ -172,7 +172,8 @@ export class AccountRuntime {
     const updated = this.accounts.completeResume(id, this.adapters.isConnected(id) && existing.enabled, 'manual');
     this.applyResumeCooldown(existing, updated, this.clock.now());
     this.outbox.wakeAccount(id, this.clock.now());
-    return updated;
+    // completeResume 返回的是冷却写入前的快照，响应需反映最新 paceUntil。
+    return this.accounts.get(id);
   }
 
   /** 调度器每个 tick 调用：到期的风控暂停自动恢复。 */
@@ -188,7 +189,7 @@ export class AccountRuntime {
 
   /** 风控暂停恢复后先缓起步：至少 15 秒、至多 60 秒再取出下一条队列任务。 */
   private applyResumeCooldown(before: Account, after: Account, now: number): void {
-    if (before.status !== 'risk_paused' || after.status !== 'online') return;
+    if (before.status !== 'risk_paused') return;
     const limits = effectiveLimits(after, this.config.timezone);
     const cooldown = Math.min(60_000, Math.max(15_000, limits.global.minGapMs * 3 + limits.global.jitterMs * 2));
     this.accounts.setPaceUntil(after.id, Math.max(after.paceUntil, now + cooldown));
@@ -243,8 +244,12 @@ export class AccountRuntime {
     }
   }
 
-  /** 从 sidecar 社交联系人接口刷新备注目录；去重/节流，联系人变更事件强制刷新。 */
-  private async refreshContactDirectory(accountId: string, force = false): Promise<void> {
+  /**
+   * 从 sidecar 社交联系人接口刷新备注目录：按 nextCursor 分页拉全，全部页成功结束后
+   * 以完整快照调用 MessageService.syncDirectoryContacts({ complete: true }) 清理本地残留。
+   * 去重/节流；联系人变更事件、/api/contacts/sync 由调用方传 force=true 强制刷新。
+   */
+  async refreshContactDirectory(accountId: string, force = false): Promise<void> {
     const now = this.clock.now();
     if (this.contactSyncing.has(accountId)) {
       this.contactSyncPending.add(accountId);
@@ -257,23 +262,45 @@ export class AccountRuntime {
     if (typeof adapter.socialRequest !== 'function') return;
     this.contactSyncing.add(accountId);
     try {
-      const response = await adapter.socialRequest(account, {
-        path: '/contacts',
-        body: { action: 'list', payload: { limit: 200 } },
-        timeoutMs: 30_000,
-      });
-      // socialRequest 返回 sidecar 信封 { ok, action, result }，联系人数组位于 result.items。
-      const result = response.result && typeof response.result === 'object' && !Array.isArray(response.result)
-        ? response.result as Record<string, unknown>
-        : response;
-      const items = Array.isArray(result.items) ? result.items as Array<Record<string, unknown>> : [];
-      const mapped = items.map((item) => ({
-        id: String(item.id ?? '').trim(),
-        name: String(item.nickname || item.displayName || item.name || item.remark || '').trim(),
-        remark: typeof item.remark === 'string' ? item.remark : null,
-        kind: item.kind === 'group' ? 'group' : 'private',
-      })).filter((item) => item.id);
-      if (mapped.length > 0) this.messages.syncDirectoryContacts(accountId, mapped);
+      const mapped = new Map<string, { id: string; name: string; remark: string | null; kind: 'group' | 'private' }>();
+      const seenCursors = new Set<string>();
+      let cursor: string | undefined;
+      let complete = false;
+      // 防御异常 sidecar：最多 500 页；游标重复/超页数上限时不算完整快照（不清理本地缓存）；nextCursor 为空即最后一页。
+      for (let page = 0; page < 500; page += 1) {
+        const response = await adapter.socialRequest(account, {
+          path: '/contacts',
+          body: { action: 'list', payload: { limit: 200, ...(cursor ? { cursor } : {}) } },
+          timeoutMs: 30_000,
+        });
+        // socialRequest 返回 sidecar 信封 { ok, action, result }，联系人数组位于 result.items，分页游标在 nextCursor。
+        const result = response.result && typeof response.result === 'object' && !Array.isArray(response.result)
+          ? response.result as Record<string, unknown>
+          : response;
+        const items = Array.isArray(result.items) ? result.items as Array<Record<string, unknown>> : [];
+        for (const item of items) {
+          const id = String(item.id ?? '').trim();
+          if (!id) continue;
+          mapped.set(id, {
+            id,
+            name: String(item.nickname || item.displayName || item.name || item.remark || '').trim(),
+            remark: typeof item.remark === 'string' ? item.remark : null,
+            kind: item.kind === 'group' || id.endsWith('@chatroom') ? 'group' : 'private',
+          });
+        }
+        const rawNext = result.nextCursor ?? result.next_cursor;
+        const nextCursor = typeof rawNext === 'string' ? rawNext.trim() : '';
+        if (!nextCursor) {
+          complete = true;
+          break;
+        }
+        if (seenCursors.has(nextCursor)) break;
+        seenCursors.add(nextCursor);
+        cursor = nextCursor;
+      }
+      if (complete || mapped.size > 0) {
+        this.messages.syncDirectoryContacts(accountId, [...mapped.values()], { complete });
+      }
       this.contactSyncAt.set(accountId, this.clock.now());
     } finally {
       this.contactSyncing.delete(accountId);

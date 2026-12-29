@@ -80,7 +80,7 @@ export class SendScheduler {
       const jobs = this.outbox.duePending(now, 25);
       for (const job of jobs) {
         if (this.disposed) break;
-        const stopBatch = await this.process(job, now);
+        const stopBatch = await this.process(job);
         // 成功发送或遇到传输/风控错误后结束本轮，避免在异常窗口连续尝试下一条
         if (stopBatch) break;
       }
@@ -91,7 +91,8 @@ export class SendScheduler {
     }
   }
 
-  private async process(job: OutboxItem, now: number): Promise<boolean> {
+  private async process(job: OutboxItem): Promise<boolean> {
+    const now = this.clock.now();
     const account = this.accounts.find(job.accountId);
     if (!account) {
       this.outbox.markDeferred(job.id, 'block', 'account_missing', now, now);
@@ -143,18 +144,20 @@ export class SendScheduler {
     try {
       await adapter.send(account, job.conversationId, job.content, { kind: job.kind, mediaPath: job.mediaPath, requestId: job.id, meta: job.meta });
       const sentAt = this.clock.now();
-      const message = this.messages.recordOutbound(account, {
-        conversationId: job.conversationId,
-        conversationType,
-        conversationName: this.messages.getContact(account.id, job.conversationId)?.name ?? null,
-        content: job.content,
-        kind: job.kind,
-        mediaPath: job.mediaPath,
-        timestamp: sentAt,
-        // 由 Agent 运行（最终回答或工具主动外发）产生的消息在本地 SQLite 单独标记 role=agent。
-        role: job.meta?.agent && typeof job.meta.agent === 'object' ? 'agent' : 'user',
+      this.outbox.transaction(() => {
+        const message = this.messages.recordOutbound(account, {
+          conversationId: job.conversationId,
+          conversationType,
+          conversationName: this.messages.getContact(account.id, job.conversationId)?.name ?? null,
+          content: job.content,
+          kind: job.kind,
+          mediaPath: job.mediaPath,
+          timestamp: sentAt,
+          // 由 Agent 运行（最终回答或工具主动外发）产生的消息在本地 SQLite 单独标记 role=agent。
+          role: job.meta?.agent && typeof job.meta.agent === 'object' ? 'agent' : 'user',
+        });
+        this.outbox.markSent(job.id, sentAt, message.id, outcome.isReply);
       });
-      this.outbox.markSent(job.id, sentAt, message.id, outcome.isReply);
       // 近期发生过风控时逐级放慢节奏（最多 4 倍），连续 7 天无风控后自然恢复原节奏。
       const recentRisk = account.lastRiskAt !== null && sentAt - account.lastRiskAt < limits.pause.resetAfterMs;
       const safetyMultiplier = recentRisk ? 1 + Math.min(3, Math.max(0, account.riskStrikes) * 0.5) : 1;

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import type { AppConfig } from '../config.js';
 import type { Clock } from '../domain/clock.js';
@@ -168,7 +169,9 @@ export class OutboxService {
       meta: { ...(input.meta ?? {}), caption },
     });
     try {
-      const captionKey = input.idempotencyKey ? `${input.idempotencyKey.slice(0, 180)}:caption` : undefined;
+      const captionKey = input.idempotencyKey
+        ? `cap:${createHash('sha256').update(input.idempotencyKey).digest('hex')}`
+        : undefined;
       const captionItem = this.enqueue({
         ...input,
         kind: 'text',
@@ -274,9 +277,9 @@ export class OutboxService {
 
   duePending(now: number, limit = 50): OutboxItem[] {
     const rows = this.db.prepare(`
-      SELECT * FROM outbox WHERE status = 'pending' AND next_attempt_at <= ?
+      SELECT * FROM outbox WHERE status = 'pending' AND next_attempt_at <= ? AND not_before <= ?
       ORDER BY priority DESC, created_at ASC, id ASC LIMIT ?
-    `).all(now, limit) as Row[];
+    `).all(now, now, limit) as Row[];
     return rows.map(mapOutbox);
   }
 
@@ -370,6 +373,23 @@ export class OutboxService {
     `).run(`send_${kind === 'risk' ? 'risk_paused' : `retry_${kind}`}`, until, error, now, id);
   }
 
+  /** 在单个 SQLite 事务中执行发送后记账（出站消息与 outbox 终态必须一起提交）。 */
+  transaction<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const value = fn();
+      this.db.exec('COMMIT');
+      return value;
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // 保留原始错误
+      }
+      throw error;
+    }
+  }
+
   markFailed(id: string, now: number, error: string): void {
     this.db.prepare(`
       UPDATE outbox SET status = 'failed', decision = 'fail', reason = 'send_error', last_error = ?, updated_at = ?
@@ -389,7 +409,9 @@ export class OutboxService {
 
   wakeAccount(accountId: string, now: number): void {
     const result = this.db.prepare(
-      "UPDATE outbox SET next_attempt_at = ?, updated_at = ? WHERE account_id = ? AND status = 'pending' AND next_attempt_at > ?",
+      `UPDATE outbox SET next_attempt_at = MAX(not_before, ?), updated_at = ?
+       WHERE account_id = ? AND status = 'pending' AND next_attempt_at > ?
+         AND reason IN ('adapter_offline', 'account_paused', 'risk_paused', 'send_risk_paused', 'send_retry_offline')`,
     ).run(now, now, accountId, now);
     if (Number(result.changes) > 0) this.events.emit('outbox', { wokeAccountId: accountId });
   }
