@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { MINUTE, createMockAccount, createTestApp, inbound, listMessages, listOutbox, tick, waitFor } from './helpers.js';
 
-test('端到端：外发经队列 → 节奏延迟 → 发送成功并记录消息', async () => {
+test('端到端：外发经队列 → 串行发送成功并记录消息，不再施加全局冷却', async () => {
   const ctx = await createTestApp();
   try {
     const account = await createMockAccount(ctx, { profile: 'balanced' });
@@ -32,27 +32,14 @@ test('端到端：外发经队列 → 节奏延迟 → 发送成功并记录消�
     assert.equal(messages[0].id, after.messageId);
 
     const stored = ctx.bridge.accounts.get(account.id);
-    assert.equal(stored.paceUntil, t0 + 1000); // balanced: minGap 1000ms + jitter(0)
+    assert.equal(stored.paceUntil, 0);
 
-    // 立即再发往另一会话 → 被全局节奏推迟，而不是直接发送
+    // 立即再发往另一会话 → 不等待冷却，在同一轮调度中逐条串行发送
     const second = (await ctx.api('POST', '/api/messages/send', { conversationId: 'wxid_bob', text: '第二条消息' })).json().outbox;
     await tick(ctx);
-    let deferred = (await ctx.api('GET', `/api/outbox/${second.id}`)).json().outbox;
-    assert.equal(deferred.status, 'pending');
-    assert.equal(deferred.decision, 'defer');
-    assert.equal(deferred.reason, 'global_pace');
-    assert.equal(deferred.nextAttemptAt, t0 + 1000);
-
-    ctx.clock.advance(999);
-    await tick(ctx);
-    deferred = (await ctx.api('GET', `/api/outbox/${second.id}`)).json().outbox;
-    assert.equal(deferred.status, 'pending');
-
-    ctx.clock.advance(1);
-    await tick(ctx);
-    deferred = (await ctx.api('GET', `/api/outbox/${second.id}`)).json().outbox;
-    assert.equal(deferred.status, 'sent');
-    assert.equal(deferred.sentAt, t0 + 1000);
+    const sentNow = (await ctx.api('GET', `/api/outbox/${second.id}`)).json().outbox;
+    assert.equal(sentNow.status, 'sent');
+    assert.equal(sentNow.sentAt, t0);
   } finally {
     await ctx.close();
   }

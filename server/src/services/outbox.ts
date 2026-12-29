@@ -77,12 +77,8 @@ export class OutboxService {
     const rawCaption = String(input.content ?? '').replace(/\r\n/g, '\n').trim();
     if (requestedKind !== 'text' && rawCaption) return this.enqueueMediaWithCaption(input, requestedKind, rawCaption);
     if (!account.enabled) throw conflict('account_disabled', '账号已停用');
-    if (account.status === 'paused' || account.status === 'risk_paused') {
-      throw conflict(
-        'account_paused',
-        account.status === 'risk_paused' ? '账号处于风控暂停中，暂不接受发送' : '账号已暂停发送，请先恢复',
-        { status: account.status, riskUntil: account.riskUntil },
-      );
+    if (account.status === 'paused') {
+      throw conflict('account_paused', '账号已暂停发送，请先恢复', { status: account.status });
     }
     const conversationId = input.conversationId.trim();
     if (!conversationId) throw unprocessable('invalid_conversation', 'conversationId 不能为空');
@@ -278,7 +274,7 @@ export class OutboxService {
   duePending(now: number, limit = 50): OutboxItem[] {
     const rows = this.db.prepare(`
       SELECT * FROM outbox WHERE status = 'pending' AND next_attempt_at <= ? AND not_before <= ?
-      ORDER BY priority DESC, created_at ASC, id ASC LIMIT ?
+      ORDER BY priority DESC, created_at ASC, rowid ASC LIMIT ?
     `).all(now, now, limit) as Row[];
     return rows.map(mapOutbox);
   }

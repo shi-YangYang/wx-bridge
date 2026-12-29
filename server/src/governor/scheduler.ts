@@ -1,14 +1,14 @@
 import type { AppConfig } from '../config.js';
 import type { Clock } from '../domain/clock.js';
 import type { LoggerLike } from '../domain/logger.js';
-import { AdapterSendError, type Account, type OutboxItem } from '../domain/types.js';
+import { AdapterSendError, type OutboxItem } from '../domain/types.js';
 import type { AdapterRegistry } from '../adapters/registry.js';
 import type { AccountService } from '../services/accounts.js';
 import type { EventBus } from '../services/events.js';
 import type { MessageService } from '../services/messages.js';
 import type { OutboxService } from '../services/outbox.js';
-import { buildWindowCounts, computePaceUntil, evaluateSend } from './policy.js';
-import { effectiveLimits, warmupInfo } from './profiles.js';
+import { evaluateSend } from './policy.js';
+import { effectiveLimits } from './profiles.js';
 
 export interface SchedulerHooks {
   autoResumeDue(): void | Promise<void>;
@@ -16,8 +16,9 @@ export interface SchedulerHooks {
 
 /**
  * 发送调度器：唯一调用 Adapter.send 的组件。
- * 每次 tick：先处理到期的风控暂停恢复，再按优先级取出到期 pending 任务，
- * 交给纯策略 evaluateSend 判定发送/延迟/过期/拦截，串行发送且成功后设置全局节奏。
+ * 每次 tick：先恢复历史遗留的风控暂停，再按优先级取出到期 pending 任务，
+ * 交给纯策略 evaluateSend 判定发送/延迟/过期/拦截。任务逐条 await 串行发送，
+ * 任意时刻最多只有一个发送在途；不再施加额度窗口、风控暂停或发送间隔冷却。
  */
 export class SendScheduler {
   private timer?: NodeJS.Timeout;
@@ -70,7 +71,7 @@ export class SendScheduler {
     }
   }
 
-  /** 单次调度；测试可直接调用。并发调用会被忽略（串行发送）。 */
+  /** 单次调度；测试可直接调用。并发调用会被忽略，保证最多一个发送在途。 */
   async tick(): Promise<void> {
     if (this.running || this.disposed) return;
     this.running = true;
@@ -81,7 +82,7 @@ export class SendScheduler {
       for (const job of jobs) {
         if (this.disposed) break;
         const stopBatch = await this.process(job);
-        // 成功发送或遇到传输/风控错误后结束本轮，避免在异常窗口连续尝试下一条
+        // 成功发送后继续逐条处理下一任务；传输类失败后结束本轮，等待退避窗口。
         if (stopBatch) break;
       }
     } catch (error) {
@@ -100,21 +101,15 @@ export class SendScheduler {
       return false;
     }
     const limits = effectiveLimits(account, this.config.timezone);
-    const warmup = warmupInfo(limits, account.warmupStartedAt, now);
     const conversationType = this.messages.conversationType(account.id, job.conversationId);
     const outcome = evaluateSend(
       { createdAt: job.createdAt, conversationId: job.conversationId, conversationType },
       {
         limits,
         now,
-        warmupFactor: warmup.factor,
         accountEnabled: account.enabled,
         accountStatus: account.status,
-        riskUntil: account.riskUntil,
-        paceUntil: account.paceUntil,
         latestInboundAt: this.messages.latestInboundAt(account.id, job.conversationId),
-        lastSentToConversationAt: this.outbox.latestSentToConversation(account.id, job.conversationId),
-        counts: buildWindowCounts(this.outbox.sentRecordsSince(account.id, now - 86_400_000), now, job.conversationId),
       },
     );
 
@@ -162,12 +157,8 @@ export class SendScheduler {
         return message;
       });
       this.events.emit('message', { message: sentMessage, action: 'created' });
-      // 近期发生过风控时逐级放慢节奏（最多 4 倍），连续 7 天无风控后自然恢复原节奏。
-      const recentRisk = account.lastRiskAt !== null && sentAt - account.lastRiskAt < limits.pause.resetAfterMs;
-      const safetyMultiplier = recentRisk ? 1 + Math.min(3, Math.max(0, account.riskStrikes) * 0.5) : 1;
-      this.accounts.setPaceUntil(account.id, computePaceUntil(limits, sentAt, this.rng, safetyMultiplier));
       this.emitOutbox(job.id);
-      return true;
+      return false;
     } catch (error) {
       const failAt = this.clock.now();
       const code = error instanceof AdapterSendError ? error.code : 'transient';
@@ -175,29 +166,22 @@ export class SendScheduler {
       if (!(error instanceof AdapterSendError)) {
         this.logger.error({ err: error, outboxId: job.id }, 'adapter send threw an unexpected error');
       }
-      if (code === 'risk') {
-        // 风控熔断：账号进入 risk_paused，任务保留待恢复；risk 类失败不受普通重试次数上限约束
-        const paused: Account = this.accounts.reportRisk(account.id, { type: 'rate_limited', message, source: 'send_error' });
-        const until = Math.max(paused.riskUntil ?? failAt + limits.pause.baseMs, failAt + 1);
-        this.outbox.markRetry(job.id, failAt, message, until, 'risk');
-        this.emitOutbox(job.id);
-        return true;
-      }
-      if (code === 'transient' || code === 'offline') {
-        let stopBatch = true;
+      if (code === 'risk' || code === 'transient' || code === 'offline') {
+        // risk 信号只记录审计，不再暂停账号或施加冷却；发送任务按普通传输失败退避重试。
+        if (code === 'risk') {
+          this.accounts.reportRisk(account.id, { type: 'rate_limited', message, source: 'send_error' });
+        }
         if (attemptNo >= limits.retry.maxAttempts) {
           this.outbox.markFailed(job.id, failAt, message);
         } else {
-          // 指数退避 + 正向随机抖动（最高 +50%）；成功发送后的下一任务也等退避窗口结束，
-          // 避免网络抖动或轻量限频时在一轮 tick 内连续撞击其他会话。
+          // 仅对当前失败任务做指数退避 + 正向随机抖动（最高 +50%）；不阻塞账号与其他任务。
           const baseDelay = limits.retry.backoffMs * Math.pow(2, attemptNo - 1);
           const delay = baseDelay + Math.round(this.rng() * baseDelay * 0.5);
           const until = failAt + delay;
-          this.outbox.markRetry(job.id, failAt, message, until, code);
-          this.accounts.setPaceUntil(account.id, Math.max(account.paceUntil, until));
+          this.outbox.markRetry(job.id, failAt, message, until, code === 'offline' ? 'offline' : 'transient');
         }
         this.emitOutbox(job.id);
-        return stopBatch;
+        return true;
       }
       // invalid / unsupported 不重试；该任务失败不影响同批其他正常任务继续调度
       this.outbox.markFailed(job.id, failAt, message);

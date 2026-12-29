@@ -114,6 +114,7 @@ export const REASON_LABEL: Record<string, string> = {
 };
 
 export const RISK_TYPE_LABEL: Record<string, string> = {
+  risk_signal: '风控信号',
   risk_triggered: '风控熔断',
   auto_resumed: '自动恢复',
   manual_resumed: '手动恢复',

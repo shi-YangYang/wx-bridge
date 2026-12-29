@@ -175,7 +175,7 @@ test('Worker 事件 ack：业务处理成功后才 ack，失败不回 ack 并阻
     // 首个 102 在 101 未 ack 期间被跳过（不交给业务，也不 ack），等重放后才成功处理。
     assert.deepEqual(seen.slice(0, 2), ['101', '101']);
     assert.equal(seen.filter((cursor) => cursor === '102').length, 1);
-    assert.equal(existsSync(cursorFile), true);
+    await waitFor(() => existsSync(cursorFile), 3000);
     assert.deepEqual(JSON.parse(readFileSync(cursorFile, 'utf8')), { cursor: '102' });
     const log = env.readLog('test-account');
     const firstEmits = log.filter((item) => item.event === 'emit' && (item.cursor === '101' || item.cursor === '102')).slice(0, 2);
@@ -451,6 +451,10 @@ test('Worker 事件业务处理失败不回 ack，等待 Worker 按旧游标重�
     }, 4000);
     assert.equal(messages[0].content, '失败后重放');
     await waitFor(() => existsSync(cursorFile) && readFileSync(cursorFile, 'utf8').includes('601'), 3000);
+    await waitFor(
+      () => env.readLog('workerReplay').filter((item) => item.event === 'cursor').at(-1)?.cursor === '601',
+      3000,
+    );
     const log = env.readLog('workerReplay');
     const emits = log.filter((item) => item.event === 'emit' && item.cursor === '601');
     assert.ok(emits.length >= 2, '首个失败事件应由 Worker 重放');
@@ -574,11 +578,14 @@ test('Worker 模式适配器：send/media/avatar/stickers/chatAction/groupMember
     }, 3000);
 
     env.emitEvent('workerMethods', { event: 'risk', data: { type: 'environment_abnormal', message: '环境异常' } });
-    await waitFor(async () => (await ctx.api('GET', `/api/accounts/${accountId}`)).json().account.status === 'risk_paused', 3000);
-    assert.equal((await ctx.api('GET', `/api/accounts/${accountId}`)).json().account.riskReason, 'environment_abnormal');
-    const resumed = await ctx.api('POST', `/api/accounts/${accountId}/resume`);
-    assert.equal(resumed.statusCode, 200, resumed.body);
-    await waitFor(async () => (await ctx.api('GET', `/api/accounts/${accountId}`)).json().account.status === 'online', 3000);
+    await waitFor(
+      () => ctx.bridge.accounts.listRiskEvents(accountId).some((event) => event.type === 'risk_signal' && event.meta.signalType === 'environment_abnormal'),
+      3000,
+    );
+    const riskAccount = (await ctx.api('GET', `/api/accounts/${accountId}`)).json().account;
+    assert.equal(riskAccount.status, 'online');
+    assert.equal(riskAccount.riskStrikes, 0);
+    assert.equal(riskAccount.riskReason, null);
 
     env.emitEvent('workerMethods', { event: 'social', data: { kind: 'contact.updated', data: { id: 'wxid_c' } } });
     await waitFor(() => socialEvents.length >= 1, 3000);

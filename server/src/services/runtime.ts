@@ -12,7 +12,6 @@ import type {
   RiskSignal,
 } from '../domain/types.js';
 import type { AdapterRegistry } from '../adapters/registry.js';
-import { effectiveLimits } from '../governor/profiles.js';
 import type { AccountService, CreateAccountInput, UpdateAccountInput } from './accounts.js';
 import type { AgentService } from './agent.js';
 import type { CommandService } from './commands.js';
@@ -178,30 +177,19 @@ export class AccountRuntime {
       this.logger.debug({ accountId: id, status: existing.status }, 'resume ignored: account not paused');
       return existing;
     }
-    const updated = this.accounts.completeResume(id, this.adapters.isConnected(id) && existing.enabled, 'manual');
-    this.applyResumeCooldown(existing, updated, this.clock.now());
+    this.accounts.completeResume(id, this.adapters.isConnected(id) && existing.enabled, 'manual');
     this.outbox.wakeAccount(id, this.clock.now());
-    // completeResume 返回的是冷却写入前的快照，响应需反映最新 paceUntil。
     return this.accounts.get(id);
   }
 
-  /** 调度器每个 tick 调用：到期的风控暂停自动恢复。 */
+  /** 调度器每个 tick 调用：恢复历史遗留的风控暂停账号（自动冷却已停用）。 */
   autoResumeDue(): void {
     const now = this.clock.now();
     for (const account of this.accounts.listRiskDue(now)) {
       const online = this.adapters.isConnected(account.id) && account.enabled;
-      const updated = this.accounts.completeResume(account.id, online, 'auto');
-      this.applyResumeCooldown(account, updated, now);
+      this.accounts.completeResume(account.id, online, 'auto');
       this.outbox.wakeAccount(account.id, now);
     }
-  }
-
-  /** 风控暂停恢复后先缓起步：至少 15 秒、至多 60 秒再取出下一条队列任务。 */
-  private applyResumeCooldown(before: Account, after: Account, now: number): void {
-    if (before.status !== 'risk_paused') return;
-    const limits = effectiveLimits(after, this.config.timezone);
-    const cooldown = Math.min(60_000, Math.max(15_000, limits.global.minGapMs * 3 + limits.global.jitterMs * 2));
-    this.accounts.setPaceUntil(after.id, Math.max(after.paceUntil, now + cooldown));
   }
 
   async handleInbound(accountId: string, inbound: InboundMessage): Promise<void> {

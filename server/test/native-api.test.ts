@@ -67,15 +67,17 @@ test('Native API 适配器：图片经 outbox 以 kind=image + mediaPath 发给 
     await tick(ctx);
     const item = await outboxOf(ctx, queued.json().outbox.id);
     assert.equal(item.status, 'sent');
-    const post = nativeApi.requests.find((request) => request.method === 'POST' && request.path === '/messages');
+    const post = nativeApi.requests.find(
+      (request) => request.method === 'POST' && request.path === '/messages' && (request.json as any).kind === 'image',
+    );
     assert.ok(post);
     assert.equal(post.json.kind, 'image');
     assert.equal(post.json.mediaPath, realpathSync(image));
     assert.equal(post.json.content, '[图片] native-api.png');
     const messages = (await ctx.api('GET', `/api/messages?accountId=${account.id}&conversationId=wxid_media`)).json().messages;
-    assert.equal(messages.at(-1).direction, 'out');
-    assert.equal(messages.at(-1).kind, 'image');
-    assert.equal(messages.at(-1).content, '[图片] native-api.png');
+    const imageMessage = messages.find((message: any) => message.direction === 'out' && message.kind === 'image');
+    assert.ok(imageMessage);
+    assert.equal(imageMessage.content, '[图片] native-api.png');
   } finally {
     await nativeApi.close();
     await ctx.close();
@@ -240,7 +242,7 @@ test('Native API 适配器：连接认证、SSE 入站、规则回复经队列�
   }
 });
 
-test('Native API 发送错误分类：risk 触发熔断、transient/5xx 重试、invalid/unsupported 直接失败', async () => {
+test('Native API 发送错误分类：risk 仅记录并按传输失败重试，不暂停账号；transient/5xx 重试，invalid/unsupported 直接失败', async () => {
   const nativeApi = await FakeNativeApi.start();
   const ctx = await createTestApp();
   try {
@@ -248,7 +250,6 @@ test('Native API 发送错误分类：risk 触发熔断、transient/5xx 重试�
     await waitFor(async () => (await accountOf(ctx, account.id)).status === 'online');
 
     const sendAndTick = async (conversationId: string, text: string) => {
-      // 风控后的成功发送会把全局节奏放缓到 1.5 倍；给足 2 秒让下一条进入发送窗口
       ctx.clock.advance(2000);
       const res = await ctx.api('POST', '/api/messages/send', { conversationId, text });
       assert.equal(res.statusCode, 202, res.body);
@@ -256,32 +257,31 @@ test('Native API 发送错误分类：risk 触发熔断、transient/5xx 重试�
       return res.json().outbox.id as string;
     };
 
-    // risk → 暂停（1h）；人工恢复后重试成功
+    // risk → 不暂停账号，按普通传输失败退避重试后成功
     nativeApi.sendHandler = () => ({ status: 200, body: { ok: false, error: { code: 'risk', message: '操作频繁' } } });
     const riskJob = await sendAndTick('wxid_e1', '错误-risk');
     let acc = await accountOf(ctx, account.id);
-    assert.equal(acc.status, 'risk_paused');
-    assert.equal(acc.riskStrikes, 1);
-    assert.equal(acc.riskReason, 'rate_limited');
+    assert.equal(acc.status, 'online');
+    assert.equal(acc.riskStrikes, 0);
+    assert.equal(acc.riskReason, null);
+    assert.equal(acc.riskUntil, null);
+    assert.equal(acc.paceUntil, 0);
     let state = await outboxOf(ctx, riskJob);
     assert.equal(state.status, 'pending');
     assert.equal(state.decision, 'retry');
-    assert.equal(state.reason, 'send_risk_paused');
+    assert.equal(state.reason, 'send_retry_transient');
     assert.equal(state.attempts, 1);
     assert.equal(state.lastError, '操作频繁');
+    assert.equal(state.nextAttemptAt, ctx.clock.now() + 5000);
 
-    await ctx.api('POST', `/api/accounts/${account.id}/resume`);
     nativeApi.sendHandler = () => ({ status: 200, body: { ok: true, messageId: 'sc_ok_1' } });
-    // 人工提前恢复同样先过 15 秒缓起步窗口，验证不会恢复即发送
-    await tick(ctx);
-    state = await outboxOf(ctx, riskJob);
-    assert.equal(state.status, 'pending');
-    assert.equal(state.reason, 'global_pace');
-    ctx.clock.advance(15_000);
+    ctx.clock.advance(5000);
     await tick(ctx);
     state = await outboxOf(ctx, riskJob);
     assert.equal(state.status, 'sent');
     assert.equal(state.attempts, 2);
+    const riskEvents = (await ctx.api('GET', `/api/accounts/${account.id}/risk-events`)).json().events;
+    assert.ok(riskEvents.some((event: any) => event.type === 'risk_signal'));
 
     // transient（HTTP 500 + error.code=transient）→ 5s 退避重试成功
     nativeApi.sendHandler = () => ({ status: 500, body: { ok: false, error: { code: 'transient', message: '系统繁忙' } } });
@@ -339,7 +339,7 @@ test('Native API 发送错误分类：risk 触发熔断、transient/5xx 重试�
   }
 });
 
-test('Native API 状态与风险事件：health 重试、risk 暂停、status 离线/上线、session_expired 仅离线、非法事件忽略', async () => {
+test('Native API 状态与风险事件：health 重试、risk 仅记录不暂停、status 离线/上线、session_expired 仅离线、非法事件忽略', async () => {
   const nativeApi = await FakeNativeApi.start();
   nativeApi.healthOk = false;
   const ctx = await createTestApp();
@@ -352,15 +352,16 @@ test('Native API 状态与风险事件：health 重试、risk 暂停、status �
     nativeApi.healthOk = true;
     await waitFor(async () => (await accountOf(ctx, account.id)).status === 'online', 6000);
 
-    // risk 事件 → 风控暂停
+    // risk 事件只记录审计，不暂停账号
     nativeApi.emit('risk', { type: 'environment_abnormal', message: '环境异常' });
-    await waitFor(async () => (await accountOf(ctx, account.id)).status === 'risk_paused');
+    await waitFor(async () => {
+      const events = (await ctx.api('GET', `/api/accounts/${account.id}/risk-events`)).json().events;
+      return events.some((event: any) => event.type === 'risk_signal' && event.meta.signalType === 'environment_abnormal');
+    });
     let acc = await accountOf(ctx, account.id);
-    assert.equal(acc.riskReason, 'environment_abnormal');
-    assert.equal(acc.riskStrikes, 1);
-    await ctx.api('POST', `/api/accounts/${account.id}/resume`);
-    await waitFor(async () => (await accountOf(ctx, account.id)).status === 'online');
-    ctx.clock.advance(15_000); // 越过风控恢复后的缓起步窗口
+    assert.equal(acc.status, 'online');
+    assert.equal(acc.riskReason, null);
+    assert.equal(acc.riskStrikes, 0);
 
     // status 离线：数据库状态离线下，队列继续延迟
     nativeApi.emit('status', { online: false });
@@ -381,19 +382,16 @@ test('Native API 状态与风险事件：health 重试、risk 暂停、status �
     // 非法事件不会中断连接或产生脏数据
     const before = (await ctx.api('GET', `/api/messages?accountId=${account.id}`)).json().messages.length;
     nativeApi.emit('message', { garbage: true });
-    nativeApi.emit('risk', { type: 'unknown-type' });
-    await waitFor(async () => (await accountOf(ctx, account.id)).status === 'risk_paused');
     nativeApi.emit('risk', { type: 'unknown-type', message: '未知类型按 other 处理' });
+    await waitFor(async () => {
+      const events = (await ctx.api('GET', `/api/accounts/${account.id}/risk-events`)).json().events;
+      return events.some((event: any) => event.type === 'risk_signal' && event.meta.signalType === 'other');
+    });
     await sleep(50);
     assert.equal((await ctx.api('GET', `/api/messages?accountId=${account.id}`)).json().messages.length, before);
     acc = await accountOf(ctx, account.id);
-    assert.ok(['risk_paused', 'online'].includes(acc.status));
-
-    // 先恢复在线
-    if (acc.status === 'risk_paused') {
-      await ctx.api('POST', `/api/accounts/${account.id}/resume`);
-      await waitFor(async () => (await accountOf(ctx, account.id)).status === 'online');
-    }
+    assert.equal(acc.status, 'online');
+    assert.equal(acc.riskStrikes, 0);
 
     // session_expired：只置离线并记录原因，不增加风控次数
     const strikesBefore = (await accountOf(ctx, account.id)).riskStrikes;

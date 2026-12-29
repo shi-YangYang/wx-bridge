@@ -37,18 +37,11 @@ async function outboxOf(ctx: TestApp, id: string): Promise<any> {
 }
 
 /** 关闭该账号的免打扰时段（quietStart=quietEnd='00:00'），避免跨日时间点让暂停到期后落入免打扰。 */
-async function disableQuietHours(ctx: TestApp, accountId: string): Promise<void> {
-  const base = ctx.bridge.accounts.profileDefaults('balanced');
-  const limits = { ...base, window: { ...base.window, quietStart: '00:00', quietEnd: '00:00' } };
-  const res = await ctx.api('PUT', `/api/accounts/${accountId}/governor`, { profile: 'custom', limits });
-  assert.equal(res.statusCode, 200, res.body);
-}
-
 // ---------------------------------------------------------------------------
-// 返工回归 1：风控信号去重（SSE risk + 发送错误 risk 只计一次）
+// 返工回归 1：risk 信号只记审计，不暂停账号或施加冷却
 // ---------------------------------------------------------------------------
 
-test('返工：发送返回 risk 与 SSE risk 同时上报只计一次风控（首档 1h，一条事件）', async () => {
+test('返工：发送返回 risk 与 SSE risk 信号只记审计，不暂停账号', async () => {
   const nativeApi = await FakeNativeApi.start();
   const ctx = await createTestApp();
   try {
@@ -76,29 +69,28 @@ test('返工：发送返回 risk 与 SSE risk 同时上报只计一次风控（�
     await sleep(40); // 等待 SSE 事件路径处理完毕
 
     const acc = await accountOf(ctx, accountId);
-    assert.equal(acc.status, 'risk_paused');
-    assert.equal(acc.riskStrikes, 1, '同一次失败只应计 1 次风控');
-    assert.equal(acc.riskReason, 'rate_limited');
-    assert.equal(acc.riskUntil, ctx.clock.now() + HOUR, '首档应为 1 小时而非 4 小时');
+    assert.equal(acc.status, 'online');
+    assert.equal(acc.riskStrikes, 0);
+    assert.equal(acc.riskReason, null);
+    assert.equal(acc.riskUntil, null);
 
     const events = (await ctx.api('GET', `/api/accounts/${accountId}/risk-events`)).json().events;
-    const triggered = events.filter((e: any) => e.type === 'risk_triggered');
-    assert.equal(triggered.length, 1);
-    assert.equal(triggered[0].meta.strikes, 1);
+    const signals = events.filter((e: any) => e.type === 'risk_signal');
+    assert.ok(signals.length >= 1);
 
     const job = await outboxOf(ctx, outboxId);
     assert.equal(job.status, 'pending');
-    assert.equal(job.reason, 'send_risk_paused');
-    assert.equal(job.nextAttemptAt, acc.riskUntil);
+    assert.equal(job.reason, 'send_retry_transient');
+    assert.equal(job.attempts, 1);
+    assert.equal(job.nextAttemptAt, ctx.clock.now() + 5000);
 
-    // 10 秒内的重复 risk 信号仍处于同一故障窗口 → 去重
+    // 后续 risk 信号同样只记录，不改变账号状态
     nativeApi.emit('risk', { type: 'verification_required', message: '重复信号' });
     await sleep(40);
     const acc2 = await accountOf(ctx, accountId);
-    assert.equal(acc2.riskStrikes, 1);
-    assert.equal(acc2.riskReason, 'rate_limited');
-    const triggered2 = (await ctx.api('GET', `/api/accounts/${accountId}/risk-events`)).json().events.filter((e: any) => e.type === 'risk_triggered');
-    assert.equal(triggered2.length, 1);
+    assert.equal(acc2.status, 'online');
+    assert.equal(acc2.riskStrikes, 0);
+    assert.equal(acc2.riskReason, null);
   } finally {
     await ctx.close();
     await nativeApi.close();
@@ -106,58 +98,54 @@ test('返工：发送返回 risk 与 SSE risk 同时上报只计一次风控（�
 });
 
 // ---------------------------------------------------------------------------
-// 返工回归 2：risk 失败不受普通重试上限约束
+// 返工回归 2：risk 失败按普通传输失败退避与计数
 // ---------------------------------------------------------------------------
 
-test('返工：risk 失败不计入普通重试上限——超过 maxAttempts 后仍保留待恢复并逐级暂停', async () => {
+test('返工：risk 失败按普通传输失败退避并在达到重试上限后失败，不暂停账号', async () => {
   const ctx = await createTestApp();
   try {
     const account = await createMockAccount(ctx, { profile: 'balanced' });
-    await disableQuietHours(ctx, account.id);
     ctx.bridge.mock.setFaults(account.id, ['risk', 'risk', 'risk', 'risk']);
     const queued = await ctx.api('POST', '/api/messages/send', { accountId: account.id, conversationId: 'wxid_r', text: '高风险重试' });
     assert.equal(queued.statusCode, 202);
     const id = queued.json().outbox.id;
 
-    const pauses = [HOUR, 4 * HOUR, 16 * HOUR, 24 * HOUR];
-    for (let i = 0; i < pauses.length; i += 1) {
-      if (i > 0) {
-        // 到点先自动恢复并进入缓起步窗口，窗口结束才重试并触发下一次风控
-        ctx.clock.advance(pauses[i - 1]);
-        await tick(ctx);
-        ctx.clock.advance(15_000);
-      }
-      await tick(ctx);
-      const acc = await accountOf(ctx, account.id);
-      assert.equal(acc.status, 'risk_paused', `第 ${i + 1} 次 risk 后应处于风控暂停`);
-      assert.equal(acc.riskStrikes, i + 1);
-      assert.equal(acc.riskUntil, ctx.clock.now() + pauses[i]);
-      const job = await outboxOf(ctx, id);
-      assert.equal(job.status, 'pending', 'risk 类失败不应标记 failed');
-      assert.equal(job.reason, 'send_risk_paused');
-      assert.equal(job.attempts, i + 1);
-    }
+    await tick(ctx);
+    let acc = await accountOf(ctx, account.id);
+    assert.equal(acc.status, 'online');
+    assert.equal(acc.riskStrikes, 0);
+    let job = await outboxOf(ctx, id);
+    assert.equal(job.status, 'pending');
+    assert.equal(job.reason, 'send_retry_transient');
+    assert.equal(job.attempts, 1);
+    assert.equal(job.nextAttemptAt, ctx.clock.now() + 5000);
 
-    // 风控暂停到期后自动恢复并进入缓起步窗口；窗口结束后重试，故障耗尽后成功
-    ctx.clock.advance(24 * HOUR);
+    ctx.clock.advance(5000);
     await tick(ctx);
-    assert.equal((await outboxOf(ctx, id)).reason, 'global_pace');
-    ctx.clock.advance(15_000);
+    job = await outboxOf(ctx, id);
+    assert.equal(job.status, 'pending');
+    assert.equal(job.attempts, 2);
+    assert.equal(job.nextAttemptAt, ctx.clock.now() + 10_000);
+
+    ctx.clock.advance(10_000);
     await tick(ctx);
-    const sent = await outboxOf(ctx, id);
-    assert.equal(sent.status, 'sent');
-    assert.equal(sent.attempts, 5);
-    assert.equal((await accountOf(ctx, account.id)).status, 'online');
+    job = await outboxOf(ctx, id);
+    assert.equal(job.status, 'failed');
+    assert.equal(job.attempts, 3);
+    assert.match(String(job.lastError), /risk/);
+    acc = await accountOf(ctx, account.id);
+    assert.equal(acc.status, 'online');
+    assert.equal(acc.riskStrikes, 0);
   } finally {
     await ctx.close();
   }
 });
 
 // ---------------------------------------------------------------------------
-// 返工回归 3：session_expired 不解除手动暂停 / 风控暂停
+// 返工回归 3：session_expired 不解除手动暂停
 // ---------------------------------------------------------------------------
 
-test('返工：session_expired 不把 paused / risk_paused 降级为可被上线覆盖的 offline', async () => {
+test('返工：session_expired 不把手动暂停降级为可被上线覆盖的 offline', async () => {
   const ctx = await createTestApp();
   try {
     const account = await createMockAccount(ctx, { profile: 'balanced' });
@@ -201,54 +189,6 @@ test('返工：session_expired 不把 paused / risk_paused 降级为可被上线
     job = await outboxOf(ctx, firstId);
     assert.equal(job.status, 'sent');
 
-    // 越过上一条成功发送设置的全局最小间隔（1000ms）后再尝试
-    ctx.clock.advance(1000);
-
-    // --- 风控暂停 ---
-    ctx.bridge.mock.setFaults(account.id, ['risk']);
-    const second = await ctx.api('POST', '/api/messages/send', { accountId: account.id, conversationId: 'wxid_risk2', text: '风控暂停期间等待' });
-    assert.equal(second.statusCode, 202);
-    const secondId = second.json().outbox.id;
-    await tick(ctx);
-    acc = await accountOf(ctx, account.id);
-    assert.equal(acc.status, 'risk_paused');
-    const riskUntil = acc.riskUntil;
-    assert.equal(riskUntil, ctx.clock.now() + HOUR);
-
-    await ctx.bridge.mock.simulateRisk(account.id, { type: 'session_expired', message: '登录态失效' });
-    acc = await accountOf(ctx, account.id);
-    assert.equal(acc.status, 'risk_paused', 'session_expired 不得解除风控暂停');
-    assert.equal(acc.riskUntil, riskUntil);
-    assert.equal(acc.riskReason, 'rate_limited');
-    assert.equal(acc.riskStrikes, 1);
-
-    await ctx.bridge.mock.disconnect(account.id);
-    await sleep(20);
-    await ctx.bridge.mock.connect(account.id);
-    await sleep(20);
-    acc = await accountOf(ctx, account.id);
-    assert.equal(acc.status, 'risk_paused', '适配器上线不得覆盖风控暂停');
-    await tick(ctx);
-    let job2 = await outboxOf(ctx, secondId);
-    assert.equal(job2.status, 'pending');
-    assert.equal(job2.reason, 'risk_paused');
-
-    // 风控到期前不会发送；到期自动恢复后发送
-    ctx.clock.advance(HOUR - 1000);
-    await tick(ctx);
-    assert.equal((await accountOf(ctx, account.id)).status, 'risk_paused');
-    ctx.clock.advance(1000);
-    await tick(ctx);
-    acc = await accountOf(ctx, account.id);
-    assert.equal(acc.status, 'online');
-    assert.equal(acc.riskStrikes, 1);
-    job2 = await outboxOf(ctx, secondId);
-    assert.equal(job2.status, 'pending');
-    assert.equal(job2.reason, 'global_pace');
-    ctx.clock.advance(15_000);
-    await tick(ctx);
-    job2 = await outboxOf(ctx, secondId);
-    assert.equal(job2.status, 'sent');
   } finally {
     await ctx.close();
   }
@@ -299,7 +239,7 @@ test('返工：删除账号——停止适配器、级联清理关联数据、40
     const count = (sql: string, ...args: unknown[]) => Number(db.prepare(sql).get(...args).c);
     assert.equal(count('SELECT COUNT(*) AS c FROM messages WHERE account_id = ?', a.id), 1);
     assert.equal(count('SELECT COUNT(*) AS c FROM outbox WHERE account_id = ?', a.id), 1);
-    assert.equal(count('SELECT COUNT(*) AS c FROM risk_events WHERE account_id = ? AND type = ?', a.id, 'risk_triggered'), 1);
+    assert.equal(count('SELECT COUNT(*) AS c FROM risk_events WHERE account_id = ? AND type = ?', a.id, 'risk_signal'), 1);
     assert.equal(count('SELECT COUNT(*) AS c FROM contacts WHERE account_id = ?', a.id), 1);
     assert.equal(count('SELECT COUNT(*) AS c FROM rule_once WHERE rule_id = ? AND conversation_id = ?', onceRule.id, 'wxid_once'), 1);
 

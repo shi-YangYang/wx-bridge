@@ -69,7 +69,7 @@ test('回复判定：回复窗口内为 reply，窗口外为 proactive', () => {
   assert.equal(edge.isReply, true);
 });
 
-test('账号状态：禁用取消任务，离线/暂停/风控暂停延迟且不拦截', () => {
+test('账号状态：禁用取消任务，离线/暂停延迟；历史风控暂停状态不再产生冷却', () => {
   assert.deepEqual(
     (({ action, reason }) => ({ action, reason }))(evaluateSend(job(), ctx({ accountEnabled: false }))),
     { action: 'cancel', reason: 'account_disabled' },
@@ -84,9 +84,8 @@ test('账号状态：禁用取消任务，离线/暂停/风控暂停延迟且不
   assert.equal(paused.until, NOW + 60_000);
 
   const risk = evaluateSend(job(), ctx({ accountStatus: 'risk_paused', riskUntil: NOW + 3_600_000 }));
-  assert.equal(risk.action, 'defer');
-  assert.equal(risk.reason, 'risk_paused');
-  assert.equal(risk.until, NOW + 3_600_000);
+  assert.equal(risk.action, 'send');
+  assert.equal(risk.reason, 'reply');
 });
 
 test('回复有效期：过期回复过期而不是补发；主动消息不受回复 TTL 限制', () => {
@@ -138,98 +137,39 @@ test('免打扰：主动消息延迟到时段结束；回复按 TTL 决定延迟
   assert.equal(quietWaitMs(lateNight, '00:00', '00:00', TZ), 0);
 });
 
-test('全局节奏：paceUntil 未到则延迟到该时刻', () => {
-  const out = evaluateSend(job(), ctx({ paceUntil: NOW + 1234 }));
-  assert.equal(out.action, 'defer');
-  assert.equal(out.reason, 'global_pace');
-  assert.equal(out.until, NOW + 1234);
-});
-
-test('全局窗口限额：分钟/小时/日按最早发送时间释放，小时与日受养号系数缩放', () => {
-  const minute = evaluateSend(job(), ctx({
-    counts: { ...emptyCounts(), globalMinute: 5, oldestGlobalMinute: NOW - 20_000 },
-  }));
-  assert.equal(minute.reason, 'global_minute_limit');
-  assert.equal(minute.until, NOW + 40_000);
-
-  // 养号 0.2：小时额度 40 → 8
-  const hour = evaluateSend(job(), ctx({
-    warmupFactor: 0.2,
-    counts: { ...emptyCounts(), globalHour: 8, oldestGlobalHour: NOW - 600_000 },
-  }));
-  assert.equal(hour.reason, 'global_hour_limit');
-  assert.equal(hour.until, NOW - 600_000 + 3_600_000);
-
-  // 未满 8 条不触发，进入会话判定；会话小时额度也缩放：6 → 1
-  const underHour = evaluateSend(job(), ctx({
-    warmupFactor: 0.2,
-    counts: { ...emptyCounts(), globalHour: 7, conversationHour: 0 },
-  }));
-  assert.equal(underHour.action, 'send');
-
-  // 日额度 120 → 24
-  const day = evaluateSend(job(), ctx({
-    warmupFactor: 0.2,
-    counts: { ...emptyCounts(), globalDay: 24, oldestGlobalDay: NOW - 3_600_000 },
-  }));
-  assert.equal(day.reason, 'global_day_limit');
-  assert.equal(day.until, NOW - 3_600_000 + 86_400_000);
-});
-
-test('会话窗口限额与最小间隔：回复用 replyMinIntervalMs，主动用 minIntervalMs', () => {
-  const convHour = evaluateSend(job(), ctx({
-    counts: { ...emptyCounts(), conversationHour: 6, oldestConversationHour: NOW - 100_000 },
-  }));
-  assert.equal(convHour.reason, 'conversation_hour_limit');
-  assert.equal(convHour.until, NOW - 100_000 + 3_600_000);
-
-  const convDay = evaluateSend(job(), ctx({
-    counts: { ...emptyCounts(), conversationDay: 20, oldestConversationDay: NOW - 100_000 },
-  }));
-  assert.equal(convDay.reason, 'conversation_day_limit');
-  assert.equal(convDay.until, NOW - 100_000 + 86_400_000);
-
-  // 群聊使用 group 限额（4/时、15/日）
-  const groupHour = evaluateSend(job({ conversationType: 'group' }), ctx({
-    counts: { ...emptyCounts(), conversationHour: 4, oldestConversationHour: NOW - 1000 },
-  }));
-  assert.equal(groupHour.reason, 'conversation_hour_limit');
-
-  const replyInterval = evaluateSend(job(), ctx({ lastSentToConversationAt: NOW - 2000 }));
-  assert.equal(replyInterval.reason, 'conversation_min_interval');
-  assert.equal(replyInterval.until, NOW - 2000 + 3000);
-
-  const replyIntervalOk = evaluateSend(job(), ctx({ lastSentToConversationAt: NOW - 3000 }));
-  assert.equal(replyIntervalOk.action, 'send');
-
-  const proactiveInterval = evaluateSend(
-    job(),
-    ctx({ latestInboundAt: NOW - 200_000, lastSentToConversationAt: NOW - 5000 }),
-  );
-  assert.equal(proactiveInterval.reason, 'conversation_min_interval');
-  assert.equal(proactiveInterval.until, NOW - 5000 + 25_000);
-});
-
-test('主动消息日限额：满额延迟，限额为 0 时拦截', () => {
-  const proactiveCtx = { latestInboundAt: NOW - 200_000 } as const;
-  const capped = evaluateSend(job(), ctx({
-    ...proactiveCtx,
-    counts: { ...emptyCounts(), proactiveDay: 50, oldestProactiveDay: NOW - 1000 },
-  }));
-  assert.equal(capped.reason, 'proactive_day_limit');
-  assert.equal(capped.until, NOW - 1000 + 86_400_000);
-
-  // 回复不受主动日限额约束（总额度另算，这里只验证 proactive 计数）
-  const replyIgnoresProactive = evaluateSend(job(), ctx({
-    counts: { ...emptyCounts(), proactiveDay: 50, oldestProactiveDay: NOW - 1000 },
-  }));
-  assert.equal(replyIgnoresProactive.action, 'send');
-
+test('发送不再受全局节奏、额度窗口、会话间隔与主动日限额约束', () => {
   const limits = getProfileLimits('cautious', TZ);
   limits.proactive.perDay = 0;
-  const disabled = evaluateSend(job(), ctx({ ...proactiveCtx, limits, counts: emptyCounts() }));
-  assert.equal(disabled.action, 'block');
-  assert.equal(disabled.reason, 'proactive_disabled');
+  const saturatedCounts: WindowCounts = {
+    ...emptyCounts(),
+    globalMinute: 99,
+    globalHour: 99,
+    globalDay: 999,
+    proactiveDay: 999,
+    conversationHour: 99,
+    conversationDay: 999,
+    oldestGlobalMinute: NOW - 1000,
+    oldestGlobalHour: NOW - 1000,
+    oldestGlobalDay: NOW - 1000,
+    oldestProactiveDay: NOW - 1000,
+    oldestConversationHour: NOW - 1000,
+    oldestConversationDay: NOW - 1000,
+  };
+  const loaded = ctx({
+    limits,
+    warmupFactor: 0.2,
+    paceUntil: NOW + 123_456,
+    lastSentToConversationAt: NOW - 1,
+    counts: saturatedCounts,
+  });
+  const reply = evaluateSend(job(), loaded);
+  assert.equal(reply.action, 'send');
+  assert.equal(reply.reason, 'reply');
+  const proactive = evaluateSend(job(), { ...loaded, latestInboundAt: NOW - 200_000 });
+  assert.equal(proactive.action, 'send');
+  assert.equal(proactive.reason, 'proactive');
+  const group = evaluateSend(job({ conversationType: 'group' }), loaded);
+  assert.equal(group.action, 'send');
 });
 
 test('buildWindowCounts：只统计窗口内记录，并给出各窗口最早时间', () => {

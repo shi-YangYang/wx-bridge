@@ -139,7 +139,7 @@ cargo check -p wx-native --manifest-path native-core/Cargo.toml
 
 ## 功能概览
 
-- 发送治理：限频、会话限额、回复窗口、免打扰、养号爬坡、拟人延迟、风控熔断、重试与未知结果保护。
+- 发送队列：Outbox 优先级队列全局单并发逐条串行发送（同优先级按入队顺序），保留回复有效期、免打扰、拟人延迟、失败退避重试与未知结果保护；不再按额度窗口或风控信号施加冷却。
 - 消息与联系人：入站去重、回声合并、媒体归档、备注名同步、分页联系人与群组/朋友圈/好友申请。
 - Agent：OpenAI-compatible / mock Provider，服务端会话、工具调用、多模态图片上下文、安全工具集。
 - 集成：Bot API、OneBot v11（HTTP / 正向与反向 WebSocket）、Webhook、SSE 实时事件。

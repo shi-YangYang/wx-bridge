@@ -18,7 +18,7 @@ import { ActivityChart, ActivityLegend, AnimatedCount, ErrorState, LoadingBlock,
 import { PageActions } from '@/components/PageChrome';
 import { BeButton, BeDrawer, BeInput, BePopconfirm, BeSpin, BeSwitch, BeTooltip } from '@/components/beui';
 
-const BUILTIN_RULES = ['逐条发送', '会话冷却', '风控暂停'];
+const BUILTIN_RULES = ['逐条发送（单并发）'];
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 function cloneProtection(value: ProtectionSettings): ProtectionSettings {

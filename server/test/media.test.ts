@@ -41,19 +41,17 @@ test('媒体外发：图片/文件校验、mock 发送、同媒体可再次排�
     const sent = (await ctx.api('GET', `/api/outbox/${item.id}`)).json().outbox;
     assert.equal(sent.status, 'sent');
     const outMessages = (await ctx.api('GET', `/api/messages?accountId=${account.id}&conversationId=wxid_media&direction=out`)).json().messages;
-    assert.equal(outMessages.length, 1);
-    assert.equal(outMessages[0].kind, 'image');
-    assert.equal(outMessages[0].content, '[图片] pic.png');
-    assert.equal(outMessages[0].mediaPath, realpathSync(img));
-    const outPreview = await ctx.api('GET', `/api/messages/${outMessages[0].id}/media`);
+    assert.equal(outMessages.length, 2);
+    const imageMessage = outMessages.find((message: { kind: string }) => message.kind === 'image');
+    assert.ok(imageMessage);
+    assert.equal(imageMessage.content, '[图片] pic.png');
+    assert.equal(imageMessage.mediaPath, realpathSync(img));
+    const outPreview = await ctx.api('GET', `/api/messages/${imageMessage.id}/media`);
     assert.equal(outPreview.statusCode, 200, outPreview.body);
     assert.equal(outPreview.headers['content-type'], 'image/png');
     assert.equal(Buffer.from(outPreview.rawPayload).subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), true);
-    ctx.clock.advance(15_000);
-    await tick(ctx);
     assert.equal((await ctx.api('GET', `/api/outbox/${item.meta.captionOutboxId}`)).json().outbox.status, 'sent');
-    const withCaption = (await ctx.api('GET', `/api/messages?accountId=${account.id}&conversationId=wxid_media&direction=out`)).json().messages;
-    assert.equal(withCaption.some((m: { kind: string; content: string }) => m.kind === 'text' && m.content === '看这张图'), true);
+    assert.equal(outMessages.some((m: { kind: string; content: string }) => m.kind === 'text' && m.content === '看这张图'), true);
 
     const duplicate = await send({ conversationId: 'wxid_media', kind: 'image', mediaPath: img, text: '换个说明' });
     assert.equal(duplicate.statusCode, 202, duplicate.body);

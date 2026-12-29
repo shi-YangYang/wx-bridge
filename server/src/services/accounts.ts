@@ -49,7 +49,7 @@ export interface RiskReportInput {
   source: string;
 }
 
-/** 账号状态机与风控熔断的唯一归属地。 */
+/** 账号状态机与风控审计的唯一归属地；风控信号不再自动暂停账号。 */
 export class AccountService {
   constructor(
     private readonly db: Db,
@@ -230,7 +230,7 @@ export class AccountService {
     const wasRisk = account.status === 'risk_paused';
     const now = this.clock.now();
     const status = online && account.enabled && account.adapterOnline ? 'online' : 'offline';
-    this.db.prepare("UPDATE accounts SET status = ?, risk_until = NULL, risk_reason = NULL, updated_at = ? WHERE id = ?")
+    this.db.prepare("UPDATE accounts SET status = ?, risk_until = NULL, risk_reason = NULL, pace_until = 0, updated_at = ? WHERE id = ?")
       .run(status, now, id);
     this.recordEvent(id, mode === 'auto' ? 'auto_resumed' : 'manual_resumed', 'info', wasRisk ? '风控暂停结束，恢复发送' : '手动恢复发送');
     const updated = this.get(id);
@@ -251,54 +251,29 @@ export class AccountService {
     return updated;
   }
 
-  listRiskDue(now: number): Account[] {
-    const rows = this.db.prepare("SELECT * FROM accounts WHERE status = 'risk_paused' AND risk_until IS NOT NULL AND risk_until <= ?")
-      .all(now) as Row[];
+  /** 风控暂停冷却已停用：返回历史遗留的 risk_paused 账号，由调度器在下一次 tick 前立即恢复。 */
+  listRiskDue(_now: number): Account[] {
+    const rows = this.db.prepare("SELECT * FROM accounts WHERE status = 'risk_paused'").all() as Row[];
     return rows.map(mapAccount);
   }
 
-  /** 风控信号或发送返回 risk → 熔断暂停（指数升级，7 天无风控重置计数）。 */
+  /** 记录风控信号用于审计、界面展示与 Webhook 通知；不暂停账号、不计冷却等级。 */
   reportRisk(id: string, input: RiskReportInput): Account {
     const account = this.get(id);
-    const now = this.clock.now();
-    // 同一故障窗口内的重复信号去重：账号已处于风控暂停，且距上次计数不超过 10 秒
-    // （例如第三方 Native API 同时通过 SSE risk 事件与发送错误返回 risk，或一次故障被重复上报）。
-    if (account.status === 'risk_paused' && account.lastRiskAt !== null && now >= account.lastRiskAt && now - account.lastRiskAt <= 10_000) {
-      return account;
-    }
-    const limits = effectiveLimits(account, this.config.timezone);
-    const { baseMs, factor, maxMs, resetAfterMs } = limits.pause;
-    let strikes = account.riskStrikes;
-    if (account.lastRiskAt !== null && now - account.lastRiskAt > resetAfterMs) strikes = 0;
-    strikes += 1;
-    const duration = Math.min(Math.round(baseMs * Math.pow(factor, strikes - 1)), maxMs);
-    const pauseUntil = now + duration;
-    this.db.prepare(`
-      UPDATE accounts SET status = 'risk_paused', risk_strikes = ?, risk_reason = ?, risk_until = ?, last_risk_at = ?, updated_at = ?
-      WHERE id = ?
-    `).run(strikes, input.type, pauseUntil, now, now, id);
-    const updated = this.get(id);
     const message = input.message ?? `收到风控信号：${input.type}`;
-    this.recordEvent(id, 'risk_triggered', 'critical', message, {
+    this.recordEvent(id, 'risk_signal', 'warning', message, {
       signalType: input.type,
       source: input.source,
-      strikes,
-      pauseUntil,
-      durationMs: duration,
     });
-    this.events.emit('account', { account: this.publicView(updated) });
     this.events.emit('risk', {
       action: 'triggered',
       accountId: id,
-      accountName: updated.name,
+      accountName: account.name,
       signalType: input.type,
       source: input.source,
-      strikes,
-      pauseUntil,
-      durationMs: duration,
       message,
     });
-    return updated;
+    return account;
   }
 
   /**
