@@ -1066,3 +1066,94 @@ test('Agent 上下文容量：工具结果进入模型前按预算截断，落�
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('Agent 步数上限：0 表示无上限，可连续超过旧 12 步限制后完成', async () => {
+  let calls = 0;
+  const server = createServer((request, response) => {
+    request.resume();
+    request.on('end', () => {
+      calls += 1;
+      response.writeHead(200, { 'content-type': 'application/json' });
+      if (calls <= 13) {
+        response.end(JSON.stringify({
+          choices: [{
+            message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [{
+                id: `call_${calls}`,
+                type: 'function',
+                function: {
+                  name: 'wx_remember',
+                  arguments: JSON.stringify({ key: `loop_${calls}`, content: `第 ${calls} 步` }),
+                },
+              }],
+            },
+          }],
+        }));
+      } else {
+        response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '循环结束' } }] }));
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as AddressInfo).port;
+  const ctx = await createTestApp({
+    overrides: {
+      agentEnabled: true,
+      agentProvider: 'openai',
+      agentBaseUrl: `http://127.0.0.1:${port}`,
+      agentApiKey: 'ctx-step-limit-key',
+      agentModel: 'test-model',
+      agentMaxRetries: 0,
+    },
+  });
+  try {
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    const settings = await ctx.api('PUT', '/api/agent/settings', { maxSteps: 0 });
+    assert.equal(settings.statusCode, 200, settings.body);
+    assert.equal(settings.json().maxSteps, 0);
+    const result = await ctx.bridge.agent.chat({
+      accountId: account.id,
+      conversationId: 'wxid_unlimited_steps',
+      senderId: 'wxid_unlimited_steps',
+      text: '无限步数测试',
+      deliver: false,
+    });
+    assert.equal(result.reply, '循环结束');
+    assert.equal(result.steps, 14);
+    assert.equal(result.toolCalls.length, 13);
+    assert.equal(calls, 14);
+  } finally {
+    await ctx.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Agent 上下文容量：0 表示无上限，不压缩、不截断、不生成摘要', async () => {
+  const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
+  try {
+    const internal = ctx.bridge.agent as unknown as {
+      buildContext: (system: string, history: LlmMessage[], budget: number) => LlmMessage[];
+    };
+    const huge = '长'.repeat(1_200_000);
+    const history: LlmMessage[] = [
+      { role: 'user', content: `历史-${huge}` },
+      { role: 'assistant', content: `答复-${huge}` },
+      { role: 'user', content: '当前消息' },
+    ];
+    const out = internal.buildContext('完整系统提示', history, 0);
+    assert.equal(out.length, 4);
+    assert.equal(out[0].content, '完整系统提示');
+    assert.equal(out[1].content, history[0].content);
+    assert.equal(out[2].content, history[1].content);
+    assert.equal(out[3].content, '当前消息');
+    assert.equal(out.some((message) => typeof message.content === 'string' && message.content.includes('较早对话压缩摘要')), false);
+    const unlimited = await ctx.api('PUT', '/api/agent/settings', { contextMaxChars: 0 });
+    assert.equal(unlimited.statusCode, 200, unlimited.body);
+    const internalLimit = ctx.bridge.agent as unknown as { contextToolResultLimit: (system: string) => number };
+    assert.equal(internalLimit.contextToolResultLimit('完整系统提示'), Number.POSITIVE_INFINITY);
+  } finally {
+    await ctx.close();
+  }
+});

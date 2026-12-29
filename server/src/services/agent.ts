@@ -197,6 +197,13 @@ function contextBudgetParts(systemContent: string, budgetChars: number, maxSteps
   remaining: number;
   toolResultCap: number;
 } {
+  if (budgetChars <= 0) {
+    return {
+      systemMessage: { role: 'system', content: systemContent },
+      remaining: Number.POSITIVE_INFINITY,
+      toolResultCap: Number.POSITIVE_INFINITY,
+    };
+  }
   const budget = Math.max(1000, Math.floor(budgetChars));
   const attachmentReserve = budget >= 8400 ? 4 * 1600 : Math.max(0, budget - 2000);
   const usable = budget - attachmentReserve;
@@ -204,7 +211,8 @@ function contextBudgetParts(systemContent: string, budgetChars: number, maxSteps
   const systemMessage: LlmMessage = { role: 'system', content: clampContextString(systemContent, systemCap) };
   const remaining = Math.max(300, usable - estimateContextMessageChars(systemMessage));
   const available = Math.max(600, remaining - 200);
-  const toolResultCap = Math.max(500, Math.min(3000, Math.floor((available * 0.26) / Math.max(1, maxSteps))));
+  const stepDivisor = maxSteps > 0 ? maxSteps : 12;
+  const toolResultCap = Math.max(500, Math.min(3000, Math.floor((available * 0.26) / stepDivisor)));
   return { systemMessage, remaining, toolResultCap };
 }
 
@@ -458,17 +466,17 @@ export class AgentService {
     const temperatureRaw = Number(this.readSetting('agent.temperature'));
     const temperature = Number.isFinite(temperatureRaw) && temperatureRaw >= 0 && temperatureRaw <= 2 ? temperatureRaw : 0.7;
     const maxStepsRaw = Number(this.readSetting('agent.max_steps'));
-    const maxSteps = Number.isFinite(maxStepsRaw) && maxStepsRaw >= 1
-      ? Math.min(12, Math.max(1, Math.round(maxStepsRaw)))
-      : Math.min(12, Math.max(1, this.deps.config.agentMaxSteps));
+    const maxSteps = Number.isFinite(maxStepsRaw) && maxStepsRaw >= 0
+      ? Math.min(200, Math.max(0, Math.round(maxStepsRaw)))
+      : Math.min(200, Math.max(0, Math.round(this.deps.config.agentMaxSteps)));
     const historyRaw = Number(this.readSetting('agent.history_limit'));
     const historyLimit = Number.isFinite(historyRaw) && historyRaw >= 2
       ? Math.min(200, Math.max(2, Math.round(historyRaw)))
       : Math.min(200, Math.max(2, this.deps.config.agentHistoryLimit));
     const contextMaxCharsRaw = Number(this.readSetting('agent.context_max_chars'));
-    const contextMaxChars = Number.isFinite(contextMaxCharsRaw) && contextMaxCharsRaw >= 4000
-      ? Math.min(200_000, Math.max(4000, Math.round(contextMaxCharsRaw)))
-      : Math.min(200_000, Math.max(4000, this.deps.config.agentContextMaxChars));
+    const contextMaxChars = Number.isFinite(contextMaxCharsRaw) && contextMaxCharsRaw >= 0
+      ? Math.min(1_000_000, Math.max(0, Math.round(contextMaxCharsRaw)))
+      : Math.min(1_000_000, Math.max(0, Math.round(this.deps.config.agentContextMaxChars)));
     const model = (this.readSetting('agent.model') || '').trim() || this.deps.config.agentModel;
     const reasoningEffort = (this.readSetting('agent.reasoning_effort') || '').trim();
     const maxTokensRaw = Number(this.readSetting('agent.max_tokens'));
@@ -1233,6 +1241,8 @@ export class AgentService {
    * 单条超大消息先截断；摘要、历史与为运行期图片/工具结果预留的空间共同受 contextMaxChars 约束。
    */
   private buildContext(systemContent: string, history: LlmMessage[], budgetChars: number): LlmMessage[] {
+    // 0 表示不限制上下文容量：保留完整系统提示、历史消息与原始工具结果。
+    if (budgetChars <= 0) return [{ role: 'system', content: systemContent }, ...history];
     const settings = this.getSettings();
     const { systemMessage, remaining } = contextBudgetParts(systemContent, budgetChars, settings.maxSteps);
     if (history.length === 0) return [systemMessage];
@@ -1739,7 +1749,9 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
             ? lastUserMessage.content.length
             : llmMessageText(lastUserMessage.content).length,
         );
-        const fittedCurrentText = clampContextString(currentText, currentTextBudget);
+        const fittedCurrentText = runSettings.contextMaxChars <= 0
+          ? currentText
+          : clampContextString(currentText, currentTextBudget);
         if (currentImageParts.length > 0 || oldImageParts.length > 0) {
           const content: LlmContentPart[] = [{ type: 'text', text: fittedCurrentText || '请查看图片或附件' }];
           content.push(...currentImageParts);
@@ -1765,7 +1777,7 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
         messageId: runRow.message_id,
       };
       let finalReply: string | null = null;
-      for (let step = 1; step <= runSettings.maxSteps; step += 1) {
+      for (let step = 1; runSettings.maxSteps === 0 || step <= runSettings.maxSteps; step += 1) {
         steps = step;
         this.assertRunActive(runId);
         const completion = await this.completeWithRetry({

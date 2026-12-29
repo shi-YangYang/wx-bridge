@@ -87,6 +87,15 @@ function positiveInt(value: string | undefined, fallback: number, name: string):
   return parsed;
 }
 
+function boundedInt(value: string | undefined, fallback: number, name: string, min: number, max: number): number {
+  if (value === undefined || value === '') return fallback;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+    throw new Error(`${name} must be an integer between ${min} and ${max}, got "${value}"`);
+  }
+  return parsed;
+}
+
 function wsUrls(value: string | undefined): string[] {
   if (value === undefined || value.trim() === '') return [];
   const urls = value.split(',').map((item) => item.trim()).filter(Boolean);
@@ -210,14 +219,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     agentApiKey,
     agentHeaders,
     agentModel: (env.WX_BRIDGE_AGENT_MODEL || 'deepseek-chat').trim(),
-    agentMaxSteps: positiveInt(env.WX_BRIDGE_AGENT_MAX_STEPS, 6, 'WX_BRIDGE_AGENT_MAX_STEPS'),
+    agentMaxSteps: boundedInt(env.WX_BRIDGE_AGENT_MAX_STEPS, 6, 'WX_BRIDGE_AGENT_MAX_STEPS', 0, 200),
     agentMaxRetries,
     agentTimeoutMs: positiveInt(env.WX_BRIDGE_AGENT_TIMEOUT_MS, 60000, 'WX_BRIDGE_AGENT_TIMEOUT_MS'),
     agentWorkspace,
     agentTools: list(env.WX_BRIDGE_AGENT_TOOLS),
     agentAllowedWxids: list(env.WX_BRIDGE_AGENT_ALLOWED_WXIDS),
     agentHistoryLimit: positiveInt(env.WX_BRIDGE_AGENT_HISTORY_LIMIT, 30, 'WX_BRIDGE_AGENT_HISTORY_LIMIT'),
-    agentContextMaxChars: positiveInt(env.WX_BRIDGE_AGENT_CONTEXT_MAX_CHARS, 20000, 'WX_BRIDGE_AGENT_CONTEXT_MAX_CHARS'),
+    agentContextMaxChars: boundedInt(env.WX_BRIDGE_AGENT_CONTEXT_MAX_CHARS, 20000, 'WX_BRIDGE_AGENT_CONTEXT_MAX_CHARS', 0, 1_000_000),
     agentSystemPrompt: env.WX_BRIDGE_AGENT_SYSTEM_PROMPT?.trim() || undefined,
     mediaDir,
     mediaMaxBytes: positiveInt(env.WX_BRIDGE_MEDIA_MAX_BYTES, 25 * 1024 * 1024, 'WX_BRIDGE_MEDIA_MAX_BYTES'),

@@ -313,15 +313,15 @@ function AgentSettingsContent() {
                       <BeText as="label" strong>最大工具调用步数</BeText>
                       <BeInputNumber
                         value={form.maxSteps}
-                        min={1}
-                        max={12}
+                        min={0}
+                        max={200}
                         step={1}
                         precision={0}
                         disabled={settingsMutation.isPending}
                         onChange={(value) => { if (typeof value === 'number') setForm((current) => ({ ...current, maxSteps: value })); }}
                         style={{ width: '100%' }}
                       />
-                      <BeText as="span" className="wb-form-hint">1–12，单次运行上限</BeText>
+                      <BeText as="span" className="wb-form-hint">0–200，0 表示无上限</BeText>
                     </BeStack>
                     <BeStack className="wb-agent-param-item" gap={6}>
                       <BeText as="label" strong>历史消息条数</BeText>
@@ -341,15 +341,15 @@ function AgentSettingsContent() {
                       <BeText as="label" strong>上下文容量上限（字符）</BeText>
                       <BeInputNumber
                         value={form.contextMaxChars}
-                        min={4000}
-                        max={200000}
+                        min={0}
+                        max={1000000}
                         step={1000}
                         precision={0}
                         disabled={settingsMutation.isPending}
                         onChange={(value) => { if (typeof value === 'number') setForm((current) => ({ ...current, contextMaxChars: value })); }}
                         style={{ width: '100%' }}
                       />
-                      <BeText as="span" className="wb-form-hint">4000–200000，超出预算的早期历史会压缩为摘要并截断超长内容</BeText>
+                      <BeText as="span" className="wb-form-hint">0–1000000，0 表示无上限；有限值下超出预算会压缩为摘要并截断超长内容</BeText>
                     </BeStack>
                     <BeStack className="wb-agent-param-item" gap={6}>
                       <BeText as="label" strong>最大输出 Token</BeText>
