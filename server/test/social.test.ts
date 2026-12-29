@@ -125,11 +125,22 @@ test('好友申请：同意透传版本/隐私/幂等；拒绝与取消明确为
     assert.equal(acceptCall?.body.payload.idempotencyKey, 'accept-key-1');
     const countBeforeReplay = calls.length;
     const replay = await ctx.api('POST', '/api/friend-requests/req_in/accept', {
-      accountId, expectedVersion: 'v1', idempotencyKey: 'accept-key-1',
+      accountId, expectedVersion: 'v1', chatsOnly: true, hideMyPosts: true, idempotencyKey: 'accept-key-1',
     });
     assert.equal(replay.statusCode, 200, replay.body);
     assert.equal(replay.json().replayed, true);
     assert.equal(calls.length, countBeforeReplay);
+    const omittedOptional = await ctx.api('POST', '/api/friend-requests/req_in/accept', {
+      accountId, expectedVersion: 'v1', idempotencyKey: 'accept-key-1',
+    });
+    assert.equal(omittedOptional.statusCode, 409, omittedOptional.body);
+    assert.equal(omittedOptional.json().error.code, 'idempotency_conflict');
+    const changedOptional = await ctx.api('POST', '/api/friend-requests/req_in/accept', {
+      accountId, expectedVersion: 'v1', chatsOnly: true, hideMyPosts: false, idempotencyKey: 'accept-key-1',
+    });
+    assert.equal(changedOptional.statusCode, 409, changedOptional.body);
+    assert.equal(changedOptional.json().error.code, 'idempotency_conflict');
+    assert.equal(calls.length, countBeforeReplay, '幂等冲突不能再次调用 sidecar');
 
     const reject = await ctx.api('POST', '/api/friend-requests/req_in/reject', { accountId, expectedVersion: 'v1' });
     assert.equal(reject.statusCode, 200, reject.body);
@@ -210,6 +221,7 @@ test('好友拒绝：补丁原生内核真实远端提交成功持久化 remote_
     const callsBeforeRetry = rejectCalls;
     const retry = await ctx.api('POST', '/api/friend-requests/req-timeout/reject', { accountId, expectedVersion: 'v2', idempotencyKey: 'reject-timeout-1' });
     assert.equal(retry.statusCode, 409, retry.body);
+    assert.equal(retry.json().error.details.status, 'unknown');
     assert.equal(rejectCalls, callsBeforeRetry);
     const unknownAction = await ctx.api('GET', `/api/social/actions/${timedOut.json().error.details.actionId}?accountId=${accountId}`);
     assert.equal(unknownAction.json().action.status, 'unknown');

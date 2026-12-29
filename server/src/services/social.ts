@@ -84,8 +84,35 @@ function parseJson<T>(value: unknown, fallback: T): T {
   }
 }
 
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map((item) => stableJson(item)).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const entries = Object.keys(record)
+      .filter((key) => record[key] !== undefined)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableJson(record[key])}`);
+    return `{${entries.join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+function sameStoredRequest(storedJson: string, payload: Record<string, unknown>): boolean {
+  try {
+    const stored = JSON.parse(storedJson) as unknown;
+    if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return false;
+    const storedRecord = { ...(stored as Record<string, unknown>) };
+    const current = { ...payload };
+    delete storedRecord.idempotencyKey;
+    delete current.idempotencyKey;
+    return stableJson(storedRecord) === stableJson(current);
+  } catch {
+    return false;
+  }
+}
+
 function isUncertainCode(code: string): boolean {
-  return code === 'timeout' || code === 'transient' || code === 'outcome_unknown'
+  return code === 'timeout' || code === 'transient' || code === 'unknown' || code === 'outcome_unknown'
     || code.endsWith('_uncertain') || code.endsWith('_unknown')
     || code.includes('idempotency_conflict');
 }
@@ -336,10 +363,17 @@ export class SocialService {
     const actionId = newId('soc');
     const supportsIdem = IDEMPOTENT_ACTION_KEYS.has(`${domain}:${action}`);
     const idempotencyKey = providedKey ?? (supportsIdem ? actionId : null);
+    const targetId = this.targetId(domain, action, payload);
     if (providedKey) {
       const existing = this.db.prepare('SELECT * FROM social_actions WHERE account_id = ? AND idempotency_key = ?')
         .get(account.id, providedKey) as unknown as ActionRow | undefined;
       if (existing) {
+        if (existing.domain !== domain || existing.action !== action
+          || (existing.target_id ?? null) !== targetId || !sameStoredRequest(existing.request_json, payload)) {
+          throw conflict('idempotency_conflict', '同一幂等键已用于不同的操作、目标或请求内容', {
+            actionId: existing.id, status: existing.status,
+          });
+        }
         if (existing.status === 'completed') {
           return { ...(parseJson<Record<string, unknown>>(existing.result_json, {})), actionId: existing.id, replayed: true };
         }
@@ -363,7 +397,7 @@ export class SocialService {
     `).run(
       actionId, account.id, domain, action, idempotencyKey,
       JSON.stringify(callPayload).slice(0, 200_000),
-      this.targetId(domain, action, payload), now, now,
+      targetId, now, now,
     );
     try {
       const result = await this.call(account, domain, action, callPayload);
@@ -399,22 +433,37 @@ export class SocialService {
     const now = this.clock.now();
     const actionId = newId('soc');
     const idempotencyKey = providedKey ?? actionId;
+    const targetId = requestId;
     if (providedKey) {
       const existing = this.db.prepare('SELECT * FROM social_actions WHERE account_id = ? AND idempotency_key = ?')
         .get(account.id, providedKey) as unknown as ActionRow | undefined;
       if (existing) {
+        if (existing.domain !== 'friend-requests' || existing.action !== action
+          || (existing.target_id ?? null) !== targetId || !sameStoredRequest(existing.request_json, payload)) {
+          throw conflict('idempotency_conflict', '同一幂等键已用于不同的操作、目标或请求内容', {
+            actionId: existing.id, status: existing.status,
+          });
+        }
         if (existing.status === 'completed') {
           return { ...(parseJson<Record<string, unknown>>(existing.result_json, {})), actionId: existing.id, replayed: true };
         }
-        throw new AppError(409, existing.error_code || 'action_in_progress', existing.error_message || '同一幂等键的操作尚未完成', {
-          actionId: existing.id, status: existing.status,
+        if (existing.status === 'unknown') {
+          throw new AppError(409, existing.error_code || 'outcome_unknown', existing.error_message || '上次操作结果未知，请先核对原生内核状态后再决定是否重试', {
+            actionId: existing.id, status: 'unknown', outcomeUnknown: true,
+          });
+        }
+        if (existing.status === 'pending') {
+          throw conflict('action_in_progress', '同一幂等键的操作仍在处理中', { actionId: existing.id });
+        }
+        throw new AppError(409, existing.error_code || 'action_failed', existing.error_message || '同一幂等键的上次操作失败', {
+          actionId: existing.id, status: 'failed',
         });
       }
     }
     this.db.prepare(`
       INSERT INTO social_actions (id, account_id, domain, action, idempotency_key, status, request_json, target_id, created_at, updated_at)
       VALUES (?, ?, 'friend-requests', ?, ?, 'pending', ?, ?, ?, ?)
-    `).run(actionId, account.id, action, idempotencyKey, JSON.stringify(payload), requestId, now, now);
+    `).run(actionId, account.id, action, idempotencyKey, JSON.stringify(payload), targetId, now, now);
     try {
       const result = await this.call(account, 'friend-requests', action, { ...payload, idempotencyKey });
       const peerId = typeof (result as any).peerId === 'string' ? (result as any).peerId : null;
