@@ -727,7 +727,7 @@ export class LocalLoginService {
       // 登出或禁用后适配器可能已被移除；sidecar 就绪后重建连接，避免出现“登录成功但账号仍离线”。
       if (this.hooks.restartAdapter) this.hooks.restartAdapter(job.accountId);
       else this.hooks.reconnectAdapter?.(job.accountId);
-      const online = await this.waitManagedAccountOnline(job.accountId);
+      const online = await this.waitManagedAccountOnline(job);
       if (job.cancelled) return;
       job.state = online
         ? { ...job.state, status: 'success', message: '登录成功', authenticated: true, qrReady: false, finishedAt: Date.now() }
@@ -739,9 +739,11 @@ export class LocalLoginService {
     }
   }
 
-  private async waitManagedAccountOnline(accountId: string, timeoutMs = 10_000): Promise<boolean> {
+  private async waitManagedAccountOnline(job: LoginJob, timeoutMs = 10_000): Promise<boolean> {
     const end = Date.now() + timeoutMs;
     while (Date.now() < end) {
+      if (job.cancelled || job.state.status === 'cancelled') return false;
+      const accountId = job.accountId;
       const connected = this.hooks.isAdapterConnected ? this.hooks.isAdapterConnected(accountId) : true;
       const status = this.accounts.find(accountId)?.status;
       // 暂停/风控暂停的账号重新登录后仍保持暂停状态，但登录流程本身已经完成。

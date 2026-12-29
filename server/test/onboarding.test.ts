@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -47,13 +47,14 @@ if (cmd === 'auth' && args[2] === 'login') {
   return script;
 }
 
-function writeFakeSidecar(dir: string): string {
+function writeFakeSidecar(dir: string, options: { hangEvents?: boolean } = {}): string {
   const script = path.join(dir, 'fake-sidecar.mjs');
   writeFileSync(script, `import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-fs.appendFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'sidecar-starts.log'), 'start\\n');
+const here = path.dirname(fileURLToPath(import.meta.url));
+fs.appendFileSync(path.join(here, 'sidecar-starts.log'), 'start\\n');
 const args = process.argv.slice(2);
 const val = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : ''; };
 const port = Number(val('--port'));
@@ -61,17 +62,26 @@ const key = fs.readFileSync(val('--api-key-file'), 'utf8').trim();
 const server = http.createServer((req, res) => {
   if (req.headers.authorization !== 'Bearer ' + key) { res.writeHead(401); res.end(); return; }
   if (req.url === '/health') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true, version: 1, driver: 'fake', account: { wxid: 'wxid_fake_multi', nickname: '多账号' } })); return; }
-  if (req.url === '/events') { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(': connected\\n\\n'); return; }
+  if (req.url === '/events') {
+    if (${options.hangEvents === true ? 'true' : 'false'}) return;
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(': connected\\n\\n');
+    return;
+  }
   res.writeHead(404); res.end();
 });
 server.listen(port, '127.0.0.1');
-const stop = () => { server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 150).unref(); };
+const stop = () => {
+  fs.appendFileSync(path.join(here, 'sidecar-stops.log'), 'stop\\n');
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 150).unref();
+};
 process.on('SIGINT', stop); process.on('SIGTERM', stop);
 `);
   return script;
 }
 
-async function prepareLocalEnv() {
+async function prepareLocalEnv(options: { hangSidecarEvents?: boolean } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'wxbridge-local-multi-'));
   const tokenFile = path.join(dir, 'agent.token');
   writeFileSync(tokenFile, 'fake-agent-token\n');
@@ -81,7 +91,7 @@ async function prepareLocalEnv() {
   const fs = await import('node:fs');
   fs.mkdirSync(scriptDir, { recursive: true });
   const localWxBin = writeFakeWx(scriptDir, flagFile, logFile);
-  const localSidecarScript = writeFakeSidecar(scriptDir);
+  const localSidecarScript = writeFakeSidecar(scriptDir, { hangEvents: options.hangSidecarEvents === true });
   return { dir, tokenFile, flagFile, logFile, localWxBin, localSidecarScript };
 }
 
@@ -559,6 +569,142 @@ test('在线 managed 账号停用会停止 sidecar，启用后重新启动', asy
     const enabled = await ctx.api('POST', `/api/accounts/${account.id}/enable`);
     assert.equal(enabled.statusCode, 200, enabled.body);
     await waitFor(() => readStarts() === 2, 3000);
+  } finally {
+    await ctx.close();
+    rmSync(env.dir, { recursive: true, force: true });
+  }
+});
+
+test('本机账号注册持久化失败会回滚账号与密钥文件，API 不返回成功', async () => {
+  const env = await prepareLocalEnv();
+  const ctx = await createTestApp({
+    overrides: {
+      localSidecarUrl: undefined,
+      localSidecarApiKey: 'local-sidecar-test-key',
+      localWxBin: env.localWxBin,
+      localAgentUrl: 'http://127.0.0.1:19990',
+      localAgentTokenFile: env.tokenFile,
+      localSidecarScript: env.localSidecarScript,
+      localPython: process.execPath,
+      localCliEntry: process.execPath,
+    },
+  });
+  try {
+    const registryPath = path.join(ctx.dataDir, 'local-accounts.json');
+    mkdirSync(registryPath, { recursive: true });
+    const failed = await ctx.api('POST', '/api/accounts', { name: '注册失败回滚号' });
+    assert.equal(failed.statusCode, 500, failed.body);
+    assert.equal(failed.json().error.code, 'internal_error');
+    const accounts = (await ctx.api('GET', '/api/accounts')).json().accounts;
+    assert.equal(accounts.length, 0, '注册失败后不能留下账号');
+    const keyDir = path.join(ctx.dataDir, 'local-accounts');
+    const keyFiles = readdirSync(keyDir).filter((name) => name.endsWith('.key'));
+    assert.deepEqual(keyFiles, [], '注册失败后应删除已写入的 sidecar 密钥文件');
+    const onboarding = (await ctx.api('GET', '/api/onboarding')).json();
+    assert.deepEqual(onboarding.local.accountIds, []);
+    // 解除持久化故障后再次注册应成功，且失败账号不会残留在内存注册表中被一起写盘。
+    rmSync(registryPath, { recursive: true, force: true });
+    const retried = await ctx.api('POST', '/api/accounts', { name: '注册重试号' });
+    assert.equal(retried.statusCode, 201, retried.body);
+    const retriedId = retried.json().account.id as string;
+    const registry = JSON.parse(readFileSync(registryPath, 'utf8')) as Record<string, unknown>;
+    assert.deepEqual(Object.keys(registry), [retriedId]);
+    assert.equal(readdirSync(keyDir).filter((name) => name.endsWith('.key')).length, 1);
+  } finally {
+    await ctx.close();
+    rmSync(env.dir, { recursive: true, force: true });
+  }
+});
+
+test('并发两次扫码登录只启动一个 wx 登录子进程', async () => {
+  const env = await prepareLocalEnv();
+  const ctx = await createTestApp({
+    overrides: {
+      localSidecarUrl: undefined,
+      localSidecarApiKey: 'local-sidecar-test-key',
+      localWxBin: env.localWxBin,
+      localAgentUrl: 'http://127.0.0.1:19990',
+      localAgentTokenFile: env.tokenFile,
+      localSidecarScript: env.localSidecarScript,
+      localPython: process.execPath,
+      localCliEntry: process.execPath,
+    },
+  });
+  try {
+    const created = await ctx.api('POST', '/api/accounts', { name: '并发登录号' });
+    assert.equal(created.statusCode, 201, created.body);
+    const accountId = created.json().account.id as string;
+    const [first, second] = await Promise.all([
+      ctx.api('POST', '/api/onboarding/login', { accountId, forceQr: true }),
+      ctx.api('POST', '/api/onboarding/login', { accountId, forceQr: true }),
+    ]);
+    assert.equal(first.statusCode, 200, first.body);
+    assert.equal(second.statusCode, 200, second.body);
+    await waitFor(async () => {
+      const login = (await ctx.api('GET', `/api/onboarding/login?accountId=${accountId}`)).json().login;
+      return login.status === 'waiting' && login.qrReady ? login : null;
+    }, 6000);
+    const loginCalls = readFileSync(env.logFile, 'utf8')
+      .split('\n')
+      .filter((line) => /auth login/.test(line));
+    assert.equal(loginCalls.length, 1, '并发 start 只能拉起一个登录子进程');
+    const cancelled = await ctx.api('DELETE', `/api/onboarding/login?accountId=${accountId}`);
+    assert.equal(cancelled.statusCode, 200, cancelled.body);
+  } finally {
+    await ctx.close();
+    rmSync(env.dir, { recursive: true, force: true });
+  }
+});
+
+test('登录激活阶段取消会停止已启动的 sidecar 并回滚 autoStart', async () => {
+  const env = await prepareLocalEnv({ hangSidecarEvents: true });
+  const ctx = await createTestApp({
+    overrides: {
+      localSidecarUrl: undefined,
+      localSidecarApiKey: 'local-sidecar-test-key',
+      localWxBin: env.localWxBin,
+      localAgentUrl: 'http://127.0.0.1:19990',
+      localAgentTokenFile: env.tokenFile,
+      localSidecarScript: env.localSidecarScript,
+      localPython: process.execPath,
+      localCliEntry: process.execPath,
+    },
+  });
+  try {
+    const created = await ctx.api('POST', '/api/accounts', { name: '激活取消号' });
+    assert.equal(created.statusCode, 201, created.body);
+    const accountId = created.json().account.id as string;
+    const started = await ctx.api('POST', '/api/onboarding/login', { accountId, forceQr: true });
+    assert.equal(started.statusCode, 200, started.body);
+    await waitFor(async () => {
+      const login = (await ctx.api('GET', `/api/onboarding/login?accountId=${accountId}`)).json().login;
+      return login.status === 'waiting' && login.qrReady ? login : null;
+    }, 6000);
+    writeFileSync(env.flagFile, 'ok');
+    const registryPath = path.join(ctx.dataDir, 'local-accounts.json');
+    const entry = await waitFor(() => {
+      const parsed = JSON.parse(readFileSync(registryPath, 'utf8')) as Record<string, { autoStart?: boolean; port: number; alias: string }>;
+      return parsed[accountId]?.autoStart === true ? parsed[accountId] : null;
+    }, 8000);
+    const startLog = path.join(env.dir, 'scripts', 'sidecar-starts.log');
+    assert.match(readFileSync(startLog, 'utf8'), /start/);
+    assert.equal(existsSync(path.join(env.dir, 'scripts', 'sidecar-stops.log')), false);
+
+    const cancelled = await ctx.api('DELETE', `/api/onboarding/login?accountId=${accountId}`);
+    assert.equal(cancelled.statusCode, 200, cancelled.body);
+    assert.equal(cancelled.json().login.status, 'cancelled');
+    const registryAfter = JSON.parse(readFileSync(registryPath, 'utf8')) as Record<string, { autoStart?: boolean }>;
+    assert.equal(registryAfter[accountId].autoStart, false, '取消激活应恢复 autoStart=false');
+    const stopLog = path.join(env.dir, 'scripts', 'sidecar-stops.log');
+    await waitFor(() => existsSync(stopLog) && readFileSync(stopLog, 'utf8').includes('stop'), 4000);
+    await waitFor(async () => {
+      try {
+        const response = await fetch(`http://127.0.0.1:${entry.port}/health`);
+        return response.status !== 200;
+      } catch {
+        return true;
+      }
+    }, 4000);
   } finally {
     await ctx.close();
     rmSync(env.dir, { recursive: true, force: true });
