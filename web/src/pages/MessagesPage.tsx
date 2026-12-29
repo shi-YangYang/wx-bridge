@@ -454,9 +454,6 @@ function MessagesContent({ accountId, accountName, accountEnabled }: { accountId
     && (conversationRuns.some((run) => run.status === 'queued' || run.status === 'running')
       || replyingConversations.has(selectedConversation)),
   );
-  const latestMessageAt = messages.length > 0 ? messages[messages.length - 1].createdAt : 0;
-  const latestPendingAt = pending.length > 0 ? pending[pending.length - 1].createdAt : 0;
-  const latestActivityAt = Math.max(latestMessageAt, latestPendingAt);
   const failedOutbox = useMemo(
     () => (outboxQuery.data?.items ?? [])
       .filter((item) => (
@@ -467,15 +464,11 @@ function MessagesContent({ accountId, accountName, accountEnabled }: { accountId
     [outboxQuery.data, selectedConversation],
   );
   const failedRun = useMemo(() => {
-    if (isReplying || latestActivityAt === 0) return null;
-    return conversationRuns.find((run) => (
-      run.deliver
-      && run.status === 'failed'
-      && Boolean(run.error)
-      && !/运行已取消/.test(run.error ?? '')
-      && (run.finishedAt ?? run.createdAt) > latestActivityAt
-    )) ?? null;
-  }, [conversationRuns, isReplying, latestActivityAt]);
+    if (isReplying) return null;
+    const latest = conversationRuns[0];
+    if (!latest || !latest.deliver || latest.status !== 'failed' || !latest.error) return null;
+    return /运行已取消/.test(latest.error) ? null : latest;
+  }, [conversationRuns, isReplying]);
   const filteredConversations = useMemo(() => {
     const keyword = filter.trim().toLowerCase();
     if (!keyword) return conversations;
