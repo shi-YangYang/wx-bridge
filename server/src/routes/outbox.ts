@@ -34,9 +34,11 @@ export function registerOutboxRoutes(app: FastifyInstance, bridge: Bridge): void
       before = { createdAt, id: beforeId };
     }
     const accountId = queryString(query.accountId);
+    const conversationId = queryString(query.conversationId);
     const limit = queryInt(query.limit, 100, 1, 300);
     const rows = bridge.outbox.list({
       accountId,
+      conversationId,
       statuses,
       before,
       limit: limit + 1,

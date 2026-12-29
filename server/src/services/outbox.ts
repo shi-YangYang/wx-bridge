@@ -32,6 +32,7 @@ export interface EnqueueInput {
 
 export interface ListOutboxOptions {
   accountId?: string;
+  conversationId?: string;
   status?: OutboxStatus;
   statuses?: OutboxStatus[];
   before?: { createdAt: number; id: string };
@@ -211,6 +212,10 @@ export class OutboxService {
     if (options.accountId) {
       where.push('account_id = ?');
       params.push(options.accountId);
+    }
+    if (options.conversationId) {
+      where.push('conversation_id = ?');
+      params.push(options.conversationId);
     }
     if (options.status) {
       where.push('status = ?');

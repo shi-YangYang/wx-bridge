@@ -48,6 +48,9 @@ test('发送队列 API：服务端状态筛选与游标分页可完整访问旧�
     assert.equal(failedGroup.statusCode, 200, failedGroup.body);
     assert.deepEqual(new Set(failedGroup.json().items.map((item: any) => item.status)), new Set(['failed', 'cancelled']));
     assert.equal(failedGroup.json().items.length, 2);
+    const byConversation = await ctx.api('GET', `/api/outbox?accountId=${account.id}&conversationId=wxid_page_4&limit=20`);
+    assert.equal(byConversation.statusCode, 200, byConversation.body);
+    assert.deepEqual(byConversation.json().items.map((item: any) => item.content), ['分页消息 4']);
     const invalidStatuses = await ctx.api('GET', `/api/outbox?accountId=${account.id}&statuses=pending,bogus`);
     assert.equal(invalidStatuses.statusCode, 400);
     const invalidCursor = await ctx.api('GET', `/api/outbox?accountId=${account.id}&beforeAt=abc&beforeId=x`);

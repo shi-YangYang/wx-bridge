@@ -405,8 +405,10 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
     enabled: Boolean(selectedConversation),
   });
   const outboxQuery = useQuery({
-    queryKey: ['outbox', 'account-recent', accountId],
-    queryFn: () => api<{ items: OutboxItem[] }>(`/api/outbox?accountId=${accountId}&limit=200`),
+    queryKey: ['outbox', 'conversation-recent', accountId, selectedConversation],
+    queryFn: () => api<{ items: OutboxItem[] }>(
+      `/api/outbox?accountId=${encodeURIComponent(accountId)}&conversationId=${encodeURIComponent(selectedConversation ?? '')}&statuses=pending,sending,failed,expired,blocked&limit=300`,
+    ),
     enabled: Boolean(selectedConversation),
   });
   const stickersQuery = useQuery({
