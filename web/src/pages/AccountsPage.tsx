@@ -8,7 +8,7 @@ import type { AccountView } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
 import { EntityAvatar, LoadingBlock, StatusBadge } from '@/components/ui';
 import { PageActions } from '@/components/PageChrome';
-import { BeButton, BeInput, BeModal, BePopconfirm, BeSpin, BeTag } from '@/components/beui';
+import { BeAlert, BeButton, BeInput, BeModal, BePopconfirm, BeSpin, BeTag } from '@/components/beui';
 
 interface AccountFormValues {
   name: string;
@@ -124,6 +124,17 @@ export function AccountsPage() {
             添加账号
           </BeButton>
         </PageActions>
+      ) : null}
+
+      {onboardingQuery.isError ? (
+        <BeAlert
+          type="warning"
+          showIcon
+          message="本机登录状态加载失败"
+          description={errorMessage(onboardingQuery.error)}
+          action={<BeButton size="small" onClick={() => void onboardingQuery.refetch()}>重试</BeButton>}
+          style={{ marginBottom: 16 }}
+        />
       ) : null}
 
       {accounts.length === 0 ? (
