@@ -97,7 +97,7 @@ export function registerAccountRoutes(app: FastifyInstance, bridge: Bridge, loca
   app.post('/api/accounts/:id/disable', async (request) => {
     const { id } = request.params as { id: string };
     await localLogin?.cancel(id);
-    localLogin?.stopManagedSidecar(id);
+    await localLogin?.stopManagedSidecar(id);
     return { account: view(await bridge.runtime.setEnabled(id, false)) };
   });
 

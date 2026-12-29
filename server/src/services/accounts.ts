@@ -199,7 +199,11 @@ export class AccountService {
 
   /** 进程重启时清空适配器在线标记，等待各适配器重新上报真实状态。 */
   resetAdapterPresence(): void {
-    const result = this.db.prepare('UPDATE accounts SET adapter_online = 0 WHERE adapter_online <> 0').run();
+    const result = this.db.prepare(`
+      UPDATE accounts SET adapter_online = 0,
+             status = CASE WHEN status = 'online' THEN 'offline' ELSE status END
+      WHERE adapter_online <> 0 OR status = 'online'
+    `).run();
     if (Number(result.changes) === 0) return;
     for (const account of this.list()) {
       this.events.emit('account', { account: this.publicView(account) });

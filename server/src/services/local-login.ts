@@ -188,18 +188,38 @@ export class LocalLoginService {
   }
 
   /** 停止某个托管 sidecar，但保留注册信息与消息游标；重新启用时从原 cursor 继续。 */
-  stopManagedSidecar(accountId: string): void {
+  async stopManagedSidecar(accountId: string): Promise<void> {
     const entry = this.registry.get(accountId);
     if (!entry) return;
     const sidecar = this.sidecars.get(entry.alias);
-    if (sidecar && sidecar.exitCode === null) {
-      try {
-        sidecar.kill('SIGTERM');
-      } catch {
-        // 已退出
-      }
+    if (!sidecar) return;
+    if (sidecar.exitCode === null) {
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          try {
+            sidecar.kill('SIGKILL');
+          } catch {
+            // 已退出
+          }
+          finish();
+        }, 1500);
+        sidecar.once('exit', finish);
+        try {
+          sidecar.kill('SIGTERM');
+        } catch {
+          finish();
+        }
+        if (sidecar.exitCode !== null) finish();
+      });
     }
-    this.sidecars.delete(entry.alias);
+    if (this.sidecars.get(entry.alias) === sidecar) this.sidecars.delete(entry.alias);
   }
 
   /** 当前本机模式下的账号 ID（CLI 主账号 + Web 新增的本机账号） */
