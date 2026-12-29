@@ -10,7 +10,7 @@ import {
   truncate,
   isOutgoingMessage,
 } from '@/lib/format';
-import type { AccountOverview, Message } from '@/lib/types';
+import type { AccountOverview, AccountView, Message } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
 import {
   ActivityChart,
@@ -63,9 +63,11 @@ function OverviewContent({ accountId }: { accountId: string }) {
     refetchInterval: 15_000,
   });
   const resume = useMutation({
-    mutationFn: () => api(`/api/accounts/${accountId}/resume`, { method: 'POST', body: {} }),
-    onSuccess: () => {
-      toast.success('已恢复发送');
+    mutationFn: () => api<{ account: AccountView }>(`/api/accounts/${accountId}/resume`, { method: 'POST', body: {} }),
+    onSuccess: (data) => {
+      toast.success(data.account.status === 'online'
+        ? '已恢复发送'
+        : '已解除暂停，账号当前离线，将在上线后自动继续发送');
       void queryClient.invalidateQueries();
     },
     onError: (error) => toast.error(errorMessage(error)),

@@ -6,6 +6,7 @@ import { api, errorMessage } from '@/lib/api';
 import { formatCountdown, formatShort, RISK_TYPE_LABEL } from '@/lib/format';
 import type {
   AccountOverview,
+  AccountView,
   ConversationSummary,
   OutboxItem,
   ProtectionSettings,
@@ -69,9 +70,11 @@ function RiskContent({ accountId }: { accountId: string }) {
     onError: (error) => toast.error(errorMessage(error)),
   });
   const resumeMutation = useMutation({
-    mutationFn: () => api(`/api/accounts/${accountId}/resume`, { method: 'POST', body: {} }),
-    onSuccess: () => {
-      toast.success('已恢复发送');
+    mutationFn: () => api<{ account: AccountView }>(`/api/accounts/${accountId}/resume`, { method: 'POST', body: {} }),
+    onSuccess: (data) => {
+      toast.success(data.account.status === 'online'
+        ? '已恢复发送'
+        : '已解除暂停，账号当前离线，将在上线后自动继续发送');
       void queryClient.invalidateQueries();
     },
     onError: (error) => toast.error(errorMessage(error)),
