@@ -39,11 +39,9 @@ services:
       WX_BRIDGE_AGENT_ALLOWED_WXIDS: ${WX_BRIDGE_AGENT_ALLOWED_WXIDS:-}
       WX_BRIDGE_AGENT_HISTORY_LIMIT: ${WX_BRIDGE_AGENT_HISTORY_LIMIT:-}
       WX_BRIDGE_AGENT_SYSTEM_PROMPT: ${WX_BRIDGE_AGENT_SYSTEM_PROMPT:-}
+    # Native Worker 由核心按账号以 stdio 子进程拉起，不再有独立 Native API 服务或端口。
     volumes:
       - wxbridge-data:/data
-    extra_hosts:
-      # 让容器内的 Native API 地址可以通过 http://host.docker.internal:8790 访问宿主机上的 Native API
-      - "host.docker.internal:host-gateway"
 
 volumes:
   wxbridge-data:

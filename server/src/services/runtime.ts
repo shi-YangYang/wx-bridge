@@ -24,6 +24,7 @@ import type { RuleService } from './rules.js';
 import type { WebhookService } from './webhooks.js';
 
 const nativeApiConfigSchema = z.object({
+  /** 旧 HTTP 兼容模式；缺省时由核心托管 stdio Native Worker。 */
   baseUrl: z.string().refine((value) => {
     try {
       const url = new URL(value);
@@ -31,8 +32,11 @@ const nativeApiConfigSchema = z.object({
     } catch {
       return false;
     }
-  }, 'baseUrl 必须是 http(s) URL'),
+  }, 'baseUrl 必须是 http(s) URL').optional(),
   apiKey: z.string().max(500).optional(),
+  alias: z.string().trim().min(1).max(128).regex(/^[A-Za-z0-9._-]+$/, 'alias 只能包含字母、数字、点、下划线和连字符').optional(),
+  cursorFile: z.string().trim().min(1).max(1024).optional(),
+  autoStart: z.boolean().optional(),
 });
 
 /** 校验并规范化账号的适配器配置。 */
@@ -42,10 +46,15 @@ export function normalizeAdapterConfig(adapter: AdapterType, raw: unknown, confi
     return {};
   }
   const parsed = nativeApiConfigSchema.parse(raw ?? {});
-  return {
-    baseUrl: parsed.baseUrl.replace(/\/+$/, ''),
-    ...(parsed.apiKey ? { apiKey: parsed.apiKey } : {}),
-  };
+  const normalized: Record<string, unknown> = {};
+  if (parsed.baseUrl) {
+    normalized.baseUrl = parsed.baseUrl.replace(/\/+$/, '');
+    if (parsed.apiKey) normalized.apiKey = parsed.apiKey;
+  }
+  if (parsed.alias) normalized.alias = parsed.alias;
+  if (parsed.cursorFile) normalized.cursorFile = parsed.cursorFile;
+  if (typeof parsed.autoStart === 'boolean') normalized.autoStart = parsed.autoStart;
+  return normalized;
 }
 
 /**
@@ -137,7 +146,7 @@ export class AccountRuntime {
     const updated = this.accounts.update(id, { name: patch.name, adapterConfig, warmupStartedAt: patch.warmupStartedAt });
     if (adapterConfig !== undefined && updated.enabled) {
       // 连接配置变化：断开旧连接后按新配置重连
-      this.adapters.stop(id);
+      await this.adapters.stopAccount(id);
       this.startOne(updated);
     }
     return updated;
@@ -146,7 +155,7 @@ export class AccountRuntime {
   async setEnabled(id: string, enabled: boolean): Promise<Account> {
     const existing = this.accounts.get(id);
     if (existing.enabled === enabled) return existing;
-    if (!enabled) this.adapters.stop(id);
+    if (!enabled) await this.adapters.stopAccount(id);
     const updated = this.accounts.setEnabled(id, enabled);
     if (enabled) this.startOne(updated);
     return updated;
@@ -155,7 +164,7 @@ export class AccountRuntime {
   /** 删除账号：先停止适配器与重连，再删除账号（外键级联清理消息/联系人/队列/风控事件）。 */
   async deleteAccount(id: string): Promise<void> {
     this.accounts.get(id);
-    await this.adapters.stop(id);
+    await this.adapters.stopAccount(id);
     this.accounts.delete(id);
   }
 
@@ -203,7 +212,8 @@ export class AccountRuntime {
       result = this.messages.ingest(accountId, inbound);
     } catch (error) {
       this.logger.warn({ err: error, accountId }, 'failed to ingest inbound message');
-      return;
+      // 上抛给适配器：Worker 模式据此不回 ack，等待 Worker 从旧游标重放，避免丢消息。
+      throw error;
     }
     if (result.duplicate) return;
     // 入站媒体第一时间异步归档到项目媒体目录，避免后续微信端撤回/过期导致消息附件消失。

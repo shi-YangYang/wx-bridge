@@ -167,7 +167,7 @@ function seedOutboxRecord({ hoursAgo, conversationId, content, source, status, d
 seedOutboxRecord({ hoursAgo: 6.2, conversationId: 'wxid_demo_group_a', content: '本周活动安排如下：…', source: 'api', status: 'blocked', decision: 'block', reason: 'broadcast_pattern' });
 seedOutboxRecord({ hoursAgo: 5.1, conversationId: 'wxid_demo_chen', content: '在的，陈工～有什么可以帮你？', source: 'rule', status: 'blocked', decision: 'block', reason: 'duplicate_content', priority: 10 });
 seedOutboxRecord({ hoursAgo: 4.8, conversationId: 'wxid_demo_night', content: '晚上好，白天的问题已经处理好了。', source: 'api', status: 'expired', decision: 'expire', reason: 'quiet_hours_reply_expired' });
-seedOutboxRecord({ hoursAgo: 3.6, conversationId: 'wxid_demo_sun', content: '资料已经发送，请查收。', source: 'dashboard', status: 'failed', decision: 'fail', reason: 'send_error', attempts: 3, lastError: 'Native API 请求失败：连接超时' });
+seedOutboxRecord({ hoursAgo: 3.6, conversationId: 'wxid_demo_sun', content: '资料已经发送，请查收。', source: 'dashboard', status: 'failed', decision: 'fail', reason: 'send_error', attempts: 3, lastError: 'Native Worker 请求失败：连接超时' });
 seedOutboxRecord({ hoursAgo: 1.1, conversationId: 'wxid_demo_qian', content: '稍后我把详细说明发给你。', source: 'dashboard', status: 'cancelled', decision: 'cancel', reason: 'cancelled_by_user' });
 
 // 历史风控事件

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { CLI_REPO_ROOT, CLI_VERSION, adminTokenFor, isRemoteCore } from './config.mjs';
-import { adminApi, pingAgent, pingCore, runCommand, nativeApiHealth } from './runtime.mjs';
+import { adminApi, pingAgent, pingCore, runCommand } from './runtime.mjs';
 import { httpJson } from './http.mjs';
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
@@ -166,8 +166,13 @@ export async function runDoctor(config, { env = process.env } = {}) {
   }
   add(wxExecutable ? 'pass' : 'fail', 'native.wx', '原生协议内核 wx', wxExecutable ? config.wxBin : `未找到或不可执行：${config.wxBin}（运行 bash scripts/build-native-core.sh 或设置 WX_BRIDGE_WX_BIN）`);
 
-  const nativeApiScript = path.join(CLI_REPO_ROOT, 'native-api', 'native_api.py');
-  add(fs.existsSync(nativeApiScript) ? 'pass' : 'fail', 'native.api', 'Native API 脚本', fs.existsSync(nativeApiScript) ? nativeApiScript : `缺少 ${nativeApiScript}`);
+  const workerScript = path.join(CLI_REPO_ROOT, 'server', 'native-worker', 'worker.py');
+  add(
+    fs.existsSync(workerScript) ? 'pass' : 'fail',
+    'native.worker',
+    'Native Worker 脚本',
+    fs.existsSync(workerScript) ? workerScript : `缺少 ${workerScript}`,
+  );
 
   const python = env.WX_BRIDGE_PYTHON || 'python3';
   const pythonResult = await runCommand(python, ['--version'], { timeoutMs: 5000, env });
@@ -193,7 +198,6 @@ export async function runDoctor(config, { env = process.env } = {}) {
   const secretFiles = [
     path.join(path.dirname(config.core.adminTokenFile), 'admin.token'),
     config.agent.tokenFile,
-    config.nativeApi.apiKeyFile,
     config.onebot?.tokenFile || path.join(path.dirname(config.core.adminTokenFile), 'onebot.token'),
   ].filter((file) => fs.existsSync(file));
   const looseSecrets = secretFiles.filter((file) => !privateMode(file));
@@ -210,7 +214,6 @@ export async function runDoctor(config, { env = process.env } = {}) {
   const bindHosts = [
     ['bind.core', '核心监听地址', config.core.host, config.core.port],
     ['bind.agent', '原生内核监听地址', config.agent.host, config.agent.port],
-    ['bind.native-api', 'Native API 监听地址', config.nativeApi.host, config.nativeApi.port],
     ['bind.login', '登录页监听地址', config.login.host, config.login.port],
   ];
   const exposed = bindHosts.filter(([, , host]) => !isLoopback(host));
@@ -242,10 +245,8 @@ export async function runDoctor(config, { env = process.env } = {}) {
 
   const coreHealthy = await pingCore(config);
   const agentHealthy = await pingAgent(config);
-  const nativeApiHealthy = (await nativeApiHealth(config)).ok;
   await checkService(checks, { id: 'service.core', label: '核心服务', host: config.core.host, port: config.core.port, healthy: coreHealthy, hint: '执行 wx-bridge up 启动' });
   await checkService(checks, { id: 'service.agent', label: '原生协议 daemon', host: config.agent.host, port: config.agent.port, healthy: agentHealthy });
-  await checkService(checks, { id: 'service.native-api', label: 'Native API', host: config.nativeApi.host, port: config.nativeApi.port, healthy: nativeApiHealthy });
   const loginFree = await canBind(config.login.host, config.login.port);
   add(loginFree ? 'pass' : 'warn', 'port.login', '登录页端口', loginFree ? `${config.login.host}:${config.login.port} 可用` : `${config.login.host}:${config.login.port} 正在使用（扫码登录期间占用属正常）`);
 

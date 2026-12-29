@@ -1,22 +1,24 @@
 # -*- coding: utf-8 -*-
-"""wx-bridge 原生内核 Native API 单元测试（不需要真实微信账号/daemon）。
+"""wx-bridge Native Worker stdio 与协议适配单元测试（不需要真实微信账号/daemon）。
 
-运行：cd native-api && python3 -m unittest -v test_native_api.py
+运行：python3 -m unittest discover -s server/native-worker -p 'test_*.py'
 """
 
 import base64
+import contextlib
+import io
 import json
 import os
 import queue
+import signal
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
-import urllib.error
-import urllib.request
 
-import native_api as na
+import worker as nw
 import native_protocol as np
 import social
 
@@ -202,20 +204,6 @@ else:
 '''
 
 
-def call(url, method="GET", payload=None, token="test-key"):
-    data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    request = urllib.request.Request(url, data=data, method=method)
-    if token is not None:
-        request.add_header("Authorization", "Bearer " + token)
-    if data is not None:
-        request.add_header("Content-Type", "application/json")
-    try:
-        with urllib.request.urlopen(request, timeout=5) as response:
-            return response.status, json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as error:
-        return error.code, json.loads(error.read().decode("utf-8"))
-
-
 class FakeDriver:
     name = "wx-bridge-native"
 
@@ -240,7 +228,7 @@ class FakeDriver:
 
     def send(self, conversation_id, content="", request_id="", kind="text", media_path="", sticker_id="", sticker_pack="", options=None):
         if self.fail:
-            raise na.NativeApiSendError(self.fail[0], self.fail[1])
+            raise nw.NativeWorkerError(self.fail[0], self.fail[1])
         self.sent.append((conversation_id, content, request_id, kind, media_path))
         self.last_send = {"sticker_id": sticker_id, "sticker_pack": sticker_pack, "options": options or {}}
         return {"messageId": "wxmsg_1"}
@@ -265,7 +253,7 @@ class FakeDriver:
 
     def fetch_media(self, conversation_id, message_id, max_bytes=25 * 1024 * 1024):
         if self.fail:
-            raise na.NativeApiSendError(self.fail[0], self.fail[1])
+            raise nw.NativeWorkerError(self.fail[0], self.fail[1])
         self.media_calls.append((conversation_id, message_id, max_bytes))
         data = b"\x89PNG\r\n\x1a\n-downloaded"
         return {
@@ -277,22 +265,294 @@ class FakeDriver:
         }
 
 
+class MemoryOutput:
+    """线程安全的 stdout 替身，按行收集 JSON。"""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._chunks = []
+        self._writes = 0
+        self.fail = None
+
+    def write(self, text):
+        with self._lock:
+            self._writes += 1
+            if self.fail is not None:
+                raise self.fail
+            self._chunks.append(text)
+            return len(text)
+
+    def flush(self):
+        pass
+
+    @property
+    def writes(self):
+        with self._lock:
+            return self._writes
+
+    def raw(self):
+        with self._lock:
+            return "".join(self._chunks)
+
+    def lines(self):
+        return [line for line in self.raw().splitlines() if line.strip()]
+
+    def messages(self):
+        return [json.loads(line) for line in self.lines()]
+
+
+class SlowChatDriver(FakeDriver):
+    """让先发出的请求更晚返回，用于验证并发响应不会串线。"""
+
+    def chat_action(self, conversation_id, action):
+        try:
+            index = int(conversation_id.rsplit("-", 1)[-1])
+        except Exception:
+            index = 0
+        time.sleep(0.01 * max(0, 10 - index))
+        return {"action": action, "chat": {"id": conversation_id, "displayName": "chat-" + conversation_id}}
+
+
+class WorkerProcess:
+    """启动真实 worker.py 子进程，通过 stdin/stdout JSON 行交互。"""
+
+    def __init__(self, cursor="100", ack_timeout=5.0, env=None, extra_args=None):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        self.wx = os.path.join(self.dir, "fake-wx")
+        with open(self.wx, "w", encoding="utf-8") as fh:
+            fh.write(FAKE_WX)
+        os.chmod(self.wx, 0o755)
+        self.log = os.path.join(self.dir, "wx.log")
+        self.cursor_file = os.path.join(self.dir, "cursor.json")
+        if cursor is not None:
+            with open(self.cursor_file, "w", encoding="utf-8") as fh:
+                json.dump({"cursor": cursor}, fh)
+        self.ack_timeout = ack_timeout
+        self.extra_args = list(extra_args or [])
+        self.env = dict(os.environ)
+        for key in (
+            "FAKE_WX_MESSAGE", "FAKE_WX_MESSAGES", "FAKE_WX_WATCH_EVENTS",
+            "FAKE_WX_RESULT", "FAKE_WX_EXIT", "FAKE_WX_ERROR_STDERR",
+            "FAKE_WX_OFFLINE", "FAKE_WX_NO_REJECT",
+        ):
+            self.env.pop(key, None)
+        self.env["FAKE_WX_LOG"] = self.log
+        self.env["FAKE_WX_WATCH_EVENTS"] = "[]"
+        if env:
+            self.env.update(env)
+        self.proc = None
+        self._messages = []
+        self._raw_lines = []
+        self._stderr_lines = []
+        self._queue = queue.Queue()
+        self._stdout_thread = None
+        self._stderr_thread = None
+
+    def __enter__(self):
+        self.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self.proc is not None:
+            if self.proc.poll() is None:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=2.0)
+                except Exception:
+                    self.proc.kill()
+                    try:
+                        self.proc.wait(timeout=2.0)
+                    except Exception:
+                        pass
+            for thread in (self._stdout_thread, self._stderr_thread):
+                if thread is not None:
+                    thread.join(timeout=1.5)
+            for stream in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+        self.tmp.cleanup()
+        return False
+
+    def start(self):
+        worker_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "worker.py")
+        cmd = [
+            sys.executable,
+            worker_path,
+            "--stdio",
+            "--wx-bin", self.wx,
+            "--server-url", "http://127.0.0.1:18990",
+            "--token-file", "/tmp/not-a-real-token-file",
+            "--account", "wxbridge",
+            "--cursor-file", self.cursor_file,
+            "--poll-interval", "0.1",
+            "--command-timeout", "5",
+            "--event-ack-timeout", str(self.ack_timeout),
+        ] + self.extra_args
+        self.proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            bufsize=1,
+            env=self.env,
+        )
+        self._stdout_thread = threading.Thread(target=self._read_stdout, daemon=True)
+        self._stderr_thread = threading.Thread(target=self._read_stderr, daemon=True)
+        self._stdout_thread.start()
+        self._stderr_thread.start()
+        return self
+
+    def _read_stdout(self):
+        try:
+            for line in self.proc.stdout:
+                self._raw_lines.append(line)
+                self._queue.put(("line", line))
+        except Exception as exc:
+            self._queue.put(("error", str(exc)))
+        finally:
+            self._queue.put(("eof", None))
+
+    def _read_stderr(self):
+        try:
+            for line in self.proc.stderr:
+                self._stderr_lines.append(line)
+        except Exception:
+            pass
+
+    def send_raw(self, text):
+        self.proc.stdin.write(text)
+        self.proc.stdin.flush()
+
+    def send(self, obj):
+        self.send_raw(json.dumps(obj, ensure_ascii=False) + "\n")
+
+    def send_request(self, request_id, method, path, body=None):
+        message = {"id": request_id, "method": method, "path": path}
+        if body is not None:
+            message["body"] = body
+        self.send(message)
+
+    def read_message(self, timeout=5.0):
+        while True:
+            kind, payload = self._queue.get(timeout=timeout)
+            if kind == "eof":
+                self._queue.put((kind, payload))
+                raise EOFError("worker stdout closed")
+            if kind == "error":
+                raise RuntimeError(payload)
+            message = json.loads(payload)
+            self._messages.append(message)
+            return message
+
+    def wait_for(self, predicate, timeout=8.0):
+        deadline = time.time() + timeout
+        while True:
+            for message in list(self._messages):
+                if predicate(message):
+                    return message
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                raise AssertionError("未在 {} 秒内等到目标消息，已收到：{}".format(timeout, self._messages))
+            try:
+                self.read_message(timeout=remaining)
+            except queue.Empty:
+                pass
+
+    def wait_for_count(self, predicate, count, timeout=8.0):
+        deadline = time.time() + timeout
+        while True:
+            matches = [message for message in list(self._messages) if predicate(message)]
+            if len(matches) >= count:
+                return matches
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                raise AssertionError("未在 {} 秒内等到 {} 条目标消息，已收到：{}".format(timeout, count, self._messages))
+            try:
+                self.read_message(timeout=remaining)
+            except queue.Empty:
+                pass
+
+    def stdout_lines(self):
+        return list(self._raw_lines)
+
+    def stderr_text(self):
+        return "".join(list(self._stderr_lines))
+
+    def messages(self):
+        return list(self._messages)
+
+    def calls(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log, encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+
+    def cursor_value(self):
+        try:
+            with open(self.cursor_file, encoding="utf-8") as fh:
+                raw = fh.read().strip()
+        except FileNotFoundError:
+            return None
+        if not raw:
+            return None
+        try:
+            value = json.loads(raw)
+        except Exception:
+            return raw
+        if isinstance(value, dict):
+            item = value.get("cursor")
+            return str(item) if item is not None else None
+        return raw
+
+    def wait_for_cursor(self, expected, timeout=5.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self.cursor_value() == expected:
+                return True
+            time.sleep(0.05)
+        return self.cursor_value() == expected
+
+    def close_stdin(self):
+        if self.proc is not None and self.proc.stdin is not None and not self.proc.stdin.closed:
+            try:
+                self.proc.stdin.close()
+            except Exception:
+                pass
+
+    def terminate(self):
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.send_signal(signal.SIGTERM)
+
+    def wait_exit(self, timeout=8.0):
+        code = self.proc.wait(timeout=timeout)
+        for thread in (self._stdout_thread, self._stderr_thread):
+            if thread is not None:
+                thread.join(timeout=2.0)
+        return code
+
+
 class ConversionTest(unittest.TestCase):
     def test_own_sender_identity_marks_message_as_self_even_if_direction_lags(self):
         phone = {"id": "m-phone-1", "threadId": "room@chatroom", "senderId": "wxid_bot", "direction": "incoming",
                  "type": 1, "body": "手机发出", "createdAt": 1798279485}
-        event = na.convert_message(phone, "小桥", "测试群", "小桥", own_wxid="wxid_bot")
+        event = nw.convert_message(phone, "小桥", "测试群", "小桥", own_wxid="wxid_bot")
         self.assertTrue(event["isSelf"])
         self.assertEqual(event["senderId"], "wxid_bot")
         peer = dict(phone, senderId="wxid_friend")
-        self.assertFalse(na.convert_message(peer, "小桥", "测试群", "群友", own_wxid="wxid_bot")["isSelf"])
-        self.assertFalse(na.convert_message(peer, "小桥", "测试群", "群友")["isSelf"])
+        self.assertFalse(nw.convert_message(peer, "小桥", "测试群", "群友", own_wxid="wxid_bot")["isSelf"])
+        self.assertFalse(nw.convert_message(peer, "小桥", "测试群", "群友")["isSelf"])
 
     def test_parse_json_output_ignores_trailing_receipt(self):
-        payload = na.parse_json_output('{"id": "m1", "state": "accepted"}\nSubmission receipt: /tmp/x\n')
+        payload = nw.parse_json_output('{"id": "m1", "state": "accepted"}\nSubmission receipt: /tmp/x\n')
         self.assertEqual(payload["id"], "m1")
         with self.assertRaises(ValueError):
-            na.parse_json_output("not json")
+            nw.parse_json_output("not json")
 
     def test_convert_private_outgoing_message(self):
         message = {
@@ -305,7 +565,7 @@ class ConversionTest(unittest.TestCase):
             "body": "测试消息",
             "createdAt": "2026-12-25T03:12:02.784524+00:00",
         }
-        event = na.convert_message(message, conversation_name="文件传输助手", sender_name="文件传输助手")
+        event = nw.convert_message(message, conversation_name="文件传输助手", sender_name="文件传输助手")
         self.assertEqual(event["externalId"], "msg_1")
         self.assertEqual(event["conversationId"], "filehelper")
         self.assertEqual(event["conversationType"], "private")
@@ -328,30 +588,30 @@ class ConversionTest(unittest.TestCase):
             "mentions": {"self": True},
             "createdAt": "2026-12-25T03:12:02+00:00",
         }
-        event = na.convert_message(dict(base, body="欢迎"), account_nickname="小桥", conversation_name="测试群", sender_name="群友")
+        event = nw.convert_message(dict(base, body="欢迎"), account_nickname="小桥", conversation_name="测试群", sender_name="群友")
         self.assertEqual(event["conversationType"], "group")
         self.assertEqual(event["content"], "@小桥 欢迎")
         self.assertFalse(event["isSelf"])
         self.assertEqual(event["senderName"], "群友")
-        already = na.convert_message(dict(base, body="@小桥 欢迎"), account_nickname="小桥")
+        already = nw.convert_message(dict(base, body="@小桥 欢迎"), account_nickname="小桥")
         self.assertEqual(already["content"], "@小桥 欢迎")
-        not_self = na.convert_message(dict(base, body="欢迎", mentions={"self": False}), account_nickname="小桥")
+        not_self = nw.convert_message(dict(base, body="欢迎", mentions={"self": False}), account_nickname="小桥")
         self.assertEqual(not_self["content"], "欢迎")
 
     def test_message_kind_mapping_and_fallback(self):
-        self.assertEqual(na.MESSAGE_TYPE_KIND.get(3), "image")
-        self.assertEqual(na.MESSAGE_TYPE_KIND.get(34), "voice")
-        self.assertEqual(na.MESSAGE_TYPE_KIND.get(49), "file")
-        event = na.convert_message({"id": "m3", "threadId": "wxid_x", "direction": "incoming", "type": 9999, "body": ""})
+        self.assertEqual(nw.MESSAGE_TYPE_KIND.get(3), "image")
+        self.assertEqual(nw.MESSAGE_TYPE_KIND.get(34), "voice")
+        self.assertEqual(nw.MESSAGE_TYPE_KIND.get(49), "file")
+        event = nw.convert_message({"id": "m3", "threadId": "wxid_x", "direction": "incoming", "type": 9999, "body": ""})
         self.assertEqual(event["kind"], "other")
         self.assertEqual(event["content"], "")
         self.assertFalse(event["isSelf"])
-        sticker = na.convert_message({"id": "m47", "threadId": "filehelper", "direction": "incoming", "type": 47, "body": None})
+        sticker = nw.convert_message({"id": "m47", "threadId": "filehelper", "direction": "incoming", "type": 47, "body": None})
         self.assertEqual(sticker["kind"], "sticker")
         self.assertEqual(sticker["content"], "[表情]")
 
     def test_quote_file_and_chat_history_conversion(self):
-        quote = na.convert_message({
+        quote = nw.convert_message({
             "id": "q1", "threadId": "room@chatroom", "senderId": "wxid_a", "direction": "incoming",
             "type": 49, "appMessageType": 57, "body": "我也觉得",
             "quote": {"senderName": "阿明", "embeddedImage": True, "embeddedText": None, "state": "embedded", "type": 3},
@@ -361,14 +621,14 @@ class ConversionTest(unittest.TestCase):
         self.assertEqual(quote["meta"]["quote"]["senderName"], "阿明")
         self.assertEqual(quote["meta"]["quote"]["text"], "[图片]")
 
-        file_event = na.convert_message({
+        file_event = nw.convert_message({
             "id": "f1", "threadId": "filehelper", "senderId": "filehelper", "direction": "incoming",
             "type": 49, "appMessageType": 6, "body": None,
         })
         self.assertEqual(file_event["kind"], "file")
         self.assertEqual(file_event["content"], "[文件]")
 
-        history = na.convert_message({
+        history = nw.convert_message({
             "id": "h1", "threadId": "room@chatroom", "senderId": "wxid_a", "direction": "incoming",
             "type": 49, "appMessageType": 19, "body": None,
             "chatHistory": {
@@ -387,20 +647,20 @@ class ConversionTest(unittest.TestCase):
         self.assertEqual(history["meta"]["chatHistory"]["items"][1]["text"], "[图片]")
         self.assertEqual(history["meta"]["chatHistory"]["items"][2]["text"], "资料.pdf")
 
-        notice = na.convert_message({
+        notice = nw.convert_message({
             "id": "sys1", "threadId": "wxid_friend", "senderId": "system", "direction": "incoming",
             "type": 10000, "body": "你已添加了阿明，以上是打招呼的消息。", "createdAt": "2026-12-25T10:45:00.000Z",
         })
         self.assertEqual(notice["kind"], "system")
         self.assertEqual(notice["content"], "你已添加了阿明，以上是打招呼的消息。")
-        recall = na.convert_message({
+        recall = nw.convert_message({
             "id": "sys2", "threadId": "room@chatroom", "senderId": "system", "direction": "incoming",
             "type": 10000, "body": None, "recall": {"replacementText": "阿明撤回了一条消息"},
         })
         self.assertEqual(recall["kind"], "system")
         self.assertEqual(recall["content"], "阿明撤回了一条消息")
 
-        link = na.convert_message({
+        link = nw.convert_message({
             "id": "link1", "threadId": "room@chatroom", "senderId": "wxid_a", "direction": "incoming",
             "type": 49, "appMessageType": 5,
             "body": "[Link] 京东上线新功能\nhttps://mp.weixin.qq.com/s?a=1",
@@ -410,7 +670,7 @@ class ConversionTest(unittest.TestCase):
         self.assertEqual(link["content"], "[链接] 京东上线新功能")
         self.assertEqual(link["meta"]["link"], {"title": "京东上线新功能", "url": "https://mp.weixin.qq.com/s?a=1", "sourceName": "来源示例"})
 
-        recalled = na.convert_message({
+        recalled = nw.convert_message({
             "id": "photo1", "threadId": "room@chatroom", "senderId": "wxid_a", "direction": "incoming",
             "type": 10000, "body": "[Message recalled]",
             "recall": {"observedAt": "2026-12-26T04:30:02+00:00", "replacementText": "\"阿明\" 撤回了一条消息"},
@@ -421,13 +681,13 @@ class ConversionTest(unittest.TestCase):
         self.assertEqual(recalled["meta"]["recall"]["source"], "wx")
 
     def test_classify_error(self):
-        self.assertEqual(na.classify_error("rate_limited", "操作频繁"), "risk")
-        self.assertEqual(na.classify_error("", "请完成验证"), "risk")
-        self.assertEqual(na.classify_error("not_authenticated", "请先登录"), "offline")
-        self.assertEqual(na.classify_error("session_expired", ""), "offline")
-        self.assertEqual(na.classify_error("not_found", "chat not found"), "invalid")
-        self.assertEqual(na.classify_error("unsupported", ""), "unsupported")
-        self.assertEqual(na.classify_error("unknown", "内部错误"), "transient")
+        self.assertEqual(nw.classify_error("rate_limited", "操作频繁"), "risk")
+        self.assertEqual(nw.classify_error("", "请完成验证"), "risk")
+        self.assertEqual(nw.classify_error("not_authenticated", "请先登录"), "offline")
+        self.assertEqual(nw.classify_error("session_expired", ""), "offline")
+        self.assertEqual(nw.classify_error("not_found", "chat not found"), "invalid")
+        self.assertEqual(nw.classify_error("unsupported", ""), "unsupported")
+        self.assertEqual(nw.classify_error("unknown", "内部错误"), "transient")
 
 
 class DriverCliTest(unittest.TestCase):
@@ -445,8 +705,8 @@ class DriverCliTest(unittest.TestCase):
         os.environ.pop("FAKE_WX_WATCH_EVENTS", None)
         os.environ.pop("FAKE_WX_RESULT", None)
         os.environ.pop("FAKE_WX_EXIT", None)
-        self.hub = na.EventHub()
-        self.driver = na.NativeCoreDriver(
+        self.hub = nw.EventHub()
+        self.driver = nw.NativeCoreDriver(
             self.hub,
             wx_bin=self.wx,
             server_url="http://127.0.0.1:18990",
@@ -514,7 +774,7 @@ class DriverCliTest(unittest.TestCase):
                 os.unlink(path)
 
     def test_send_error_is_classified_and_not_retried(self):
-        with self.assertRaises(na.NativeApiSendError) as ctx:
+        with self.assertRaises(nw.NativeWorkerError) as ctx:
             self.driver.send("filehelper", "FAIL_RISK")
         self.assertEqual(ctx.exception.code, "risk")
         sends = [c for c in self.calls() if "send" in c]
@@ -563,16 +823,16 @@ class DriverCliTest(unittest.TestCase):
 
     def test_cli_stderr_error_json_is_parsed_and_normalized(self):
         os.environ["FAKE_WX_ERROR_STDERR"] = "1"
-        with self.assertRaises(na.CliFailure) as ctx:
+        with self.assertRaises(nw.CliFailure) as ctx:
             self.driver._run_json(["moments", "article", "m1"])
         self.assertEqual(ctx.exception.code, "article_link_required")
         self.assertEqual(ctx.exception.message, "article_link_required")
         self.assertNotIn("{", ctx.exception.message)
-        self.assertEqual(na._normalize_cli_error("unknown", json.dumps({"error": {"code": "article_link_required", "message": json.dumps({"error": {"code": "article_link_required", "message": "daemon request failed (409 Conflict): article_link_required"}})}})), ("article_link_required", "article_link_required"))
-        self.assertEqual(na._normalize_cli_error("article_link_required", "daemon request failed (409 Conflict): " + json.dumps({"error": {"code": "article_link_required", "message": "article_link_required"}})), ("article_link_required", "article_link_required"))
-        self.assertEqual(na._normalize_cli_error("unknown", json.dumps({"error": {"code": "article_link_required"}})), ("article_link_required", "article_link_required"))
+        self.assertEqual(nw._normalize_cli_error("unknown", json.dumps({"error": {"code": "article_link_required", "message": json.dumps({"error": {"code": "article_link_required", "message": "daemon request failed (409 Conflict): article_link_required"}})}})), ("article_link_required", "article_link_required"))
+        self.assertEqual(nw._normalize_cli_error("article_link_required", "daemon request failed (409 Conflict): " + json.dumps({"error": {"code": "article_link_required", "message": "article_link_required"}})), ("article_link_required", "article_link_required"))
+        self.assertEqual(nw._normalize_cli_error("unknown", json.dumps({"error": {"code": "article_link_required"}})), ("article_link_required", "article_link_required"))
         os.environ["FAKE_WX_ERROR_STDERR"] = "2"
-        with self.assertRaises(na.CliFailure) as no_message:
+        with self.assertRaises(nw.CliFailure) as no_message:
             self.driver._run_json(["moments", "article", "m1"])
         self.assertEqual(no_message.exception.code, "article_link_required")
         self.assertEqual(no_message.exception.message, "article_link_required")
@@ -590,7 +850,7 @@ class DriverCliTest(unittest.TestCase):
             with self.subTest(exit_code=exit_code, state=payload.get("state"), operation_id=operation_id):
                 os.environ["FAKE_WX_EXIT"] = exit_code
                 os.environ["FAKE_WX_RESULT"] = json.dumps(payload)
-                with self.assertRaises(na.CliFailure) as ctx:
+                with self.assertRaises(nw.CliFailure) as ctx:
                     self.driver._run_json(["messages", "send", "filehelper", "--text", "x"])
                 self.assertEqual(ctx.exception.code, "outcome_unknown")
                 self.assertIn("operationId", ctx.exception.message)
@@ -599,11 +859,11 @@ class DriverCliTest(unittest.TestCase):
         # 普通非零退出且没有未知状态时仍归为 unknown，避免把普通失败误判为结果未知。
         os.environ["FAKE_WX_EXIT"] = "1"
         os.environ["FAKE_WX_RESULT"] = json.dumps({"id": "op-plain-failure", "state": "failed"})
-        with self.assertRaises(na.CliFailure) as plain:
+        with self.assertRaises(nw.CliFailure) as plain:
             self.driver._run_json(["messages", "send", "filehelper", "--text", "x"])
         self.assertEqual(plain.exception.code, "unknown")
 
-    def test_watch_loop_fetches_message_and_publishes_native_api_event(self):
+    def test_watch_loop_fetches_message_and_publishes_worker_event(self):
         os.environ["FAKE_WX_MESSAGES"] = json.dumps({
             "msg-1": {
                 "id": "msg-1", "threadId": "filehelper", "senderId": "filehelper", "direction": "incoming",
@@ -619,28 +879,24 @@ class DriverCliTest(unittest.TestCase):
             {"kind": "message.committed", "data": {"messageId": "msg-1", "threadId": "filehelper", "direction": "incoming"}},
             {"kind": "message.recalled", "data": {"messageId": "msg-2", "threadId": "room@chatroom"}},
         ], ensure_ascii=False)
-        subscriber = self.hub.subscribe()
+        published = []
+        self.hub.set_publisher(lambda event, data, cursor=None: published.append((event, data, cursor)))
         self.driver.start()
-        frames = []
         try:
             deadline = time.time() + 6
-            while time.time() < deadline and len(frames) < 2:
-                try:
-                    candidate = subscriber.get(timeout=max(0.1, deadline - time.time()))
-                except queue.Empty:
-                    break
-                if candidate.startswith("event: message"):
-                    frames.append(candidate)
+            while time.time() < deadline and len([item for item in published if item[0] == "message"]) < 2:
+                time.sleep(0.05)
         finally:
             self.driver.stop()
-        self.assertEqual(len(frames), 2, frames)
-        data = json.loads(frames[0].split("data: ", 1)[1].split("\n", 1)[0])
+        message_events = [item for item in published if item[0] == "message"]
+        self.assertEqual(len(message_events), 2, published)
+        data = message_events[0][1]
         self.assertEqual(data["content"], "ping")
         self.assertEqual(data["conversationId"], "filehelper")
         self.assertEqual(data["externalId"], "msg-1")
         self.assertFalse(data["isSelf"])
         self.assertEqual(data["conversationType"], "private")
-        recalled = json.loads(frames[1].split("data: ", 1)[1].split("\n", 1)[0])
+        recalled = message_events[1][1]
         self.assertEqual(recalled["kind"], "system")
         self.assertEqual(recalled["content"], "阿明撤回了一条消息")
         self.assertEqual(recalled["externalId"], "msg-2")
@@ -710,8 +966,8 @@ class WatchCursorTest(unittest.TestCase):
         os.environ["FAKE_WX_LOG"] = self.log
         for key in ("FAKE_WX_MESSAGE", "FAKE_WX_MESSAGES", "FAKE_WX_WATCH_EVENTS", "FAKE_WX_RESULT", "FAKE_WX_EXIT", "FAKE_WX_ERROR_STDERR"):
             os.environ.pop(key, None)
-        self.hub = na.EventHub()
-        self.driver = na.NativeCoreDriver(
+        self.hub = nw.EventHub()
+        self.driver = nw.NativeCoreDriver(
             self.hub,
             wx_bin=self.wx,
             server_url="http://127.0.0.1:18990",
@@ -760,6 +1016,11 @@ class WatchCursorTest(unittest.TestCase):
         self.driver._command = command
         return saved, watch_args
 
+    def capture_publisher(self):
+        published = []
+        self.hub.set_publisher(lambda event, data, cursor=None: published.append((event, data, cursor)))
+        return published
+
     def test_watch_uses_after_cursor_and_keeps_committed_cursor_when_fetch_fails(self):
         os.environ["FAKE_WX_WATCH_EVENTS"] = json.dumps([
             {"kind": "message.committed", "cursor": "101", "data": {"messageId": "msg-1", "threadId": "filehelper", "direction": "incoming"}},
@@ -784,7 +1045,7 @@ class WatchCursorTest(unittest.TestCase):
             }
 
         self.driver._fetch_message = fetch
-        subscriber = self.hub.subscribe()
+        published = self.capture_publisher()
         self.driver.start()
         self.assertTrue(self.wait_for(lambda: saved == ["101", "102"]), saved)
         self.driver.stop()
@@ -798,15 +1059,8 @@ class WatchCursorTest(unittest.TestCase):
         self.assertEqual(watch_args[1], ["messages", "watch", "--after", "100"])
         with open(self.cursor, encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)["cursor"], "102")
-        frames = []
-        while True:
-            try:
-                frame = subscriber.get_nowait()
-            except queue.Empty:
-                break
-            if frame.startswith("event: message"):
-                frames.append(frame)
-        self.assertEqual(len(frames), 2)
+        message_events = [item for item in published if item[0] == "message"]
+        self.assertEqual([item[2] for item in message_events], ["101", "102"])
 
     def test_watch_commits_cursor_only_after_publish_success(self):
         with open(self.cursor, "w", encoding="utf-8") as fh:
@@ -824,15 +1078,15 @@ class WatchCursorTest(unittest.TestCase):
         attempts = []
         published = []
 
-        def publish(message):
+        def publish(message, cursor=None):
             attempts.append(message.get("id"))
             if len(attempts) == 1:
                 raise RuntimeError("simulated publish failure")
             published.append(message.get("id"))
-            original_publish(message)
+            original_publish(message, cursor=cursor)
 
         self.driver._publish_message = publish
-        subscriber = self.hub.subscribe()
+        hub_events = self.capture_publisher()
         self.driver.start()
         self.assertTrue(self.wait_for(lambda: saved == ["201"]), saved)
         self.driver.stop()
@@ -847,62 +1101,173 @@ class WatchCursorTest(unittest.TestCase):
         self.assertEqual(watch_args[1], ["messages", "watch", "--after", "200"])
         with open(self.cursor, encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)["cursor"], "201")
-        frames = []
-        while True:
+        self.assertEqual(len([item for item in hub_events if item[0] == "message"]), 1)
+
+    def test_event_ack_commits_cursor_only_after_ack(self):
+        with open(self.cursor, "w", encoding="utf-8") as fh:
+            json.dump({"cursor": "300"}, fh)
+        os.environ["FAKE_WX_MESSAGE"] = json.dumps({
+            "id": "msg-ack", "threadId": "filehelper", "senderId": "filehelper",
+            "direction": "incoming", "type": 1, "body": "等待确认",
+            "createdAt": "2026-12-25T03:12:02+00:00", "mentions": {"self": False},
+        }, ensure_ascii=False)
+        os.environ["FAKE_WX_WATCH_EVENTS"] = json.dumps([
+            {"kind": "message.committed", "cursor": "301", "data": {"messageId": "msg-ack", "threadId": "filehelper", "direction": "incoming"}},
+        ])
+        saved, _watch_args = self.instrument()
+        output = MemoryOutput()
+        transport = nw.StdioTransport(output, ack_timeout=3.0)
+        self.hub.set_publisher(transport.emit_event)
+        self.driver.start()
+        try:
+            def has_event():
+                return any(
+                    item.get("type") == "event" and item.get("event") == "message"
+                    for item in output.messages()
+                )
+
+            self.assertTrue(self.wait_for(has_event, timeout=6.0))
+            message_event = next(
+                item for item in output.messages()
+                if item.get("type") == "event" and item.get("event") == "message"
+            )
+            self.assertEqual(message_event["cursor"], "301")
+            self.assertIn("eventId", message_event)
+            time.sleep(0.2)
+            self.assertEqual(saved, [])
+            with open(self.cursor, encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh)["cursor"], "300")
+            self.assertEqual(transport.acknowledge(event_id=message_event["eventId"]), 1)
+            self.assertTrue(self.wait_for(lambda: saved == ["301"]), saved)
+            with open(self.cursor, encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh)["cursor"], "301")
+        finally:
+            self.driver.stop()
+            transport.close("test done")
+
+    def test_event_ack_timeout_keeps_cursor_and_reconnects_old_cursor(self):
+        with open(self.cursor, "w", encoding="utf-8") as fh:
+            json.dump({"cursor": "400"}, fh)
+        os.environ["FAKE_WX_MESSAGE"] = json.dumps({
+            "id": "msg-timeout", "threadId": "filehelper", "senderId": "filehelper",
+            "direction": "incoming", "type": 1, "body": "超时重放",
+            "createdAt": "2026-12-25T03:12:02+00:00", "mentions": {"self": False},
+        }, ensure_ascii=False)
+        os.environ["FAKE_WX_WATCH_EVENTS"] = json.dumps([
+            {"kind": "message.committed", "cursor": "401", "data": {"messageId": "msg-timeout", "threadId": "filehelper", "direction": "incoming"}},
+        ])
+        saved, watch_args = self.instrument()
+        output = MemoryOutput()
+        transport = nw.StdioTransport(output, ack_timeout=0.35)
+        self.hub.set_publisher(transport.emit_event)
+        self.driver.start()
+        try:
+            self.assertTrue(
+                self.wait_for(
+                    lambda: any(
+                        item.get("type") == "event" and item.get("event") == "message" and item.get("cursor") == "401"
+                        for item in output.messages()
+                    ),
+                    timeout=6.0,
+                )
+            )
+            self.assertTrue(self.wait_for(lambda: len(watch_args) >= 2, timeout=6.0), watch_args)
+            self.assertEqual(watch_args[0], ["messages", "watch", "--after", "400"])
+            self.assertEqual(watch_args[1], ["messages", "watch", "--after", "400"])
+            self.assertEqual(saved, [])
+            with open(self.cursor, encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh)["cursor"], "400")
+        finally:
+            self.driver.stop()
+            transport.close("test done")
+
+    def test_event_output_failure_never_commits_cursor(self):
+        with open(self.cursor, "w", encoding="utf-8") as fh:
+            json.dump({"cursor": "500"}, fh)
+        os.environ["FAKE_WX_MESSAGE"] = json.dumps({
+            "id": "msg-write-fail", "threadId": "filehelper", "senderId": "filehelper",
+            "direction": "incoming", "type": 1, "body": "写失败",
+            "createdAt": "2026-12-25T03:12:02+00:00", "mentions": {"self": False},
+        }, ensure_ascii=False)
+        os.environ["FAKE_WX_WATCH_EVENTS"] = json.dumps([
+            {"kind": "message.committed", "cursor": "501", "data": {"messageId": "msg-write-fail", "threadId": "filehelper", "direction": "incoming"}},
+        ])
+        saved, watch_args = self.instrument()
+        output = MemoryOutput()
+        output.fail = BrokenPipeError("stdout closed")
+        transport = nw.StdioTransport(output, ack_timeout=1.0)
+        self.hub.set_publisher(transport.emit_event)
+        stderr_io = io.StringIO()
+        with contextlib.redirect_stderr(stderr_io):
+            self.driver.start()
             try:
-                frame = subscriber.get_nowait()
-            except queue.Empty:
-                break
-            if frame.startswith("event: message"):
-                frames.append(frame)
-        self.assertEqual(len(frames), 1)
+                self.assertTrue(self.wait_for(lambda: len(watch_args) >= 2, timeout=6.0), watch_args)
+                time.sleep(0.2)
+                self.assertEqual(saved, [])
+                with open(self.cursor, encoding="utf-8") as fh:
+                    self.assertEqual(json.load(fh)["cursor"], "500")
+                self.assertEqual(output.writes, 1)
+                stderr_text = stderr_io.getvalue()
+                self.assertEqual(stderr_text.count("stdout 写入失败"), 1)
+                self.assertGreaterEqual(stderr_text.count("事件发送未确认"), 1)
+            finally:
+                self.driver.stop()
+                transport.close("test done")
 
 
 
-class HttpAppTest(unittest.TestCase):
+class WorkerDispatchTest(unittest.TestCase):
     def setUp(self):
-        self.hub = na.EventHub()
+        self.hub = nw.EventHub()
         self.driver = FakeDriver(self.hub)
-        self.app = na.NativeApiApp(self.driver, api_key="test-key", host="127.0.0.1", port=0)
-        self.app.start_background()
-        self.base = "http://127.0.0.1:{}".format(self.app.port)
+        self.app = nw.NativeWorkerApp(self.driver)
 
-    def tearDown(self):
-        self.app.stop()
+    def dispatch(self, method, path, body=None):
+        return self.app.dispatch(method, path, body)
 
-    def test_health_auth_and_offline_status(self):
-        status, body = call(self.base + "/health", token=None)
-        self.assertEqual(status, 401)
-        self.assertFalse(body["ok"])
-        status, body = call(self.base + "/health")
+    def test_health_offline_and_route_error_responses(self):
+        status, body = self.dispatch("GET", "/health")
         self.assertEqual(status, 200)
         self.assertTrue(body["ok"])
         self.assertEqual(body["driver"], "wx-bridge-native")
         self.assertEqual(body["account"]["wxid"], "wxid_bot")
+        status, body = self.dispatch("GET", "/health?probe=1")
+        self.assertEqual(status, 200)
         self.driver.online = False
-        status, body = call(self.base + "/health")
+        status, body = self.dispatch("GET", "/health")
         self.assertEqual(status, 503)
         self.assertFalse(body["ok"])
+        self.assertEqual(body["error"]["code"], "offline")
+        for method, path in (("GET", "/events"), ("GET", "/missing"), ("POST", "/missing")):
+            status, body = self.dispatch(method, path, {} if method == "POST" else None)
+            self.assertEqual(status, 404)
+            self.assertEqual(body, {"ok": False, "error": {"code": "unsupported", "message": "not found"}})
+        status, body = self.dispatch("POST", "/messages", "not-an-object")
+        self.assertEqual(status, 400)
+        self.assertEqual(body["error"], {"code": "invalid", "message": "invalid JSON body"})
+        status, body = self.dispatch("PATCH", "/health")
+        self.assertEqual(status, 400)
+        self.assertEqual(body["error"]["code"], "invalid")
 
-    def test_send_validation_auth_success_and_error(self):
-        status, body = call(self.base + "/messages", "POST", {"conversationId": "filehelper", "kind": "text", "content": "你好", "requestId": "r1"})
+    def test_send_validation_success_and_error(self):
+        status, body = self.dispatch("POST", "/messages", {"conversationId": "filehelper", "kind": "text", "content": "你好", "requestId": "r1"})
         self.assertEqual(status, 200)
         self.assertTrue(body["ok"])
         self.assertEqual(body["messageId"], "wxmsg_1")
         self.assertEqual(self.driver.sent, [("filehelper", "你好", "r1", "text", "")])
 
-        _, body = call(self.base + "/messages", "POST", {"conversationId": "", "kind": "text", "content": "x"})
+        _, body = self.dispatch("POST", "/messages", {"conversationId": "", "kind": "text", "content": "x"})
         self.assertEqual(body["error"]["code"], "invalid")
-        _, body = call(self.base + "/messages", "POST", {"conversationId": "filehelper", "kind": "audio", "content": "x"})
+        _, body = self.dispatch("POST", "/messages", {"conversationId": "filehelper", "kind": "audio", "content": "x"})
         self.assertEqual(body["error"]["code"], "unsupported")
-        _, body = call(self.base + "/messages", "POST", {"conversationId": "filehelper", "kind": "image", "content": "x"})
+        _, body = self.dispatch("POST", "/messages", {"conversationId": "filehelper", "kind": "image", "content": "x"})
         self.assertEqual(body["error"]["code"], "invalid")
         fd, media_path = tempfile.mkstemp(suffix=".png")
         os.close(fd)
         try:
-            _, body = call(
-                self.base + "/messages",
+            _, body = self.dispatch(
                 "POST",
+                "/messages",
                 {"conversationId": "filehelper", "kind": "image", "mediaPath": media_path, "requestId": "r-img"},
             )
             self.assertTrue(body["ok"])
@@ -910,35 +1275,32 @@ class HttpAppTest(unittest.TestCase):
         finally:
             os.unlink(media_path)
         self.driver.fail = ("risk", "操作频繁")
-        _, body = call(self.base + "/messages", "POST", {"conversationId": "filehelper", "kind": "text", "content": "x"})
+        _, body = self.dispatch("POST", "/messages", {"conversationId": "filehelper", "kind": "text", "content": "x"})
         self.assertEqual(body["error"]["code"], "risk")
-        status, _ = call(self.base + "/messages", "POST", {"conversationId": "filehelper", "kind": "text", "content": "x"}, token=None)
-        self.assertEqual(status, 401)
         self.driver.fail = None
-        _, body = call(self.base + "/media", "POST", {"conversationId": "filehelper", "messageId": "m1", "maxBytes": 1024})
+        _, body = self.dispatch("POST", "/media", {"conversationId": "filehelper", "messageId": "m1", "maxBytes": 1024})
         self.assertTrue(body["ok"])
         self.assertEqual(self.driver.media_calls[-1], ("filehelper", "m1", 1024))
         self.assertTrue(base64.b64decode(body["media"]["contentBase64"]).startswith(b"\x89PNG"))
-        _, body = call(self.base + "/media", "POST", {"conversationId": "filehelper"})
+        _, body = self.dispatch("POST", "/media", {"conversationId": "filehelper"})
         self.assertEqual(body["error"]["code"], "invalid")
-        status, _ = call(self.base + "/media", "POST", {"conversationId": "filehelper", "messageId": "m1"}, token=None)
-        self.assertEqual(status, 401)
+
     def test_sticker_and_protocol_endpoints(self):
-        status, body = call(self.base + "/stickers")
+        status, body = self.dispatch("GET", "/stickers")
         self.assertEqual(status, 200)
         self.assertTrue(body["ok"])
         self.assertEqual(body["items"][0]["id"], "stk-1")
-        status, body = call(self.base + "/stickers/preview", "POST", {"id": "stk-1"})
+        status, body = self.dispatch("POST", "/stickers/preview", {"id": "stk-1"})
         self.assertTrue(body["ok"])
         self.assertTrue(base64.b64decode(body["preview"]["contentBase64"]).startswith(b"\x89PNG"))
-        _, body = call(self.base + "/messages", "POST", {"conversationId": "filehelper", "kind": "sticker"})
+        _, body = self.dispatch("POST", "/messages", {"conversationId": "filehelper", "kind": "sticker"})
         self.assertEqual(body["error"]["code"], "invalid")
-        _, body = call(self.base + "/messages", "POST", {"conversationId": "filehelper", "kind": "sticker", "stickerId": "stk-1", "requestId": "r-stk"})
+        _, body = self.dispatch("POST", "/messages", {"conversationId": "filehelper", "kind": "sticker", "stickerId": "stk-1", "requestId": "r-stk"})
         self.assertTrue(body["ok"])
         self.assertEqual(self.driver.last_send["sticker_id"], "stk-1")
         self.assertEqual(self.driver.sent[-1][3], "sticker")
 
-        _, body = call(self.base + "/messages", "POST", {
+        _, body = self.dispatch("POST", "/messages", {
             "conversationId": "filehelper", "kind": "text", "content": "回复",
             "quoteMessageId": "m1", "mentions": ["wxid_member"], "mentionAll": True,
         })
@@ -946,40 +1308,387 @@ class HttpAppTest(unittest.TestCase):
         self.assertEqual(self.driver.last_send["options"]["mentions"], ["wxid_member"])
         self.assertTrue(self.driver.last_send["options"]["mentionAll"])
 
-        _, body = call(self.base + "/chats", "POST", {"conversationId": "room@chatroom", "action": "get"})
+        _, body = self.dispatch("POST", "/chats", {"conversationId": "room@chatroom", "action": "get"})
         self.assertTrue(body["ok"])
         self.assertEqual(body["chat"]["displayName"], "测试聊天")
-        _, body = call(self.base + "/chats", "POST", {"conversationId": "room@chatroom", "action": "unread"})
+        _, body = self.dispatch("POST", "/chats", {"conversationId": "room@chatroom", "action": "unread"})
         self.assertTrue(body["ok"])
         self.assertEqual(body["result"]["state"], "completed")
-        _, body = call(self.base + "/group-members", "POST", {"conversationId": "room@chatroom", "limit": 10})
+        _, body = self.dispatch("POST", "/group-members", {"conversationId": "room@chatroom", "limit": 10})
         self.assertEqual(body["items"][0]["id"], "wxid_member")
-        _, body = call(self.base + "/messages/recall", "POST", {"conversationId": "filehelper", "messageId": "m1"})
+        _, body = self.dispatch("POST", "/messages/recall", {"conversationId": "filehelper", "messageId": "m1"})
         self.assertTrue(body["recalled"])
-        status, _ = call(self.base + "/stickers", token=None)
-        self.assertEqual(status, 401)
+        _, body = self.dispatch("POST", "/avatar", {"kind": "contact", "target": "wxid_friend"})
+        self.assertEqual(body["error"]["code"], "unsupported")
+
+    def test_stdio_only_entrypoint(self):
+        self.assertTrue(nw.parse_args(["--stdio"]).stdio)
+        self.assertTrue(nw.parse_args([]).stdio)
+        self.assertNotIn("http", nw.__dict__)
+        self.assertNotIn("serve_forever", nw.__dict__)
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                nw.parse_args(["--port", "8791"])
 
 
+class StdioTransportTest(unittest.TestCase):
+    def wait_for_event(self, output, cursor, timeout=3.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            for item in output.messages():
+                if item.get("type") == "event" and item.get("cursor") == cursor:
+                    return item
+            time.sleep(0.02)
+        return None
 
-    def test_sse_forwards_message_and_status_events(self):
-        import http.client
+    def test_event_ack_by_event_id_and_cursor(self):
+        output = MemoryOutput()
+        transport = nw.StdioTransport(output, ack_timeout=2.0)
+        errors = []
 
-        conn = http.client.HTTPConnection("127.0.0.1", self.app.port, timeout=5)
-        conn.request("GET", "/events", headers={"Authorization": "Bearer test-key"})
-        response = conn.getresponse()
-        self.assertEqual(response.status, 200)
-        self.assertIn("text/event-stream", response.getheader("Content-Type") or "")
-        first = response.fp.readline()
-        self.assertTrue(first.startswith(b":"))
-        blank = response.fp.readline()
-        self.assertEqual(blank.strip(), b"")
-        time.sleep(0.1)
-        self.hub.publish("message", {"conversationId": "filehelper", "content": "hello"})
-        event_line = response.fp.readline().decode("utf-8")
-        data_line = response.fp.readline().decode("utf-8")
-        self.assertEqual(event_line.strip(), "event: message")
-        self.assertIn('"content":"hello"', data_line)
-        conn.close()
+        def emit(cursor):
+            try:
+                transport.emit_event("message", {"seq": cursor}, cursor=cursor)
+            except Exception as exc:
+                errors.append(exc)
+
+        for cursor in ("700", "701"):
+            thread = threading.Thread(target=emit, args=(cursor,))
+            thread.start()
+            event = self.wait_for_event(output, cursor)
+            self.assertIsNotNone(event)
+            self.assertTrue(thread.is_alive(), "带 cursor 的事件应阻塞等待 ack")
+            if cursor == "700":
+                self.assertEqual(transport.acknowledge(event_id=event["eventId"]), 1)
+            else:
+                self.assertEqual(transport.acknowledge(cursor="701"), 1)
+            thread.join(timeout=2.0)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+
+    def test_event_without_cursor_returns_without_ack(self):
+        output = MemoryOutput()
+        transport = nw.StdioTransport(output, ack_timeout=2.0)
+        transport.emit_event("status", {"online": True})
+        [event] = output.messages()
+        self.assertEqual(event["type"], "event")
+        self.assertEqual(event["event"], "status")
+        self.assertIn("eventId", event)
+        self.assertNotIn("cursor", event)
+        self.assertEqual(event["data"], {"online": True})
+
+    def test_event_ack_timeout_does_not_accept_late_ack(self):
+        output = MemoryOutput()
+        transport = nw.StdioTransport(output, ack_timeout=0.15)
+        errors = []
+
+        def emit():
+            try:
+                transport.emit_event("message", {"seq": 601}, cursor="601")
+            except Exception as exc:
+                errors.append(exc)
+
+        thread = threading.Thread(target=emit)
+        thread.start()
+        thread.join(timeout=2.0)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], nw.EventAckTimeout)
+        self.assertEqual(transport.acknowledge(cursor="601"), 0)
+
+    def test_close_cancels_pending_ack_without_success(self):
+        output = MemoryOutput()
+        transport = nw.StdioTransport(output, ack_timeout=5.0)
+        errors = []
+
+        def emit():
+            try:
+                transport.emit_event("message", {"seq": 602}, cursor="602")
+            except Exception as exc:
+                errors.append(exc)
+
+        thread = threading.Thread(target=emit)
+        thread.start()
+        self.assertIsNotNone(self.wait_for_event(output, "602"))
+        transport.close("worker stopping")
+        thread.join(timeout=2.0)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], nw.EventDeliveryError)
+        self.assertNotIsInstance(errors[0], nw.EventAckTimeout)
+
+    def test_stdout_failure_logs_once_and_drops_pending_event(self):
+        output = MemoryOutput()
+        output.fail = BrokenPipeError("stdout closed")
+        failures = []
+        transport = nw.StdioTransport(output, ack_timeout=1.0, on_output_failure=failures.append)
+        stderr_io = io.StringIO()
+        with contextlib.redirect_stderr(stderr_io):
+            for _ in range(5):
+                self.assertFalse(transport.write_message({"type": "ready"}))
+            self.assertTrue(transport.output_failed)
+            with self.assertRaises(nw.EventDeliveryError) as ctx:
+                transport.emit_event("message", {"seq": 603}, cursor="603")
+            self.assertNotIsInstance(ctx.exception, nw.EventAckTimeout)
+        self.assertEqual(output.writes, 1)
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(stderr_io.getvalue().count("stdout 写入失败"), 1)
+
+
+class StdioRuntimeTest(unittest.TestCase):
+    def test_concurrent_requests_do_not_mix_responses(self):
+        output = MemoryOutput()
+        runtime = nw.StdioWorkerRuntime(
+            SlowChatDriver(nw.EventHub()),
+            input_stream=io.StringIO(""),
+            output_stream=output,
+            ack_timeout=1.0,
+        )
+        for index in range(8):
+            runtime._handle_input_line(json.dumps({
+                "id": "req-{}".format(index),
+                "method": "POST",
+                "path": "/chats",
+                "body": {"conversationId": "c-{}".format(index), "action": "get"},
+            }))
+        self.assertTrue(runtime._wait_for_requests(5.0))
+        messages = output.messages()
+        self.assertEqual(len(messages), 8)
+        by_id = {}
+        for message in messages:
+            self.assertEqual(message["type"], "response")
+            self.assertEqual(message["status"], 200)
+            by_id[message["id"]] = message
+        self.assertEqual(set(by_id), {"req-{}".format(i) for i in range(8)})
+        for index in range(8):
+            body = by_id["req-{}".format(index)]["body"]
+            self.assertTrue(body["ok"])
+            self.assertEqual(body["chat"]["id"], "c-{}".format(index))
+
+    def test_invalid_stdin_lines_and_protocol_errors(self):
+        output = MemoryOutput()
+        runtime = nw.StdioWorkerRuntime(
+            FakeDriver(nw.EventHub()),
+            input_stream=io.StringIO(""),
+            output_stream=output,
+            ack_timeout=1.0,
+        )
+        stderr_io = io.StringIO()
+        with contextlib.redirect_stderr(stderr_io):
+            runtime._handle_input_line("{broken")
+            runtime._handle_input_line("[1,2]")
+            runtime._handle_input_line("")
+            runtime._handle_input_line(json.dumps({"method": "GET", "path": "/health"}))
+            runtime._handle_input_line(json.dumps({"id": "r1", "method": "PATCH", "path": "/health"}))
+            runtime._handle_input_line(json.dumps({"id": "r2", "method": "GET", "path": ""}))
+            runtime._handle_input_line(json.dumps({"id": "r3", "method": "GET", "path": "/unknown"}))
+            runtime._handle_input_line(json.dumps({"id": "r4", "method": "POST", "path": "/messages", "body": ["bad"]}))
+            runtime._handle_input_line(json.dumps({"type": "ack"}))
+            runtime._handle_input_line(json.dumps({"type": "weird"}))
+            self.assertTrue(runtime._wait_for_requests(3.0))
+        responses = {m["id"]: m for m in output.messages() if m.get("type") == "response"}
+        self.assertEqual(set(responses), {"r1", "r2", "r3", "r4"})
+        for request_id in ("r1", "r2"):
+            self.assertEqual(responses[request_id]["status"], 400)
+            self.assertEqual(responses[request_id]["body"]["error"]["code"], "invalid")
+        self.assertEqual(responses["r3"]["status"], 404)
+        self.assertEqual(responses["r3"]["body"]["error"]["code"], "unsupported")
+        self.assertEqual(responses["r4"]["status"], 400)
+        self.assertEqual(responses["r4"]["body"]["error"], {"code": "invalid", "message": "invalid JSON body"})
+        self.assertIn("无法解析", stderr_io.getvalue())
+        self.assertIn("缺少 eventId/cursor", stderr_io.getvalue())
+
+    def test_stdin_ack_forms_release_event_waiter(self):
+        output = MemoryOutput()
+        runtime = nw.StdioWorkerRuntime(
+            FakeDriver(nw.EventHub()),
+            input_stream=io.StringIO(""),
+            output_stream=output,
+            ack_timeout=2.0,
+        )
+        errors = []
+
+        def wait_event(cursor, ack_builder):
+            def emit():
+                try:
+                    runtime.transport.emit_event("message", {"seq": cursor}, cursor=cursor)
+                except Exception as exc:
+                    errors.append(exc)
+
+            thread = threading.Thread(target=emit)
+            thread.start()
+            event = None
+            deadline = time.time() + 3.0
+            while time.time() < deadline and event is None:
+                for item in output.messages():
+                    if item.get("type") == "event" and item.get("cursor") == cursor:
+                        event = item
+                        break
+                time.sleep(0.02)
+            self.assertIsNotNone(event)
+            runtime._handle_input_line(json.dumps(ack_builder(event), ensure_ascii=False))
+            thread.join(timeout=2.0)
+            self.assertFalse(thread.is_alive())
+
+        wait_event("710", lambda event: {"type": "ack", "eventId": event["eventId"]})
+        wait_event("711", lambda event: {"type": "ack", "cursor": "711"})
+        wait_event("712", lambda event: {"type": "event_ack", "id": event["eventId"]})
+        self.assertEqual(errors, [])
+
+
+class StdioProcessTest(unittest.TestCase):
+    def read_ready(self, worker):
+        first = worker.read_message(timeout=6.0)
+        self.assertEqual(first, {"type": "ready"})
+
+    def test_ready_request_response_and_stdout_is_json_only(self):
+        with WorkerProcess(cursor="100", ack_timeout=5.0) as worker:
+            self.read_ready(worker)
+            worker.send_request("req-health", "GET", "/health")
+            response = worker.wait_for(
+                lambda m: m.get("type") == "response" and m.get("id") == "req-health",
+                timeout=6.0,
+            )
+            self.assertEqual(response["status"], 200)
+            self.assertTrue(response["body"]["ok"])
+            self.assertEqual(response["body"]["driver"], "wx-bridge-native")
+            self.assertEqual(response["body"]["account"]["wxid"], "wxid_bot")
+
+            worker.send_request("req-send", "POST", "/messages", {
+                "conversationId": "filehelper", "kind": "text", "content": "你好", "requestId": "r1",
+            })
+            response = worker.wait_for(
+                lambda m: m.get("type") == "response" and m.get("id") == "req-send",
+                timeout=6.0,
+            )
+            self.assertEqual(response["status"], 200)
+            self.assertTrue(response["body"]["ok"])
+            self.assertEqual(response["body"]["messageId"], "srv-1")
+
+            worker.send_request("req-bad", "POST", "/messages", "not-object")
+            response = worker.wait_for(
+                lambda m: m.get("type") == "response" and m.get("id") == "req-bad",
+                timeout=6.0,
+            )
+            self.assertEqual(response["status"], 400)
+            self.assertEqual(response["body"]["error"], {"code": "invalid", "message": "invalid JSON body"})
+
+            worker.send_request("req-missing", "POST", "/no-such-route", {})
+            response = worker.wait_for(
+                lambda m: m.get("type") == "response" and m.get("id") == "req-missing",
+                timeout=6.0,
+            )
+            self.assertEqual(response["status"], 404)
+            self.assertEqual(response["body"]["error"]["code"], "unsupported")
+
+            worker.send_raw("not-json\n")
+            worker.send_raw('{"id":123,"method":"GET","path":"/health"}\n')
+            worker.send_request("req-after", "GET", "/stickers")
+            response = worker.wait_for(
+                lambda m: m.get("type") == "response" and m.get("id") == "req-after",
+                timeout=6.0,
+            )
+            self.assertEqual(response["status"], 200)
+            self.assertTrue(response["body"]["ok"])
+            worker.close_stdin()
+            self.assertEqual(worker.wait_exit(timeout=6.0), 0)
+            for raw in worker.stdout_lines():
+                parsed = json.loads(raw)
+                self.assertIn(parsed.get("type"), ("ready", "response", "event"))
+            self.assertNotIn("Traceback", worker.stderr_text())
+
+    def test_concurrent_requests_over_stdio_keep_response_ids(self):
+        with WorkerProcess(cursor="100", ack_timeout=5.0) as worker:
+            self.read_ready(worker)
+            for index in range(8):
+                worker.send_request("req-{}".format(index), "POST", "/chats", {
+                    "conversationId": "c-{}".format(index), "action": "get",
+                })
+            responses = worker.wait_for_count(
+                lambda m: m.get("type") == "response",
+                8,
+                timeout=10.0,
+            )
+            by_id = {item["id"]: item for item in responses}
+            self.assertEqual(len(by_id), 8)
+            for index in range(8):
+                body = by_id["req-{}".format(index)]["body"]
+                self.assertTrue(body["ok"])
+                self.assertEqual(body["chat"]["id"], "c-{}".format(index))
+            worker.close_stdin()
+            self.assertEqual(worker.wait_exit(timeout=6.0), 0)
+            for raw in worker.stdout_lines():
+                json.loads(raw)
+
+    def test_event_ack_commits_cursor(self):
+        env = {
+            "FAKE_WX_MESSAGE": json.dumps({
+                "id": "msg-ack", "threadId": "filehelper", "senderId": "filehelper",
+                "direction": "incoming", "type": 1, "body": "需要确认",
+                "createdAt": "2026-12-25T03:12:02+00:00", "mentions": {"self": False},
+            }, ensure_ascii=False),
+            "FAKE_WX_WATCH_EVENTS": json.dumps([
+                {"kind": "message.committed", "cursor": "101", "data": {"messageId": "msg-ack", "threadId": "filehelper", "direction": "incoming"}},
+            ]),
+        }
+        with WorkerProcess(cursor="100", ack_timeout=5.0, env=env) as worker:
+            self.read_ready(worker)
+            event = worker.wait_for(
+                lambda m: m.get("type") == "event" and m.get("event") == "message" and m.get("cursor") == "101",
+                timeout=8.0,
+            )
+            self.assertIn("eventId", event)
+            self.assertEqual(event["data"]["externalId"], "msg-ack")
+            self.assertEqual(event["data"]["content"], "需要确认")
+            time.sleep(0.2)
+            self.assertEqual(worker.cursor_value(), "100")
+            worker.send({"type": "ack", "eventId": event["eventId"]})
+            self.assertTrue(worker.wait_for_cursor("101", timeout=5.0), worker.cursor_value())
+            worker.close_stdin()
+            self.assertEqual(worker.wait_exit(timeout=6.0), 0)
+
+    def test_event_unacked_timeout_replays_with_old_cursor(self):
+        env = {
+            "FAKE_WX_MESSAGE": json.dumps({
+                "id": "msg-replay", "threadId": "filehelper", "senderId": "filehelper",
+                "direction": "incoming", "type": 1, "body": "超时重放",
+                "createdAt": "2026-12-25T03:12:02+00:00", "mentions": {"self": False},
+            }, ensure_ascii=False),
+            "FAKE_WX_WATCH_EVENTS": json.dumps([
+                {"kind": "message.committed", "cursor": "101", "data": {"messageId": "msg-replay", "threadId": "filehelper", "direction": "incoming"}},
+            ]),
+        }
+        with WorkerProcess(cursor="100", ack_timeout=0.35, env=env) as worker:
+            self.read_ready(worker)
+            events = worker.wait_for_count(
+                lambda m: m.get("type") == "event" and m.get("event") == "message" and m.get("cursor") == "101",
+                2,
+                timeout=10.0,
+            )
+            self.assertNotEqual(events[0]["eventId"], events[1]["eventId"])
+            self.assertEqual(worker.cursor_value(), "100")
+            watch_calls = [argv for argv in worker.calls() if "messages" in argv and "watch" in argv]
+            self.assertGreaterEqual(len(watch_calls), 2)
+            for argv in watch_calls:
+                self.assertIn("--after", argv)
+                self.assertEqual(argv[argv.index("--after") + 1], "100")
+            worker.close_stdin()
+            self.assertEqual(worker.wait_exit(timeout=6.0), 0)
+            self.assertEqual(worker.cursor_value(), "100")
+
+    def test_stdin_eof_stops_worker_cleanly(self):
+        with WorkerProcess(cursor="100", ack_timeout=5.0) as worker:
+            self.read_ready(worker)
+            worker.close_stdin()
+            self.assertEqual(worker.wait_exit(timeout=6.0), 0)
+            self.assertNotIn("Traceback", worker.stderr_text())
+
+    def test_sigterm_stops_worker_cleanly(self):
+        with WorkerProcess(cursor="100", ack_timeout=5.0) as worker:
+            self.read_ready(worker)
+            worker.terminate()
+            self.assertEqual(worker.wait_exit(timeout=6.0), 0)
+            self.assertNotIn("Traceback", worker.stderr_text())
 
 
 
@@ -993,17 +1702,14 @@ class SocialProtocolTest(unittest.TestCase):
         self.log = os.path.join(self.tmp.name, "wx.log")
         self.old_log = os.environ.get("FAKE_WX_LOG")
         os.environ["FAKE_WX_LOG"] = self.log
-        self.hub = na.EventHub()
-        self.driver = na.NativeCoreDriver(
+        self.hub = nw.EventHub()
+        self.driver = nw.NativeCoreDriver(
             self.hub, wx_bin=self.wx, server_url="http://127.0.0.1:18990",
             token_file="/tmp/not-a-real-token-file", account="wxbridge", command_timeout=5.0,
         )
-        self.app = na.NativeApiApp(self.driver, api_key="test-key", host="127.0.0.1", port=0)
-        self.app.start_background()
-        self.base = "http://127.0.0.1:{}".format(self.app.port)
+        self.app = nw.NativeWorkerApp(self.driver)
 
     def tearDown(self):
-        self.app.stop()
         self.driver.stop()
         if self.old_log is None:
             os.environ.pop("FAKE_WX_LOG", None)
@@ -1026,10 +1732,13 @@ class SocialProtocolTest(unittest.TestCase):
                 return argv
         raise AssertionError("未找到 CLI 调用 {}，最近调用：{}".format(needles, self.calls()[-4:]))
 
+    def post(self, path, payload):
+        return self.app.dispatch("POST", path, payload)
+
     def test_legacy_binary_reject_falls_back_to_local_delete_only(self):
         os.environ["FAKE_WX_NO_REJECT"] = "1"
         try:
-            _, body = call(self.base + "/friend-requests", "POST", {"action": "reject", "payload": {"id": "req-legacy", "expectedVersion": "v3"}})
+            _, body = self.post("/friend-requests", {"action": "reject", "payload": {"id": "req-legacy", "expectedVersion": "v3"}})
             self.assertTrue(body["ok"])
             self.assertEqual(body["result"]["remoteApplied"], False)
             self.assertEqual(body["result"]["remoteRejected"], False)
@@ -1042,7 +1751,7 @@ class SocialProtocolTest(unittest.TestCase):
             os.environ.pop("FAKE_WX_NO_REJECT", None)
 
     def test_health_declares_social_capabilities(self):
-        status, body = call(self.base + "/health")
+        status, body = self.app.dispatch("GET", "/health")
         self.assertEqual(status, 200)
         self.assertEqual(body["version"], "1.1")
         self.assertTrue(body["capabilities"]["moments"])
@@ -1051,38 +1760,38 @@ class SocialProtocolTest(unittest.TestCase):
         self.assertFalse(body["capabilities"]["friendRequestRemoteCancel"])
 
     def test_contacts_friend_request_moments_and_groups_protocol(self):
-        _, body = call(self.base + "/contacts", "POST", {"action": "list", "payload": {"limit": 5, "search": "wxid"}})
+        _, body = self.post("/contacts", {"action": "list", "payload": {"limit": 5, "search": "wxid"}})
         self.assertTrue(body["ok"])
         self.assertEqual(body["result"]["items"][0]["id"], "wxid_a")
         self.assertIn("find", self.last_command("contacts", "find"))
-        _, body = call(self.base + "/contacts", "POST", {"action": "list", "payload": {"limit": 5}})
+        _, body = self.post("/contacts", {"action": "list", "payload": {"limit": 5}})
         self.assertTrue(body["ok"])
         list_argv = self.last_command("contacts", "list")
         self.assertIn("list", list_argv)
         self.assertNotIn("--search", list_argv)
-        _, body = call(self.base + "/groups", "POST", {"action": "list", "payload": {"search": "找到"}})
+        _, body = self.post("/groups", {"action": "list", "payload": {"search": "找到"}})
         self.assertTrue(body["ok"])
         self.assertEqual(body["result"]["items"][0]["id"], "room-found@chatroom")
         self.assertIn("find", self.last_command("groups", "find"))
-        _, body = call(self.base + "/contacts", "POST", {"action": "set", "payload": {"id": "wxid_a", "remark": "朋友", "starred": True, "remarkImage": "/tmp/a.png"}})
+        _, body = self.post("/contacts", {"action": "set", "payload": {"id": "wxid_a", "remark": "朋友", "starred": True, "remarkImage": "/tmp/a.png"}})
         self.assertTrue(body["ok"])
         argv = self.last_command("contacts", "set")
         self.assertIn("--starred", argv)
         self.assertIn("--remark-image", argv)
-        _, body = call(self.base + "/contact-labels", "POST", {"action": "create", "payload": {"name": "新标签"}})
+        _, body = self.post("/contact-labels", {"action": "create", "payload": {"name": "新标签"}})
         self.assertTrue(body["ok"])
         self.assertIn("create", self.last_command("contacts", "labels"))
 
         # 好友申请 accept 必须带 expectedVersion，透传幂等键与隐私参数；reject 明确仅本地
-        _, body = call(self.base + "/friend-requests", "POST", {"action": "accept", "payload": {"id": "req-1"}})
+        _, body = self.post("/friend-requests", {"action": "accept", "payload": {"id": "req-1"}})
         self.assertFalse(body["ok"])
         self.assertEqual(body["error"]["code"], "invalid")
-        _, body = call(self.base + "/friend-requests", "POST", {"action": "accept", "payload": {"id": "req-1", "expectedVersion": "v1", "chatsOnly": True, "idempotencyKey": "key-1"}})
+        _, body = self.post("/friend-requests", {"action": "accept", "payload": {"id": "req-1", "expectedVersion": "v1", "chatsOnly": True, "idempotencyKey": "key-1"}})
         self.assertTrue(body["ok"])
         argv = self.last_command("contacts", "requests", "accept")
         self.assertIn("--chats-only", argv)
         self.assertIn("--idempotency-key", argv)
-        _, body = call(self.base + "/friend-requests", "POST", {"action": "reject", "payload": {"id": "req-1", "expectedVersion": "v1", "idempotencyKey": "reject-key-1"}})
+        _, body = self.post("/friend-requests", {"action": "reject", "payload": {"id": "req-1", "expectedVersion": "v1", "idempotencyKey": "reject-key-1"}})
         self.assertTrue(body["ok"])
         self.assertEqual(body["result"]["remoteApplied"], True)
         self.assertEqual(body["result"]["remoteRejected"], True)
@@ -1091,39 +1800,39 @@ class SocialProtocolTest(unittest.TestCase):
         argv = self.last_command("contacts", "requests", "reject")
         self.assertIn("--expected-version", argv)
         self.assertIn("--idempotency-key", argv)
-        _, body = call(self.base + "/friend-requests", "POST", {"action": "cancel", "payload": {"id": "req-out", "expectedVersion": "v2"}})
+        _, body = self.post("/friend-requests", {"action": "cancel", "payload": {"id": "req-out", "expectedVersion": "v2"}})
         self.assertTrue(body["ok"])
         self.assertEqual(body["result"]["remoteApplied"], False)
         self.assertEqual(body["result"]["remoteCanceled"], False)
         self.assertEqual(body["result"]["localOnly"], True)
         self.assertIn("delete", self.last_command("contacts", "requests", "delete"))
 
-        _, body = call(self.base + "/moments", "POST", {"action": "post", "payload": {"text": "你好", "onlyMe": True, "mentions": ["wxid_a"], "idempotencyKey": "post-1"}})
+        _, body = self.post("/moments", {"action": "post", "payload": {"text": "你好", "onlyMe": True, "mentions": ["wxid_a"], "idempotencyKey": "post-1"}})
         self.assertTrue(body["ok"])
         argv = self.last_command("moments", "post")
         self.assertIn("--only-me", argv)
         self.assertIn("--idempotency-key", argv)
-        _, body = call(self.base + "/moments", "POST", {"action": "media", "payload": {"id": "m-1", "index": 0}})
+        _, body = self.post("/moments", {"action": "media", "payload": {"id": "m-1", "index": 0}})
         self.assertTrue(body["ok"])
         self.assertTrue(base64.b64decode(body["result"]["media"]["contentBase64"]).startswith(b"\x89PNG"))
         self.assertEqual(body["result"]["media"]["contentType"], "image/png")
         self.assertIn("--output", self.last_command("moments", "media"))
-        _, body = call(self.base + "/moments", "POST", {"action": "download", "payload": {"ids": ["m-1"], "format": "dir"}})
+        _, body = self.post("/moments", {"action": "download", "payload": {"ids": ["m-1"], "format": "dir"}})
         self.assertTrue(body["ok"])
         self.assertEqual(body["result"]["files"][0]["name"], "a.jpg")
 
-        _, body = call(self.base + "/groups", "POST", {"action": "find", "payload": {"query": "测试群"}})
+        _, body = self.post("/groups", {"action": "find", "payload": {"query": "测试群"}})
         self.assertTrue(body["ok"])
         argv = self.last_command("groups", "find")
-        _, body = call(self.base + "/groups", "POST", {"action": "lookup", "payload": {"id": "room1@chatroom"}})
+        _, body = self.post("/groups", {"action": "lookup", "payload": {"id": "room1@chatroom"}})
         self.assertTrue(body["ok"])
         argv = self.last_command("groups", "lookup")
-        _, body = call(self.base + "/groups", "POST", {"action": "create", "payload": {"members": ["wxid_a", "wxid_b"], "name": "新群", "idempotencyKey": "g-1"}})
+        _, body = self.post("/groups", {"action": "create", "payload": {"members": ["wxid_a", "wxid_b"], "name": "新群", "idempotencyKey": "g-1"}})
         self.assertTrue(body["ok"])
         argv = self.last_command("groups", "create")
         self.assertIn("wxid_a", argv)
         self.assertIn("--name", argv)
-        _, body = call(self.base + "/groups", "POST", {"action": "qr-code", "payload": {"id": "room-new@chatroom"}})
+        _, body = self.post("/groups", {"action": "qr-code", "payload": {"id": "room-new@chatroom"}})
         self.assertTrue(body["ok"])
         self.assertTrue(base64.b64decode(body["result"]["media"]["contentBase64"]).startswith(b"\x89PNG"))
 
@@ -1154,10 +1863,10 @@ class NativeProtocolExtensionTest(unittest.TestCase):
         d.calls.clear()
         np.execute_native(d, "me", "qr", {"style": "colorful"})
         self.assertEqual(d.calls[-1][0], ["me", "qr-code", "--style=colorful"])
-        with self.assertRaises(na.SocialActionError) as ctx:
+        with self.assertRaises(nw.SocialActionError) as ctx:
             np.execute_native(d, "me", "set", {"clearSignature": True, "signature": "x"})
         self.assertEqual(ctx.exception.code, "invalid")
-        with self.assertRaises(na.SocialActionError):
+        with self.assertRaises(nw.SocialActionError):
             np.execute_native(d, "me", "set", {"unknown": 1})
 
     def test_favorites_actions_and_validation(self):
@@ -1188,12 +1897,12 @@ class NativeProtocolExtensionTest(unittest.TestCase):
         self.assertEqual(media["media"]["contentType"], "image/png")
         self.assertTrue(base64.b64decode(media["media"]["contentBase64"]).startswith(b"\x89PNG"))
         for args in ({"text": "   "}, {"text": "x" * 4001}):
-            with self.assertRaises(na.SocialActionError):
+            with self.assertRaises(nw.SocialActionError):
                 np.execute_native(d, "favorites", "add-text", args)
-        with self.assertRaises(na.SocialActionError):
+        with self.assertRaises(nw.SocialActionError):
             np.execute_native(d, "favorites", "media", {"id": "fav-1", "quality": "huge"})
         for bad in ({"id": "-bad"}, {"id": "fav-1", "starred": "yes"}, {"id": "fav-1", "addTags": []}, {"limit": 0}):
-            with self.assertRaises(na.SocialActionError):
+            with self.assertRaises(nw.SocialActionError):
                 np.execute_native(d, "favorites", "list" if "limit" in bad else ("star" if "starred" in bad else ("set-tags" if "addTags" in bad else "remove")), bad)
 
     def test_messages_tools_and_validation(self):
@@ -1223,7 +1932,7 @@ class NativeProtocolExtensionTest(unittest.TestCase):
             ("reminder-remove", {"id": "bad id"}),
             ("delete-everything", {"id": "msg-1"}),
         ):
-            with self.assertRaises(na.SocialActionError) as ctx:
+            with self.assertRaises(nw.SocialActionError) as ctx:
                 np.execute_native(d, "messages", action, body)
             self.assertIn(ctx.exception.code, ("invalid", "unsupported"))
 
@@ -1245,7 +1954,7 @@ class NativeProtocolExtensionTest(unittest.TestCase):
             ("account-operations", "delete", {"id": "op"}),
             ("native-unknown", "list", {}),
         ):
-            with self.assertRaises(na.SocialActionError) as ctx:
+            with self.assertRaises(nw.SocialActionError) as ctx:
                 np.execute_native(d, domain, action, body)
             self.assertIn(ctx.exception.code, ("invalid", "unsupported"))
         caps = np.capabilities()

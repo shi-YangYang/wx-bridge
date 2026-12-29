@@ -244,7 +244,7 @@ function SocialContent({ accountId, section }: { accountId: string; section: Soc
   };
   return (
     <div className="wb-social-page">
-      {!adapterSupported ? <div className="wb-state"><BeEmpty description="当前账号适配器不支持该功能（仅 Native API）" /></div> : !connected ? (
+      {!adapterSupported ? <div className="wb-state"><BeEmpty description="当前账号适配器不支持该功能（仅 Native Worker）" /></div> : !connected ? (
         <div className="wb-state"><BeEmpty description="账号当前离线，请先扫码登录" /></div>
       ) : !sectionEnabled ? <div className="wb-state"><BeEmpty description="当前微信内核暂不支持该功能" /></div> : (
         <>

@@ -29,11 +29,16 @@ export function registerAccountRoutes(app: FastifyInstance, bridge: Bridge, loca
     let preparedAccount: Awaited<ReturnType<LocalLoginService['prepareManagedAccount']>> | undefined;
     let prepared = false;
     if (!adapter && localLogin?.managedAvailable) {
-      // 本机模式：只需要名称，为每个账号分配独立的 wx alias、端口与 Native API
+      // 本机模式：只需要名称，为每个账号分配独立的 wx alias 与 cursor；Worker 由核心在扫码成功后启动。
       preparedAccount = await localLogin.prepareManagedAccount();
       prepared = true;
       adapter = 'native-api';
-      adapterConfig = { baseUrl: preparedAccount.baseUrl, apiKey: preparedAccount.apiKey };
+      adapterConfig = {
+        alias: preparedAccount.alias,
+        cursorFile: preparedAccount.cursorFile,
+        // 登录成功前不启动 Worker（LocalLoginService 注册表 autoStart 也会覆盖该门控）。
+        autoStart: false,
+      };
       if (raw.profile === undefined) profile = 'balanced';
       if (raw.warmupStartedAt === undefined) warmupStartedAt = bridge.clock.now() - 3 * 86_400_000;
     }

@@ -27,7 +27,9 @@ ENV NODE_ENV=production \
     WX_BRIDGE_LOCAL_WX_BIN=/app/native-core/wx \
     WX_BRIDGE_LOCAL_AGENT_URL=http://127.0.0.1:18990 \
     WX_BRIDGE_LOCAL_AGENT_TOKEN_FILE=/data/native-agent.token \
-    WX_BRIDGE_LOCAL_NATIVE_API_SCRIPT=/app/native-api/native_api.py \
+    WX_BRIDGE_LOCAL_NATIVE_WORKER_SCRIPT=/app/server/native-worker/worker.py \
+    WX_BRIDGE_LOCAL_NATIVE_ACCOUNT=wxbridge \
+    WX_BRIDGE_LOCAL_NATIVE_CURSOR_FILE=/data/local-native/wxbridge.cursor \
     WX_BRIDGE_LOCAL_PYTHON=python3 \
     WX_BRIDGE_CLI_ENTRY=/app/cli/bin/wx-bridge.mjs
 WORKDIR /app
@@ -44,11 +46,12 @@ COPY --from=build /app/server/dist ./server/dist
 COPY --from=build /app/web/package.json ./web/package.json
 COPY --from=build /app/web/dist ./web/dist
 COPY cli ./cli
-COPY native-api ./native-api
+COPY server/native-worker ./server/native-worker
 COPY native-core/target/release/wx ./native-core/wx
 COPY docker-entrypoint.sh ./docker-entrypoint.sh
 
 RUN chmod 755 /app/docker-entrypoint.sh /app/native-core/wx \
+    && chmod -R a+rX /app/server/native-worker \
     && mkdir -p /data/native-core \
     && chown -R node:node /data /app
 USER node

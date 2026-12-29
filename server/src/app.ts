@@ -12,6 +12,7 @@ import { AppError } from './domain/errors.js';
 import { randomToken } from './domain/ids.js';
 import { silentLogger, type LoggerLike } from './domain/logger.js';
 import { openDatabase, type Db } from './db/index.js';
+import { makeLocalWorkerTarget } from './native/worker-client.js';
 import { registerAccountRoutes } from './routes/accounts.js';
 import { registerAgentRoutes } from './routes/agent.js';
 import { createAuth, registerAuthRoutes, type AuthHelper } from './routes/auth.js';
@@ -96,10 +97,19 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
   const localLogin = new LocalLoginService(config, bridge.accounts, logger, {
     reconnectAdapter: (accountId) => bridge.adapters.reconnect(accountId),
     restartAdapter: (accountId) => { bridge.runtime.restartAdapter(accountId); },
-    stopAdapter: (accountId) => { bridge.adapters.stop(accountId); },
+    stopAdapter: (accountId) => bridge.adapters.stopAccount(accountId),
     isAdapterConnected: (accountId) => bridge.adapters.isConnected(accountId),
     cancelPendingOutbox: (accountId) => { bridge.outbox.cancelPendingForAccount(accountId); },
     cancelAgentRuns: (accountId) => { bridge.agent.cancelRunsForAccount(accountId); },
+  });
+  // 原生 API 账号：有 baseUrl 走旧 HTTP 兼容路径；否则由核心按注册表/主账号绑定托管 stdio Worker。
+  bridge.nativeApi.configureWorkers({
+    canStartWorker: (account) => localLogin.canStartWorker(account),
+    resolveWorkerTarget: (account) => {
+      if (!localLogin.canStartWorker(account)) return null;
+      const binding = localLogin.resolveWorkerBinding(account);
+      return binding ? makeLocalWorkerTarget(config, binding) : null;
+    },
   });
 
   await app.register(cookie);
@@ -217,7 +227,7 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
   if (config.onebotEnabled) registerOneBotRoutes(app, onebot);
   if (config.enableDevRoutes) registerDevRoutes(app, bridge);
 
-  // 先拉起已注册账号的本地 Native API，再启动适配器探测，避免核心重启后先失败一轮退避。
+  // 先初始化本机账号注册表，再启动适配器（每个符合条件的原生账号由适配器拉起独立 Worker）。
   await localLogin.init();
   await bridge.init();
   if (options.startScheduler !== false) bridge.startScheduler();

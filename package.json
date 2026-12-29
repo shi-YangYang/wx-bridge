@@ -22,8 +22,7 @@
     "test:cli": "npm test -w cli",
     "test:all": "npm test && npm run test:cli",
     "typecheck": "npm run typecheck -w server && npm run typecheck -w web",
-    "demo": "node scripts/demo.mjs",
-    "smoke:native-api": "node scripts/smoke-native-api.mjs"
+    "demo": "node scripts/demo.mjs"
   },
   "devDependencies": {
     "concurrently": "^9.2.0"

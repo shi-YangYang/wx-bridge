@@ -1,10 +1,11 @@
 import { sleep } from './runtime.mjs';
 
-const ORDER = ['agent', 'nativeApi', 'core'];
-const LABELS = { agent: '原生协议 daemon', nativeApi: 'Native API', core: '核心' };
+const ORDER = ['agent', 'core'];
+const LABELS = { agent: '原生协议 daemon', core: '核心' };
 
 /**
- * 前台自愈守护（wx-bridge serve）：定期探测三层服务，仅对失活的一层调用 ensure 重启；
+ * 前台自愈守护（wx-bridge serve）：定期探测 agent 与 core 两层服务，仅对失活的一层调用 ensure 重启；
+ * Native Worker 由核心按账号 spawn/重启，不作为独立层监管；
  * 重试失败只记录并等下一轮，不因单次失败退出守护进程。退出时由调用方 stopAll 清理全部子进程。
  */
 export class StackSupervisor {

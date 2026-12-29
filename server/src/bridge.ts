@@ -71,7 +71,9 @@ export class Bridge {
     this.users = new UserService(this.db, this.clock, this.events);
     this.commands = new CommandService(this.accounts, this.users, this.outbox, this.clock, this.config, this.events);
     this.mock = new MockAdapter(this.config);
-    this.nativeApi = new NativeApiAdapter(this.config, this.logger);
+    // Worker stdout 单行上限至少容纳 mediaMaxBytes 的 base64 响应（再加 JSON 信封余量）。
+    const workerMaxLineBytes = Math.max(64 * 1024 * 1024, Math.ceil((this.config.mediaMaxBytes * 4) / 3) + 2 * 1024 * 1024);
+    this.nativeApi = new NativeApiAdapter(this.config, this.logger, { worker: { maxLineBytes: workerMaxLineBytes } });
     this.adapters = new AdapterRegistry();
     this.adapters.register(this.mock);
     this.adapters.register(this.nativeApi);

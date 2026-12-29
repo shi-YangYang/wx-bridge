@@ -15,6 +15,14 @@ import {
   type NativeApiConfig,
   type OutboxKind,
 } from '../domain/types.js';
+import {
+  NativeWorkerClient,
+  NativeWorkerError,
+  makeLocalWorkerTarget,
+  type NativeWorkerEvent,
+  type NativeWorkerOptions,
+  type NativeWorkerTarget,
+} from '../native/worker-client.js';
 import type { DownloadedAvatar, DownloadedMedia, GroupMemberSummary, MessagingAdapter, StickerSummary } from './types.js';
 
 export interface SseEvent {
@@ -22,7 +30,7 @@ export interface SseEvent {
   data: string;
 }
 
-/** 最小 SSE 解析器：支持多行 data、CRLF、注释心跳；按空行分帧。 */
+/** 最小 SSE 解析器：支持多行 data、CRLF、注释心跳；按空行分帧。（旧 HTTP 兼容模式使用） */
 export class SseParser {
   private buffer = '';
   private eventName = '';
@@ -92,7 +100,7 @@ function toInbound(payload: unknown): InboundMessage | null {
   };
 }
 
-interface NativeApiConn {
+interface HttpConn {
   accountId: string;
   baseUrl: string;
   apiKey?: string;
@@ -104,6 +112,34 @@ interface NativeApiConn {
   reconnectRequested?: boolean;
   task?: Promise<void>;
   capabilities?: Record<string, unknown>;
+}
+
+interface WorkerConn {
+  accountId: string;
+  handlers: AdapterHandlers;
+  client: NativeWorkerClient;
+  connected: boolean;
+  stopped: boolean;
+  capabilities?: Record<string, unknown>;
+  healthTimer?: NodeJS.Timeout;
+  healthRunning: boolean;
+  healthTimeouts: number;
+}
+
+export interface NativeApiAdapterOptions {
+  worker?: NativeWorkerOptions;
+  /** Worker 模式下健康检查（GET /health）的轮询间隔。 */
+  workerHealthIntervalMs?: number;
+  workerHealthTimeoutMs?: number;
+  /** 连续健康检查超时次数达到该值后重启 Worker。 */
+  workerHealthMaxTimeouts?: number;
+  resolveWorkerTarget?: (account: Account) => NativeWorkerTarget | null;
+  canStartWorker?: (account: Account) => boolean;
+}
+
+export interface NativeApiWorkerBinding {
+  resolveWorkerTarget?: (account: Account) => NativeWorkerTarget | null;
+  canStartWorker?: (account: Account) => boolean;
 }
 
 /** 社交扩展端点保留 Native API/daemon 的原始错误码，供核心做幂等/结果未知语义处理。 */
@@ -123,53 +159,315 @@ const SOCIAL_REQUEST_PATHS = new Set([
   '/native/me', '/native/favorites', '/native/transfers', '/native/miniprogram', '/native/messages', '/native/account-operations',
 ]);
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function responseBodyOf(body: unknown): Record<string, unknown> | null {
+  return body && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : null;
+}
+
 /**
- * Native API Protocol v1 客户端（核心主动连接 Native API）：
- *   GET /health、GET /events (SSE)、POST /messages。
- * 断线自动重连（1s 起指数退避至 5s）；断开期间账号离线。
+ * Native API 适配器。
+ *
+ * 传输模式：
+ * - 账号 adapterConfig.baseUrl 存在：旧 HTTP 兼容模式（GET /health、GET /events SSE、POST ...），
+ *   保留给外部/旧测试与旧 CLI 托管的独立 Native API。
+ * - 缺省 baseUrl：核心托管 Worker 模式（每账号独立 Native Worker 子进程，stdio JSON 行 IPC）。
+ *
+ * 所有业务语义（发送错误分类、协议能力、社交扩展端点）在两种模式下保持一致。
  */
 export class NativeApiAdapter implements MessagingAdapter {
   readonly type = 'native-api' as const;
-  private readonly conns = new Map<string, NativeApiConn>();
+  private readonly httpConns = new Map<string, HttpConn>();
+  private readonly workerConns = new Map<string, WorkerConn>();
+  /** 每账号串行化 start/stop，避免同一账号出现两个 Worker 进程。 */
+  private readonly ops = new Map<string, Promise<void>>();
+  private closing = false;
+  private readonly workerOptions: NativeWorkerOptions;
+  private readonly healthIntervalMs: number;
+  private readonly healthTimeoutMs: number;
+  private readonly healthMaxTimeouts: number;
+  private targetResolver: (account: Account) => NativeWorkerTarget | null;
+  private workerGate: (account: Account) => boolean;
 
   constructor(
     private readonly config: AppConfig,
     private readonly logger: LoggerLike,
-  ) {}
+    options: NativeApiAdapterOptions = {},
+  ) {
+    this.workerOptions = options.worker ?? {};
+    this.healthIntervalMs = options.workerHealthIntervalMs ?? 3000;
+    this.healthTimeoutMs = options.workerHealthTimeoutMs ?? 5000;
+    this.healthMaxTimeouts = options.workerHealthMaxTimeouts ?? 3;
+    this.targetResolver = options.resolveWorkerTarget ?? ((account) => this.defaultWorkerTarget(account));
+    this.workerGate = options.canStartWorker
+      ?? ((account) => (account.adapterConfig as Partial<NativeApiConfig>).autoStart !== false);
+  }
 
-  start(account: Account, handlers: AdapterHandlers): void {
-    this.teardown(account.id, false);
+  /** 由组合根注入本机账号注册表解析（alias/cursor 与登录前暂不启动 Worker 的门控）。 */
+  configureWorkers(binding: NativeApiWorkerBinding): void {
+    if (binding.resolveWorkerTarget) this.targetResolver = binding.resolveWorkerTarget;
+    if (binding.canStartWorker) this.workerGate = binding.canStartWorker;
+  }
+
+  private defaultWorkerTarget(account: Account): NativeWorkerTarget | null {
     const cfg = account.adapterConfig as Partial<NativeApiConfig>;
-    if (!cfg.baseUrl) {
-      void Promise.resolve(handlers.onStatus(account.id, false)).catch(() => undefined);
-      return;
+    if (cfg.baseUrl) return null;
+    const binding = {
+      alias: typeof cfg.alias === 'string' && cfg.alias.trim() ? cfg.alias.trim() : this.config.localNativeAccount,
+      cursorFile: typeof cfg.cursorFile === 'string' && cfg.cursorFile.trim() ? cfg.cursorFile.trim() : this.config.localNativeCursorFile,
+    };
+    return makeLocalWorkerTarget(this.config, binding);
+  }
+
+  private resolveWorkerTarget(account: Account): NativeWorkerTarget | null {
+    try {
+      if (!this.workerGate(account)) return null;
+    } catch (error) {
+      this.logger.warn({ err: errorMessage(error), accountId: account.id }, 'native worker gate failed');
+      return null;
     }
-    const conn: NativeApiConn = {
+    try {
+      return this.targetResolver(account);
+    } catch (error) {
+      this.logger.warn({ err: errorMessage(error), accountId: account.id }, 'native worker target resolution failed');
+      return null;
+    }
+  }
+
+  private enqueue(accountId: string, op: () => Promise<void>): Promise<void> {
+    const previous = this.ops.get(accountId) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(op);
+    const tail = next.catch(() => undefined);
+    this.ops.set(accountId, tail);
+    void tail.then(() => {
+      if (this.ops.get(accountId) === tail) this.ops.delete(accountId);
+    });
+    return next;
+  }
+
+  start(account: Account, handlers: AdapterHandlers): Promise<void> {
+    return this.enqueue(account.id, async () => {
+      if (this.closing) return;
+      await this.teardownAccount(account.id, false);
+      const cfg = account.adapterConfig as Partial<NativeApiConfig>;
+      if (cfg.baseUrl) {
+        this.startHttp(account, cfg.baseUrl, cfg.apiKey, handlers);
+        return;
+      }
+      const target = this.resolveWorkerTarget(account);
+      if (!target) {
+        await this.safe(() => handlers.onStatus(account.id, false));
+        return;
+      }
+      this.startWorker(account.id, target, handlers);
+    });
+  }
+
+  stop(accountId: string): Promise<void> {
+    return this.enqueue(accountId, async () => {
+      await this.teardownAccount(accountId, true);
+    });
+  }
+
+  async stopAll(): Promise<void> {
+    this.closing = true;
+    const ids = new Set<string>([...this.httpConns.keys(), ...this.workerConns.keys(), ...this.ops.keys()]);
+    await Promise.all([...ids].map((accountId) => this.stop(accountId).catch(() => undefined)));
+  }
+
+  private async teardownAccount(accountId: string, notifyOffline: boolean): Promise<void> {
+    this.teardownHttp(accountId, notifyOffline);
+    const worker = this.workerConns.get(accountId);
+    if (!worker) return;
+    this.workerConns.delete(accountId);
+    worker.stopped = true;
+    if (worker.healthTimer) {
+      clearTimeout(worker.healthTimer);
+      worker.healthTimer = undefined;
+    }
+    const wasConnected = worker.connected;
+    worker.connected = false;
+    await worker.client.stop().catch((error) => {
+      this.logger.debug({ err: errorMessage(error), accountId }, 'native worker stop failed');
+    });
+    if (wasConnected && notifyOffline) {
+      await this.safe(() => worker.handlers.onStatus(accountId, false));
+    }
+  }
+
+  private startHttp(account: Account, baseUrl: string, apiKey: string | undefined, handlers: AdapterHandlers): void {
+    const conn: HttpConn = {
       accountId: account.id,
-      baseUrl: cfg.baseUrl.replace(/\/+$/, ''),
-      apiKey: cfg.apiKey,
+      baseUrl: baseUrl.replace(/\/+$/, ''),
+      apiKey,
       handlers,
       connected: false,
       stopped: false,
     };
-    this.conns.set(account.id, conn);
-    conn.task = this.run(conn).catch((error) => {
+    this.httpConns.set(account.id, conn);
+    conn.task = this.runHttp(conn).catch((error) => {
       this.logger.error({ err: error, accountId: account.id }, 'Native API connection loop crashed');
     });
   }
 
-  stop(accountId: string): void {
-    this.teardown(accountId, true);
+  private startWorker(accountId: string, target: NativeWorkerTarget, handlers: AdapterHandlers): void {
+    const conn = {
+      accountId,
+      handlers,
+      client: undefined as unknown as NativeWorkerClient,
+      connected: false,
+      stopped: false,
+      healthRunning: false,
+      healthTimeouts: 0,
+    } satisfies WorkerConn;
+    const client = new NativeWorkerClient(
+      target,
+      this.logger,
+      {
+        onEvent: (event) => this.dispatchWorkerEvent(conn, event),
+        onReady: () => {
+          if (!conn.stopped) void this.checkWorkerHealth(conn);
+        },
+        onExit: () => this.handleWorkerExit(conn),
+      },
+      this.workerOptions,
+    );
+    conn.client = client;
+    this.workerConns.set(accountId, conn);
+    this.logger.info({ accountId, workerAccount: target.account }, 'starting native worker');
+    client.start();
   }
 
-  async stopAll(): Promise<void> {
-    for (const accountId of [...this.conns.keys()]) this.teardown(accountId, true);
+  private handleWorkerExit(conn: WorkerConn): void {
+    if (conn.stopped) return;
+    if (conn.healthTimer) {
+      clearTimeout(conn.healthTimer);
+      conn.healthTimer = undefined;
+    }
+    const wasConnected = conn.connected;
+    conn.connected = false;
+    conn.healthTimeouts = 0;
+    if (wasConnected) {
+      void this.safe(() => conn.handlers.onStatus(conn.accountId, false));
+    }
   }
 
-  private teardown(accountId: string, notifyOffline: boolean): void {
-    const conn = this.conns.get(accountId);
+  private async checkWorkerHealth(conn: WorkerConn): Promise<void> {
+    if (conn.stopped) return;
+    if (conn.healthTimer) {
+      clearTimeout(conn.healthTimer);
+      conn.healthTimer = undefined;
+    }
+    if (conn.healthRunning) return;
+    conn.healthRunning = true;
+    try {
+      const response = await conn.client.request('GET', '/health', undefined, { timeoutMs: this.healthTimeoutMs });
+      if (conn.stopped || this.workerConns.get(conn.accountId) !== conn) return;
+      const body = responseBodyOf(response.body) as { ok?: unknown; account?: unknown; capabilities?: unknown } | null;
+      if (response.status === 200 && body?.ok === true) {
+        conn.healthTimeouts = 0;
+        conn.capabilities = body.capabilities && typeof body.capabilities === 'object' && !Array.isArray(body.capabilities)
+          ? body.capabilities as Record<string, unknown>
+          : {};
+        const info = body.account && typeof body.account === 'object' && !Array.isArray(body.account)
+          ? body.account as AdapterAccountInfo
+          : undefined;
+        conn.client.noteHealthy();
+        if (!conn.connected) {
+          conn.connected = true;
+          await this.safe(() => conn.handlers.onStatus(conn.accountId, true, info));
+        }
+      } else {
+        conn.healthTimeouts = 0;
+        if (conn.connected) {
+          conn.connected = false;
+          await this.safe(() => conn.handlers.onStatus(conn.accountId, false));
+        }
+      }
+    } catch (error) {
+      if (conn.stopped || this.workerConns.get(conn.accountId) !== conn) return;
+      if (error instanceof NativeWorkerError && error.code === 'timeout') {
+        conn.healthTimeouts += 1;
+        if (conn.healthTimeouts >= this.healthMaxTimeouts) {
+          conn.healthTimeouts = 0;
+          this.logger.warn({ accountId: conn.accountId }, 'native worker health check timed out repeatedly; restarting');
+          conn.client.restart('health-timeout');
+        }
+      }
+    } finally {
+      conn.healthRunning = false;
+      if (!conn.stopped && this.workerConns.get(conn.accountId) === conn && conn.client.isRunning()) {
+        if (conn.healthTimer) clearTimeout(conn.healthTimer);
+        conn.healthTimer = setTimeout(() => {
+          conn.healthTimer = undefined;
+          void this.checkWorkerHealth(conn);
+        }, this.healthIntervalMs);
+      }
+    }
+  }
+
+  /** Worker 事件进入业务处理器；处理器抛错时向上抛出，客户端据此不回 ack 并等待 Worker 重放。 */
+  private async dispatchWorkerEvent(conn: WorkerConn, event: NativeWorkerEvent): Promise<void> {
+    if (conn.stopped) return;
+    const payload = event.data;
+    if (event.event === 'message') {
+      const message = toInbound(payload);
+      if (message) {
+        await conn.handlers.onInbound(conn.accountId, message);
+      } else {
+        this.logger.debug({ accountId: conn.accountId }, 'ignored invalid native worker message event');
+      }
+      return;
+    }
+    if (event.event === 'risk') {
+      const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+      const type = RISK_TYPES.includes(raw.type as RiskSignalType) ? (raw.type as RiskSignalType) : 'other';
+      const signal: RiskSignal = { type, message: typeof raw.message === 'string' ? raw.message : undefined };
+      await conn.handlers.onRisk(conn.accountId, signal);
+      return;
+    }
+    if (event.event === 'status') {
+      const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+      if (typeof raw.online === 'boolean') {
+        const info: AdapterAccountInfo = {};
+        if (typeof raw.wxid === 'string') info.wxid = raw.wxid;
+        if (typeof raw.nickname === 'string') info.nickname = raw.nickname;
+        await conn.handlers.onStatus(conn.accountId, raw.online === true, info);
+      }
+      return;
+    }
+    if (event.event === 'social') {
+      await conn.handlers.onSocial?.(conn.accountId, payload);
+      return;
+    }
+    this.logger.debug({ accountId: conn.accountId, event: event.event }, 'unknown native worker event ignored');
+  }
+
+  isConnected(accountId: string): boolean {
+    return this.httpConns.get(accountId)?.connected === true || this.workerConns.get(accountId)?.connected === true;
+  }
+
+  reconnect(accountId: string): void {
+    const http = this.httpConns.get(accountId);
+    if (http && !http.stopped) {
+      http.reconnectRequested = true;
+      http.wake?.();
+      return;
+    }
+    const worker = this.workerConns.get(accountId);
+    if (worker && !worker.stopped) worker.client.restart('manual-reconnect');
+  }
+
+  // -------------------------------------------------------------------------
+  // 旧 HTTP 模式连接循环（保持原有行为）
+  // -------------------------------------------------------------------------
+
+  private teardownHttp(accountId: string, notifyOffline: boolean): void {
+    const conn = this.httpConns.get(accountId);
     if (!conn) return;
-    this.conns.delete(accountId);
+    this.httpConns.delete(accountId);
     conn.stopped = true;
     const wasConnected = conn.connected;
     conn.connected = false;
@@ -180,35 +478,24 @@ export class NativeApiAdapter implements MessagingAdapter {
     }
   }
 
-  isConnected(accountId: string): boolean {
-    return this.conns.get(accountId)?.connected === true;
-  }
-
-  reconnect(accountId: string): void {
-    const conn = this.conns.get(accountId);
-    if (!conn || conn.stopped) return;
-    conn.reconnectRequested = true;
-    conn.wake?.();
-  }
-
-  private headers(conn: NativeApiConn, extra: Record<string, string>): Record<string, string> {
+  private headers(conn: HttpConn, extra: Record<string, string>): Record<string, string> {
     return {
       ...(conn.apiKey ? { authorization: `Bearer ${conn.apiKey}` } : {}),
       ...extra,
     };
   }
 
-  private async run(conn: NativeApiConn): Promise<void> {
+  private async runHttp(conn: HttpConn): Promise<void> {
     let backoff = 1000;
     while (!conn.stopped) {
       let reached = false;
       try {
-        await this.connectOnce(conn, () => {
+        await this.connectHttpOnce(conn, () => {
           reached = true;
         });
       } catch (error) {
         if (!conn.stopped) {
-          this.logger.debug({ accountId: conn.accountId, err: (error as Error).message }, 'Native API connection interrupted');
+          this.logger.debug({ accountId: conn.accountId, err: errorMessage(error) }, 'Native API connection interrupted');
         }
       }
       if (conn.stopped) break;
@@ -234,7 +521,7 @@ export class NativeApiAdapter implements MessagingAdapter {
     }
   }
 
-  private async connectOnce(conn: NativeApiConn, onConnected: () => void): Promise<void> {
+  private async connectHttpOnce(conn: HttpConn, onConnected: () => void): Promise<void> {
     const healthResponse = await fetch(`${conn.baseUrl}/health`, {
       headers: this.headers(conn, { accept: 'application/json' }),
       signal: AbortSignal.timeout(5000),
@@ -274,7 +561,7 @@ export class NativeApiAdapter implements MessagingAdapter {
         const events = parser.push(decoder.decode(value, { stream: true }));
         for (const event of events) {
           if (conn.stopped) break;
-          await this.dispatch(conn, event);
+          await this.dispatchSse(conn, event);
         }
       }
     } finally {
@@ -286,7 +573,7 @@ export class NativeApiAdapter implements MessagingAdapter {
     }
   }
 
-  private async dispatch(conn: NativeApiConn, event: SseEvent): Promise<void> {
+  private async dispatchSse(conn: HttpConn, event: SseEvent): Promise<void> {
     let payload: unknown;
     try {
       payload = JSON.parse(event.data);
@@ -320,57 +607,109 @@ export class NativeApiAdapter implements MessagingAdapter {
     }
   }
 
+  private sleep(conn: HttpConn, ms: number): Promise<void> {
+    if (conn.reconnectRequested) return Promise.resolve();
+    return new Promise((resolve) => {
+      const wake = () => {
+        clearTimeout(timer);
+        if (conn.wake === wake) conn.wake = undefined;
+        resolve();
+      };
+      const timer = setTimeout(wake, ms);
+      conn.wake = wake;
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 统一传输调用（HTTP / Worker）
+  // -------------------------------------------------------------------------
+
+  private async callNativeJson(
+    account: Account,
+    method: 'GET' | 'POST',
+    path: string,
+    payload: Record<string, unknown> | undefined,
+    timeoutMs: number,
+    failureLabel: string,
+  ): Promise<{ status: number; body: Record<string, unknown> | null }> {
+    const http = this.httpConns.get(account.id);
+    if (http) {
+      if (!http.connected) throw new AdapterSendError('offline', 'Native API 未连接');
+      let response: Response;
+      try {
+        response = await fetch(`${http.baseUrl}${path}`, {
+          method,
+          headers: this.headers(http, method === 'GET' ? {} : { 'content-type': 'application/json' }),
+          ...(method === 'GET' || payload === undefined ? {} : { body: JSON.stringify(payload) }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      } catch (error) {
+        throw new AdapterSendError('transient', `${failureLabel}：${errorMessage(error)}`);
+      }
+      let body: Record<string, unknown> | null = null;
+      try {
+        body = responseBodyOf(await response.json());
+      } catch {
+        body = null;
+      }
+      return { status: response.status, body };
+    }
+    const worker = this.workerConns.get(account.id);
+    if (!worker) throw new AdapterSendError('offline', 'Native API 未连接');
+    if (!worker.connected) throw new AdapterSendError('offline', 'Native API 未连接');
+    try {
+      const response = await worker.client.request(method, path, payload, { timeoutMs });
+      return { status: response.status, body: responseBodyOf(response.body) };
+    } catch (error) {
+      if (error instanceof NativeWorkerError) {
+        const code = error.code === 'offline' || error.code === 'exited' ? 'offline' : 'transient';
+        throw new AdapterSendError(code, `${failureLabel}：${error.message}`);
+      }
+      throw new AdapterSendError('transient', `${failureLabel}：${errorMessage(error)}`);
+    }
+  }
+
   async send(
     account: Account,
     to: string,
     content: string,
     options?: { kind?: OutboxKind; mediaPath?: string | null; requestId?: string; meta?: Record<string, unknown> },
   ): Promise<SendResult> {
-    const conn = this.conns.get(account.id);
-    if (!conn || !conn.connected) throw new AdapterSendError('offline', 'Native API 未连接');
     const sticker = options?.meta?.sticker && typeof options.meta.sticker === 'object'
       ? options.meta.sticker as { id?: unknown; pack?: unknown }
       : null;
     const sendOptions = options?.meta?.sendOptions && typeof options.meta.sendOptions === 'object'
       ? options.meta.sendOptions as Record<string, unknown>
       : null;
-    let response: Response;
-    try {
-      response = await fetch(`${conn.baseUrl}/messages`, {
-        method: 'POST',
-        headers: this.headers(conn, { 'content-type': 'application/json' }),
-        body: JSON.stringify({
-          conversationId: to,
-          kind: options?.kind ?? 'text',
-          content,
-          ...(options?.mediaPath ? { mediaPath: options.mediaPath } : {}),
-          ...(options?.kind === 'sticker' && sticker && typeof sticker.id === 'string'
-            ? { stickerId: sticker.id, ...(typeof sticker.pack === 'string' ? { stickerPack: sticker.pack } : {}) }
-            : {}),
-          ...(sendOptions ? {
-            ...(typeof sendOptions.quoteMessageId === 'string' ? { quoteMessageId: sendOptions.quoteMessageId } : {}),
-            ...(typeof sendOptions.quoteServerId === 'string' ? { quoteServerId: sendOptions.quoteServerId } : {}),
-            ...(typeof sendOptions.quoteText === 'string' ? { quoteText: sendOptions.quoteText } : {}),
-            ...(typeof sendOptions.quoteOccurrence === 'number' ? { quoteOccurrence: sendOptions.quoteOccurrence } : {}),
-            ...(Array.isArray(sendOptions.mentions) ? { mentions: sendOptions.mentions.filter((item): item is string => typeof item === 'string') } : {}),
-            ...(sendOptions.mentionAll === true ? { mentionAll: true } : {}),
-          } : {}),
-          // 同一条 outbox 任务在重试时复用 requestId；Native API 将其作为 wx --idempotency-key，
-          // 避免“已送达但响应超时”后重试造成重复外发。
-          requestId: options?.requestId ?? newId('req'),
-        }),
-        signal: AbortSignal.timeout(options?.kind && options.kind !== 'text' ? 45_000 : 15_000),
-      });
-    } catch (error) {
-      throw new AdapterSendError('transient', `Native API 请求失败：${(error as Error).message}`);
-    }
-    let body: Record<string, unknown> | null = null;
-    try {
-      body = (await response.json()) as Record<string, unknown>;
-    } catch {
-      body = null;
-    }
-    if (response.ok && body && body.ok === true) {
+    const response = await this.callNativeJson(
+      account,
+      'POST',
+      '/messages',
+      {
+        conversationId: to,
+        kind: options?.kind ?? 'text',
+        content,
+        ...(options?.mediaPath ? { mediaPath: options.mediaPath } : {}),
+        ...(options?.kind === 'sticker' && sticker && typeof sticker.id === 'string'
+          ? { stickerId: sticker.id, ...(typeof sticker.pack === 'string' ? { stickerPack: sticker.pack } : {}) }
+          : {}),
+        ...(sendOptions ? {
+          ...(typeof sendOptions.quoteMessageId === 'string' ? { quoteMessageId: sendOptions.quoteMessageId } : {}),
+          ...(typeof sendOptions.quoteServerId === 'string' ? { quoteServerId: sendOptions.quoteServerId } : {}),
+          ...(typeof sendOptions.quoteText === 'string' ? { quoteText: sendOptions.quoteText } : {}),
+          ...(typeof sendOptions.quoteOccurrence === 'number' ? { quoteOccurrence: sendOptions.quoteOccurrence } : {}),
+          ...(Array.isArray(sendOptions.mentions) ? { mentions: sendOptions.mentions.filter((item): item is string => typeof item === 'string') } : {}),
+          ...(sendOptions.mentionAll === true ? { mentionAll: true } : {}),
+        } : {}),
+        // 同一条 outbox 任务在重试时复用 requestId；Native 服务将其作为 wx --idempotency-key，
+        // 避免“已送达但响应超时”后重试造成重复外发。
+        requestId: options?.requestId ?? newId('req'),
+      },
+      options?.kind && options.kind !== 'text' ? 45_000 : 15_000,
+      'Native API 请求失败',
+    );
+    const body = response.body;
+    if (response.status >= 200 && response.status < 300 && body && body.ok === true) {
       return { messageId: typeof body.messageId === 'string' ? body.messageId : undefined };
     }
     const errorBody = (body?.error ?? {}) as { code?: string; message?: string };
@@ -382,32 +721,15 @@ export class NativeApiAdapter implements MessagingAdapter {
     throw new AdapterSendError(response.status >= 500 ? 'transient' : 'invalid', message);
   }
 
-  /** 从 Native API 下载消息附件（Base64 响应），只负责传输，大小/落盘由调用方校验。 */
+  /** 从 Native 服务下载消息附件（Base64 响应），只负责传输，大小/落盘由调用方校验。 */
   async fetchMedia(
     account: Account,
     request: { conversationId: string; messageId: string; maxBytes?: number },
   ): Promise<DownloadedMedia> {
-    const conn = this.conns.get(account.id);
-    if (!conn || !conn.connected) throw new AdapterSendError('offline', 'Native API 未连接');
-    let response: Response;
-    try {
-      response = await fetch(`${conn.baseUrl}/media`, {
-        method: 'POST',
-        headers: this.headers(conn, { 'content-type': 'application/json' }),
-        body: JSON.stringify(request),
-        signal: AbortSignal.timeout(45_000),
-      });
-    } catch (error) {
-      throw new AdapterSendError('transient', `Native API 媒体请求失败：${(error as Error).message}`);
-    }
-    let body: Record<string, unknown> | null = null;
-    try {
-      body = (await response.json()) as Record<string, unknown>;
-    } catch {
-      body = null;
-    }
+    const response = await this.callNativeJson(account, 'POST', '/media', request, 45_000, 'Native API 媒体请求失败');
+    const body = response.body;
     const errorBody = (body?.error ?? {}) as { code?: string; message?: string };
-    if (response.ok && body && body.ok === true) {
+    if (response.status >= 200 && response.status < 300 && body && body.ok === true) {
       const media = body.media as { contentBase64?: unknown; contentType?: unknown; filename?: unknown; sha256?: unknown } | undefined;
       if (!media || typeof media.contentBase64 !== 'string') {
         throw new AdapterSendError('transient', 'Native API 媒体响应缺少 contentBase64');
@@ -435,26 +757,9 @@ export class NativeApiAdapter implements MessagingAdapter {
     account: Account,
     request: { kind: 'self' | 'contact' | 'group'; target?: string },
   ): Promise<DownloadedAvatar> {
-    const conn = this.conns.get(account.id);
-    if (!conn || !conn.connected) throw new AdapterSendError('offline', 'Native API 未连接');
-    let response: Response;
-    try {
-      response = await fetch(`${conn.baseUrl}/avatar`, {
-        method: 'POST',
-        headers: this.headers(conn, { 'content-type': 'application/json' }),
-        body: JSON.stringify(request),
-        signal: AbortSignal.timeout(30_000),
-      });
-    } catch (error) {
-      throw new AdapterSendError('transient', `Native API 头像请求失败：${(error as Error).message}`);
-    }
-    let body: Record<string, unknown> | null = null;
-    try {
-      body = (await response.json()) as Record<string, unknown>;
-    } catch {
-      body = null;
-    }
-    if (!response.ok || body?.ok !== true) {
+    const response = await this.callNativeJson(account, 'POST', '/avatar', request, 30_000, 'Native API 头像请求失败');
+    const body = response.body;
+    if (response.status < 200 || response.status >= 300 || body?.ok !== true) {
       const errorBody = (body?.error ?? {}) as { code?: string; message?: string };
       throw new AdapterSendError(errorBody.code === 'invalid' ? 'invalid' : 'transient', errorBody.message || 'Native API 头像获取失败');
     }
@@ -477,33 +782,53 @@ export class NativeApiAdapter implements MessagingAdapter {
     payload: Record<string, unknown> | undefined,
     timeoutMs: number,
   ): Promise<Record<string, unknown>> {
-    const conn = this.conns.get(account.id);
-    if (!conn || !conn.connected) throw new ProtocolCapabilityError('offline', 'Native API 未连接', 503);
-    let response: Response;
+    const method: 'GET' | 'POST' = payload === undefined ? 'GET' : 'POST';
+    const http = this.httpConns.get(account.id);
+    if (http) {
+      if (!http.connected) throw new ProtocolCapabilityError('offline', 'Native API 未连接', 503);
+      let response: Response;
+      try {
+        response = await fetch(`${http.baseUrl}${path}`, {
+          method,
+          headers: this.headers(http, payload === undefined ? {} : { 'content-type': 'application/json' }),
+          ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      } catch (error) {
+        const name = (error as Error).name;
+        const isTimeout = name === 'TimeoutError' || name === 'AbortError';
+        throw new ProtocolCapabilityError(isTimeout ? 'timeout' : 'transient', `Native API 协议请求失败：${errorMessage(error)}`, 503);
+      }
+      let body: Record<string, unknown> | null = null;
+      try {
+        body = responseBodyOf(await response.json());
+      } catch {
+        body = null;
+      }
+      return this.protocolResult(body, response.status);
+    }
+    const worker = this.workerConns.get(account.id);
+    if (!worker || !worker.connected) throw new ProtocolCapabilityError('offline', 'Native API 未连接', 503);
+    let result: { status: number; body: unknown };
     try {
-      response = await fetch(`${conn.baseUrl}${path}`, {
-        method: payload === undefined ? 'GET' : 'POST',
-        headers: this.headers(conn, payload === undefined ? {} : { 'content-type': 'application/json' }),
-        ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
+      result = await worker.client.request(method, path, payload, { timeoutMs });
     } catch (error) {
-      const name = (error as Error).name;
-      const isTimeout = name === 'TimeoutError' || name === 'AbortError';
-      throw new ProtocolCapabilityError(isTimeout ? 'timeout' : 'transient', `Native API 协议请求失败：${(error as Error).message}`, 503);
+      if (error instanceof NativeWorkerError) {
+        const code = error.code === 'timeout' ? 'timeout' : (error.code === 'offline' || error.code === 'exited' ? 'offline' : 'transient');
+        throw new ProtocolCapabilityError(code, `Native Worker 协议请求失败：${error.message}`, 503);
+      }
+      throw new ProtocolCapabilityError('transient', `Native Worker 协议请求失败：${errorMessage(error)}`, 503);
     }
-    let body: Record<string, unknown> | null = null;
-    try {
-      body = (await response.json()) as Record<string, unknown>;
-    } catch {
-      body = null;
-    }
-    if (response.ok && body && body.ok === true) return body;
+    return this.protocolResult(responseBodyOf(result.body), result.status);
+  }
+
+  private protocolResult(body: Record<string, unknown> | null, status: number): Record<string, unknown> {
+    if (status >= 200 && status < 300 && body && body.ok === true) return body;
     const errorBody = (body?.error ?? {}) as { code?: string; message?: string };
     const rawCode = typeof errorBody.code === 'string' && errorBody.code.trim() ? errorBody.code.trim() : '';
-    const message = typeof errorBody.message === 'string' ? errorBody.message : `Native API 返回 HTTP ${response.status}`;
-    const fallbackCode = response.status >= 500 ? 'transient' : 'invalid';
-    throw new ProtocolCapabilityError(rawCode || fallbackCode, message, response.status);
+    const message = typeof errorBody.message === 'string' ? errorBody.message : `Native API 返回 HTTP ${status}`;
+    const fallbackCode = status >= 500 ? 'transient' : 'invalid';
+    throw new ProtocolCapabilityError(rawCode || fallbackCode, message, status);
   }
 
   private async protocolJson(
@@ -536,7 +861,7 @@ export class NativeApiAdapter implements MessagingAdapter {
   }
 
   capabilities(account: Account): Record<string, unknown> {
-    return this.conns.get(account.id)?.capabilities ?? {};
+    return this.httpConns.get(account.id)?.capabilities ?? this.workerConns.get(account.id)?.capabilities ?? {};
   }
 
   async listStickers(account: Account): Promise<{ items: StickerSummary[] }> {
@@ -613,24 +938,11 @@ export class NativeApiAdapter implements MessagingAdapter {
     };
   }
 
-  private sleep(conn: NativeApiConn, ms: number): Promise<void> {
-    if (conn.reconnectRequested) return Promise.resolve();
-    return new Promise((resolve) => {
-      const wake = () => {
-        clearTimeout(timer);
-        if (conn.wake === wake) conn.wake = undefined;
-        resolve();
-      };
-      const timer = setTimeout(wake, ms);
-      conn.wake = wake;
-    });
-  }
-
   private async safe(fn: () => unknown): Promise<void> {
     try {
       await fn();
     } catch (error) {
-      this.logger.warn({ err: (error as Error).message }, 'Native API handler failed');
+      this.logger.warn({ err: errorMessage(error) }, 'Native API handler failed');
     }
   }
 }

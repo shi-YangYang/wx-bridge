@@ -3,7 +3,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { httpJson } from './http.mjs';
-import { adminTokenFor, readSecret } from './config.mjs';
+import { adminTokenFor } from './config.mjs';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -260,16 +260,6 @@ export async function pingAgent(config) {
     return json?.status === 'ok';
   } catch {
     return false;
-  }
-}
-
-export async function nativeApiHealth(config) {
-  const key = readSecret(config.nativeApi.apiKeyFile);
-  try {
-    const { status, json } = await httpJson(`${config.nativeApi.url}/health`, { token: key, timeoutMs: 4000 });
-    return { ok: status === 200 && json?.ok === true, json };
-  } catch (error) {
-    return { ok: false, error: error.message, json: error.body ?? null };
   }
 }
 

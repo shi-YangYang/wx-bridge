@@ -11,7 +11,6 @@ import {
   readLogTail,
   readPid,
   removeFile,
-  nativeApiHealth,
   sleep,
   spawnDetached,
   waitFor,
@@ -70,58 +69,43 @@ export async function ensureAgent(config) {
   return { started: true, pid };
 }
 
-export async function ensureNativeApi(config) {
-  const current = await nativeApiHealth(config);
-  if (current.ok) return { started: false };
-  const existing = readPid(config.nativeApi.pidFile);
-  if (existing && isAlive(existing)) {
-    try {
-      await waitFor(async () => (await nativeApiHealth(config)).ok, { timeoutMs: 5000, label: '等待已有 Native API' });
-      return { started: false, pid: existing };
-    } catch {
-      // 继续尝试新启动
-    }
-  }
-  const script = path.join(REPO_ROOT, 'native-api', 'native_api.py');
-  if (!fs.existsSync(script)) throw new Error(`未找到 Native API 脚本：${script}`);
-  const python = process.env.WX_BRIDGE_PYTHON || 'python3';
-  const pid = spawnDetached(
-    python,
-    [
-      script,
-      '--wx-bin',
-      config.wxBin,
-      '--server-url',
-      config.agent.url,
-      '--token-file',
-      config.agent.tokenFile,
-      '--account',
-      config.agent.account,
-      '--cursor-file',
-      config.nativeApi.cursorFile,
-      '--host',
-      config.nativeApi.host,
-      '--port',
-      String(config.nativeApi.port),
-      '--api-key-file',
-      config.nativeApi.apiKeyFile,
-    ],
-    { logFile: config.nativeApi.logFile, env: { ...process.env, PYTHONUNBUFFERED: '1' }, cwd: REPO_ROOT },
-  );
-  writePid(config.nativeApi.pidFile, pid);
-  try {
-    await waitFor(async () => (await nativeApiHealth(config)).ok, {
-      timeoutMs: 15000,
-      intervalMs: 300,
-      label: '等待 Native API 启动',
-    });
-  } catch (error) {
-    if (isAlive(pid)) await stopService(config.nativeApi.pidFile, 'Native API').catch(() => undefined);
-    else removeFile(config.nativeApi.pidFile);
-    const currentHealth = await nativeApiHealth(config);
-    throw new Error(withLog(`${error.message}${currentHealth.error ? `（${currentHealth.error}）` : ''}`, config.nativeApi.logFile));
-  }
-  return { started: true, pid };
+/**
+ * 核心启动环境：核心独占业务 SQLite，并按账号 spawn Native Worker（stdio JSON 行 IPC）。
+ * 不再注入独立 Native API HTTP 服务的地址、密钥或脚本路径。
+ */
+export function buildCoreEnv(config, env = process.env) {
+  const adminToken = adminTokenFor(config, env);
+  const onebotConfig = config.onebot || {};
+  const onebotEnabled = onebotConfig.enabled !== false;
+  const onebotTokenFile = onebotConfig.tokenFile || path.join(path.dirname(config.core.adminTokenFile), 'onebot.token');
+  const onebotToken = env.WX_BRIDGE_ONEBOT_TOKEN
+    || (fs.existsSync(onebotTokenFile) ? readSecret(onebotTokenFile) : '');
+  const reverseWs = env.WX_BRIDGE_ONEBOT_REVERSE_WS
+    ?? (Array.isArray(onebotConfig.reverseWs) ? onebotConfig.reverseWs.join(',') : '');
+  return {
+    ...env,
+    WX_BRIDGE_PORT: String(config.core.port),
+    WX_BRIDGE_HOST: config.core.host,
+    WX_BRIDGE_DATA_DIR: config.core.dataDir,
+    WX_BRIDGE_ADMIN_TOKEN: adminToken,
+    WX_BRIDGE_ENABLE_MOCK: '0',
+    WX_BRIDGE_ONEBOT_ENABLED: onebotEnabled ? '1' : '0',
+    WX_BRIDGE_ONEBOT_TOKEN: onebotToken,
+    // 本机账号按账号内嵌 Native Worker 与扫码登录编排：核心不需要用户手填地址/密钥
+    WX_BRIDGE_LOCAL_NATIVE_WORKER_SCRIPT: path.join(REPO_ROOT, 'server', 'native-worker', 'worker.py'),
+    WX_BRIDGE_LOCAL_NATIVE_ACCOUNT: config.agent.account || 'wxbridge',
+    WX_BRIDGE_LOCAL_NATIVE_CURSOR_FILE: config.nativeApi.cursorFile,
+    WX_BRIDGE_LOCAL_LOGIN_URL: `http://${config.login?.host || '127.0.0.1'}:${config.login?.port || 18992}`,
+    WX_BRIDGE_CLI_ENTRY: path.join(REPO_ROOT, 'cli', 'bin', 'wx-bridge.mjs'),
+    WX_BRIDGE_LOCAL_WX_BIN: config.wxBin,
+    WX_BRIDGE_LOCAL_AGENT_URL: config.agent.url,
+    WX_BRIDGE_LOCAL_AGENT_TOKEN_FILE: config.agent.tokenFile,
+    WX_BRIDGE_LOCAL_PYTHON: env.WX_BRIDGE_PYTHON || 'python3',
+    ...(reverseWs ? { WX_BRIDGE_ONEBOT_REVERSE_WS: reverseWs } : {}),
+    WX_BRIDGE_LOG_LEVEL: env.WX_BRIDGE_LOG_LEVEL || 'warn',
+    NODE_ENV: 'production',
+    WX_BRIDGE_TZ: env.WX_BRIDGE_TZ || 'Asia/Shanghai',
+  };
 }
 
 export async function ensureCore(config) {
@@ -154,42 +138,11 @@ export async function ensureCore(config) {
   if (!fs.existsSync(entry)) {
     throw new Error('未找到 server/dist/index.js，请先在仓库根目录运行 npm run build。');
   }
-  const adminToken = adminTokenFor(config);
-  const onebotConfig = config.onebot || {};
-  const onebotEnabled = onebotConfig.enabled !== false;
-  const onebotTokenFile = onebotConfig.tokenFile || path.join(path.dirname(config.core.adminTokenFile), 'onebot.token');
-  const onebotToken = process.env.WX_BRIDGE_ONEBOT_TOKEN
-    || (fs.existsSync(onebotTokenFile) ? readSecret(onebotTokenFile) : '');
-  const reverseWs = process.env.WX_BRIDGE_ONEBOT_REVERSE_WS
-    ?? (Array.isArray(onebotConfig.reverseWs) ? onebotConfig.reverseWs.join(',') : '');
   fs.mkdirSync(config.core.dataDir, { recursive: true, mode: 0o700 });
   const pid = spawnDetached(process.execPath, [entry], {
     logFile: config.core.logFile,
     cwd: REPO_ROOT,
-    env: {
-      ...process.env,
-      WX_BRIDGE_PORT: String(config.core.port),
-      WX_BRIDGE_HOST: config.core.host,
-      WX_BRIDGE_DATA_DIR: config.core.dataDir,
-      WX_BRIDGE_ADMIN_TOKEN: adminToken,
-      WX_BRIDGE_ENABLE_MOCK: '0',
-      WX_BRIDGE_ONEBOT_ENABLED: onebotEnabled ? '1' : '0',
-      WX_BRIDGE_ONEBOT_TOKEN: onebotToken,
-      // 本机 Native API 连接与扫码登录编排：核心不需要用户手填地址/密钥
-      WX_BRIDGE_LOCAL_NATIVE_API_URL: config.nativeApi.url,
-      WX_BRIDGE_LOCAL_NATIVE_API_KEY: readSecret(config.nativeApi.apiKeyFile),
-      WX_BRIDGE_LOCAL_LOGIN_URL: `http://${config.login?.host || '127.0.0.1'}:${config.login?.port || 18992}`,
-      WX_BRIDGE_CLI_ENTRY: path.join(REPO_ROOT, 'cli', 'bin', 'wx-bridge.mjs'),
-      WX_BRIDGE_LOCAL_WX_BIN: config.wxBin,
-      WX_BRIDGE_LOCAL_AGENT_URL: config.agent.url,
-      WX_BRIDGE_LOCAL_AGENT_TOKEN_FILE: config.agent.tokenFile,
-      WX_BRIDGE_LOCAL_NATIVE_API_SCRIPT: path.join(REPO_ROOT, 'native-api', 'native_api.py'),
-      WX_BRIDGE_LOCAL_PYTHON: process.env.WX_BRIDGE_PYTHON || 'python3',
-      ...(reverseWs ? { WX_BRIDGE_ONEBOT_REVERSE_WS: reverseWs } : {}),
-      WX_BRIDGE_LOG_LEVEL: process.env.WX_BRIDGE_LOG_LEVEL || 'warn',
-      NODE_ENV: 'production',
-      WX_BRIDGE_TZ: process.env.WX_BRIDGE_TZ || 'Asia/Shanghai',
-    },
+    env: buildCoreEnv(config),
   });
   writePid(config.core.pidFile, pid);
   try {
@@ -236,7 +189,6 @@ export async function stopService(pidFile, label) {
 
 export async function stopAll(config) {
   const results = [];
-  results.push(await stopService(config.nativeApi.pidFile, 'Native API'));
   results.push(await stopService(config.core.pidFile, '核心'));
   results.push(await stopService(config.agent.pidFile, '原生协议 daemon'));
   return results;

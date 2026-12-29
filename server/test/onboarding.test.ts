@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { FakeNativeApi, createTestApp, waitFor } from './helpers.js';
+import { writeFakeNativeWorker, type FakeWorkerEnv } from './fake-worker.js';
 
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -47,68 +48,57 @@ if (cmd === 'auth' && args[2] === 'login') {
   return script;
 }
 
-function writeFakeNativeApi(dir: string, options: { hangEvents?: boolean } = {}): string {
-  const script = path.join(dir, 'fake-native-api.mjs');
-  writeFileSync(script, `import http from 'node:http';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-const here = path.dirname(fileURLToPath(import.meta.url));
-fs.appendFileSync(path.join(here, 'native-api-starts.log'), 'start\\n');
-const args = process.argv.slice(2);
-const val = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : ''; };
-const port = Number(val('--port'));
-const key = fs.readFileSync(val('--api-key-file'), 'utf8').trim();
-const server = http.createServer((req, res) => {
-  if (req.headers.authorization !== 'Bearer ' + key) { res.writeHead(401); res.end(); return; }
-  if (req.url === '/health') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true, version: 1, driver: 'fake', account: { wxid: 'wxid_fake_multi', nickname: '多账号' } })); return; }
-  if (req.url === '/events') {
-    if (${options.hangEvents === true ? 'true' : 'false'}) return;
-    res.writeHead(200, { 'content-type': 'text/event-stream' });
-    res.write(': connected\\n\\n');
-    return;
-  }
-  res.writeHead(404); res.end();
-});
-server.listen(port, '127.0.0.1');
-const stop = () => {
-  fs.appendFileSync(path.join(here, 'native-api-stops.log'), 'stop\\n');
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 150).unref();
-};
-process.on('SIGINT', stop); process.on('SIGTERM', stop);
-`);
-  return script;
+interface LocalEnv {
+  dir: string;
+  tokenFile: string;
+  flagFile: string;
+  logFile: string;
+  localWxBin: string;
+  worker: FakeWorkerEnv;
+  workerScript: string;
 }
 
-async function prepareLocalEnv(options: { hangNativeApiEvents?: boolean } = {}) {
+async function prepareLocalEnv(options: { hangNativeWorker?: boolean } = {}): Promise<LocalEnv> {
   const dir = mkdtempSync(path.join(tmpdir(), 'wxbridge-local-multi-'));
   const tokenFile = path.join(dir, 'agent.token');
   writeFileSync(tokenFile, 'fake-agent-token\n');
   const flagFile = path.join(dir, 'login-authenticated');
   const logFile = path.join(dir, 'wx-invocations.log');
   const scriptDir = path.join(dir, 'scripts');
-  const fs = await import('node:fs');
-  fs.mkdirSync(scriptDir, { recursive: true });
+  mkdirSync(scriptDir, { recursive: true });
   const localWxBin = writeFakeWx(scriptDir, flagFile, logFile);
-  const localNativeApiScript = writeFakeNativeApi(scriptDir, { hangEvents: options.hangNativeApiEvents === true });
-  return { dir, tokenFile, flagFile, logFile, localWxBin, localNativeApiScript };
+  const worker = writeFakeNativeWorker(scriptDir, options.hangNativeWorker ? { hangRequests: true } : {});
+  return { dir, tokenFile, flagFile, logFile, localWxBin, worker, workerScript: worker.script };
 }
 
-test('本地多账号：仅提交名字可连续添加多个账号，各自分配独立 Native API 并可删除', async () => {
+function workerOverrides(env: LocalEnv, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    localNativeApiUrl: undefined,
+    localNativeApiKey: undefined,
+    localNativeApiScript: undefined,
+    localNativeWorkerScript: env.worker.script,
+    localNativeAccount: 'wxbridge',
+    localNativeCursorFile: path.join(env.dir, 'primary.cursor'),
+    localWxBin: env.localWxBin,
+    localAgentUrl: 'http://127.0.0.1:19990',
+    localAgentTokenFile: env.tokenFile,
+    localPython: process.execPath,
+    localCliEntry: process.execPath,
+    ...extra,
+  };
+}
+
+function workerCounts(env: LocalEnv): { starts: number; stops: number } {
+  const log = env.worker.readLog();
+  return {
+    starts: log.filter((item) => item.event === 'start').length,
+    stops: log.filter((item) => item.event === 'stop').length,
+  };
+}
+
+test('本地多账号：仅提交名字可连续添加多个账号，各自分配独立 worker alias/cursor 并可删除', async () => {
   const env = await prepareLocalEnv();
-  const ctx = await createTestApp({
-    overrides: {
-      localNativeApiUrl: undefined,
-      localNativeApiKey: 'local-native-api-test-key',
-      localWxBin: env.localWxBin,
-      localAgentUrl: 'http://127.0.0.1:19990',
-      localAgentTokenFile: env.tokenFile,
-      localNativeApiScript: env.localNativeApiScript,
-      localPython: process.execPath,
-      localCliEntry: process.execPath,
-    },
-  });
+  const ctx = await createTestApp({ overrides: workerOverrides(env) });
   try {
     const before = await ctx.api('GET', '/api/onboarding');
     assert.equal(before.statusCode, 200);
@@ -124,21 +114,29 @@ test('本地多账号：仅提交名字可连续添加多个账号，各自分�
     const a2 = second.json().account;
     assert.notEqual(a1.id, a2.id);
     assert.equal(a1.adapter, 'native-api');
-    assert.equal(a1.adapterConfig.apiKey, 'local-native-api-test-key');
+    assert.equal(a1.adapterConfig.baseUrl, undefined);
+    assert.equal(a1.adapterConfig.apiKey, undefined);
+    assert.equal(a1.adapterConfig.autoStart, false);
+    assert.match(a1.adapterConfig.alias, /^wxweb[0-9a-f]+$/);
     assert.equal(a1.profile, 'balanced');
-    assert.match(a1.adapterConfig.baseUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
+    assert.notEqual(a1.adapterConfig.alias, a2.adapterConfig.alias);
+    assert.notEqual(a1.adapterConfig.cursorFile, a2.adapterConfig.cursorFile);
     const renamed = await ctx.api('PATCH', `/api/accounts/${a1.id}`, { name: '微信一（已编辑）' });
     assert.equal(renamed.statusCode, 200, renamed.body);
     assert.equal(renamed.json().account.name, '微信一（已编辑）');
     assert.equal((await ctx.api('GET', `/api/accounts/${a1.id}`)).json().account.name, '微信一（已编辑）');
-    assert.notEqual(a1.adapterConfig.baseUrl, a2.adapterConfig.baseUrl);
     assert.equal(typeof a1.warmupStartedAt, 'number');
 
     const info = await ctx.api('GET', '/api/onboarding');
     assert.deepEqual(new Set(info.json().local.accountIds), new Set([a1.id, a2.id]));
-    const registry = JSON.parse(readFileSync(path.join(ctx.dataDir, 'local-accounts.json'), 'utf8')) as Record<string, { alias: string; port: number }>;
+    const registry = JSON.parse(readFileSync(path.join(ctx.dataDir, 'local-accounts.json'), 'utf8')) as Record<string, { alias: string; cursorFile: string; autoStart?: boolean }>;
     assert.equal(Object.keys(registry).length, 2);
+    assert.equal(registry[a1.id].alias, a1.adapterConfig.alias);
+    assert.equal(registry[a1.id].cursorFile, a1.adapterConfig.cursorFile);
+    assert.equal(registry[a1.id].autoStart, false);
     assert.notEqual(registry[a1.id].alias, registry[a2.id].alias);
+    // 扫码登录前不应拉起任何 Worker 进程
+    assert.equal(workerCounts(env).starts, 0, '未登录账号不应启动 Native Worker');
 
     const removed = await ctx.api('DELETE', `/api/accounts/${a2.id}`);
     assert.equal(removed.statusCode, 200);
@@ -146,6 +144,7 @@ test('本地多账号：仅提交名字可连续添加多个账号，各自分�
     assert.deepEqual(after.json().local.accountIds, [a1.id]);
     const registryAfter = JSON.parse(readFileSync(path.join(ctx.dataDir, 'local-accounts.json'), 'utf8')) as Record<string, unknown>;
     assert.equal(Object.keys(registryAfter).length, 1);
+    assert.equal(workerCounts(env).starts, 0);
   } finally {
     await ctx.close();
     rmSync(env.dir, { recursive: true, force: true });
@@ -221,24 +220,48 @@ process.on('SIGINT', stop); process.on('SIGTERM', stop);
   }
 });
 
-test('新增本机账号扫码登录：独立 wx alias 登录成功后启动对应 Native API 并进入成功状态', async () => {
+test('主账号 Worker 模式：无 baseUrl 时扫码登录成功拉起核心托管 Worker 并上线', async () => {
   const env = await prepareLocalEnv();
+  const primaryLogin = path.join(env.dir, 'primary-login.mjs');
+  // 模拟 `wx-bridge login`：等待“扫码”标记后正常退出
+  writeFileSync(primaryLogin, `import fs from 'node:fs';
+const flag = ${JSON.stringify(env.flagFile)};
+const timer = setInterval(() => { if (fs.existsSync(flag)) { clearInterval(timer); process.exit(0); } }, 80);
+`);
   const ctx = await createTestApp({
-    overrides: {
-      localNativeApiUrl: undefined,
-      localNativeApiKey: 'local-native-api-test-key',
-      localWxBin: env.localWxBin,
-      localAgentUrl: 'http://127.0.0.1:19990',
-      localAgentTokenFile: env.tokenFile,
-      localNativeApiScript: env.localNativeApiScript,
-      localPython: process.execPath,
-      localCliEntry: process.execPath,
-    },
+    overrides: workerOverrides(env, { localCliEntry: primaryLogin }),
   });
+  try {
+    const created = await ctx.api('POST', '/api/accounts', {
+      name: 'Worker 主号', adapter: 'native-api', adapterConfig: {},
+    });
+    assert.equal(created.statusCode, 201, created.body);
+    const accountId = created.json().account.id as string;
+    await waitFor(() => workerCounts(env).starts === 1, 3000);
+    await waitFor(async () => (await ctx.api('GET', `/api/accounts/${accountId}`)).json().account.status === 'online', 4000);
+    const info = await ctx.api('GET', '/api/onboarding');
+    assert.ok(info.json().local.accountIds.includes(accountId));
+    const started = await ctx.api('POST', '/api/onboarding/login', { accountId, forceQr: true });
+    assert.equal(started.statusCode, 200, started.body);
+    writeFileSync(env.flagFile, 'ok');
+    await waitFor(async () => {
+      const account = (await ctx.api('GET', `/api/accounts/${accountId}`)).json().account;
+      return account.status === 'online' && account.connected === true;
+    }, 6000);
+  } finally {
+    await ctx.close();
+    rmSync(env.dir, { recursive: true, force: true });
+  }
+});
+
+test('新增本机账号扫码登录：独立 wx alias 登录成功后启动对应 Worker 并进入成功状态', async () => {
+  const env = await prepareLocalEnv();
+  const ctx = await createTestApp({ overrides: workerOverrides(env) });
   try {
     const created = await ctx.api('POST', '/api/accounts', { name: '微信三' });
     assert.equal(created.statusCode, 201, created.body);
     const account = created.json().account;
+    assert.equal(workerCounts(env).starts, 0);
     const started = await ctx.api('POST', '/api/onboarding/login', { accountId: account.id, forceQr: true });
     assert.equal(started.statusCode, 200, started.body);
     const waiting = await waitFor(async () => {
@@ -250,7 +273,7 @@ test('新增本机账号扫码登录：独立 wx alias 登录成功后启动对�
     assert.equal(qrResponse.statusCode, 200);
     assert.deepEqual(qrResponse.rawPayload.subarray(0, 8), PNG.subarray(0, 8));
 
-    const registry = JSON.parse(readFileSync(path.join(ctx.dataDir, 'local-accounts.json'), 'utf8')) as Record<string, { alias: string }>;
+    const registry = JSON.parse(readFileSync(path.join(ctx.dataDir, 'local-accounts.json'), 'utf8')) as Record<string, { alias: string; cursorFile: string }>;
     const alias = registry[account.id].alias;
     const invocations = readFileSync(env.logFile, 'utf8');
     assert.match(invocations, /accounts list/);
@@ -263,10 +286,19 @@ test('新增本机账号扫码登录：独立 wx alias 登录成功后启动对�
     }, 12000);
     assert.equal(done.authenticated, true);
     assert.equal(done.message, '登录成功');
-    assert.equal((await ctx.api('GET', `/api/accounts/${account.id}`)).json().account.status, 'online');
+    const acc = (await ctx.api('GET', `/api/accounts/${account.id}`)).json().account;
+    assert.equal(acc.status, 'online');
+    assert.equal(acc.connected, true);
     const capabilities = (await ctx.api('GET', `/api/social/capabilities?accountId=${account.id}`)).json().capabilities;
     assert.equal(capabilities.adapter, 'native-api');
     assert.equal(capabilities.connected, true);
+    assert.equal(workerCounts(env).starts, 1);
+    const startEntry = env.worker.readLog().find((item) => item.event === 'start');
+    assert.equal(startEntry.alias, alias);
+    assert.ok(startEntry.args.includes('--stdio'));
+    assert.ok(startEntry.args.includes('--cursor-file'));
+    assert.equal(startEntry.args[startEntry.args.indexOf('--cursor-file') + 1], registry[account.id].cursorFile);
+
     const queued = ctx.bridge.outbox.enqueue({
       accountId: account.id,
       conversationId: 'wxid_logout_pending',
@@ -281,6 +313,7 @@ test('新增本机账号扫码登录：独立 wx alias 登录成功后启动对�
     const afterLogout = (await ctx.api('GET', `/api/accounts/${account.id}`)).json().account;
     assert.equal(afterLogout.status, 'offline');
     assert.equal(afterLogout.connected, false);
+    assert.ok(workerCounts(env).stops >= 1, '登出应终止 Worker');
     const cancelledItem = (await ctx.api('GET', `/api/outbox/${queued.id}`)).json().outbox;
     assert.equal(cancelledItem.status, 'cancelled');
     assert.equal(cancelledItem.reason, 'account_logged_out');
@@ -294,20 +327,9 @@ test('新增本机账号扫码登录：独立 wx alias 登录成功后启动对�
   }
 });
 
-test('本机账号登出后重启不自动拉起 Native API，重新扫码成功后才恢复自动启动', async () => {
+test('本机账号登出后重启不自动拉起 Worker，重新扫码成功后才恢复自动启动', async () => {
   const env = await prepareLocalEnv();
-  const overrides = {
-    localNativeApiUrl: undefined,
-    localNativeApiKey: 'local-native-api-test-key',
-    localWxBin: env.localWxBin,
-    localAgentUrl: 'http://127.0.0.1:19990',
-    localAgentTokenFile: env.tokenFile,
-    localNativeApiScript: env.localNativeApiScript,
-    localPython: process.execPath,
-    localCliEntry: process.execPath,
-  };
-  const startLog = path.join(env.dir, 'scripts', 'native-api-starts.log');
-  const readStarts = () => (readFileSync(startLog, 'utf8').match(/start/g) ?? []).length;
+  const overrides = workerOverrides(env);
   const ctx = await createTestApp({ overrides });
   const sharedDataDir = ctx.dataDir;
   let second: Awaited<ReturnType<typeof createTestApp>> | null = null;
@@ -315,9 +337,10 @@ test('本机账号登出后重启不自动拉起 Native API，重新扫码成功
     const created = await ctx.api('POST', '/api/accounts', { name: '重启测试号' });
     assert.equal(created.statusCode, 201, created.body);
     const account = created.json().account;
-    // 仅添加账号、尚未扫码登录时，注册项标记为不自动启动。
+    // 仅添加账号、尚未扫码登录时，注册项标记为不自动启动，且没有 Worker 进程。
     const initialRegistry = JSON.parse(readFileSync(path.join(sharedDataDir, 'local-accounts.json'), 'utf8')) as Record<string, { autoStart?: boolean }>;
     assert.equal(initialRegistry[account.id].autoStart, false);
+    assert.equal(workerCounts(env).starts, 0);
 
     await ctx.api('POST', '/api/onboarding/login', { accountId: account.id, forceQr: true });
     await waitFor(async () => {
@@ -329,16 +352,17 @@ test('本机账号登出后重启不自动拉起 Native API，重新扫码成功
       const login = (await ctx.api('GET', `/api/onboarding/login?accountId=${account.id}`)).json().login;
       return login.status === 'success';
     }, 12000);
-    assert.equal(readStarts(), 1);
+    assert.equal(workerCounts(env).starts, 1);
     const loggedOut = await ctx.api('POST', `/api/accounts/${account.id}/logout`);
     assert.equal(loggedOut.statusCode, 200, loggedOut.body);
     const logoutRegistry = JSON.parse(readFileSync(path.join(sharedDataDir, 'local-accounts.json'), 'utf8')) as Record<string, { autoStart?: boolean }>;
     assert.equal(logoutRegistry[account.id].autoStart, false);
+    await waitFor(() => workerCounts(env).stops >= 1, 3000);
 
     await ctx.app.close();
     second = await createTestApp({ overrides: { ...overrides, dataDir: sharedDataDir } });
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    assert.equal(readStarts(), 1, '登出后重启不应自动启动 Native API');
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(workerCounts(env).starts, 1, '登出后重启不应自动启动 Worker');
 
     const relogin = await second.api('POST', '/api/onboarding/login', { accountId: account.id, forceQr: true });
     assert.equal(relogin.statusCode, 200, relogin.body);
@@ -346,7 +370,7 @@ test('本机账号登出后重启不自动拉起 Native API，重新扫码成功
       const login = (await second!.api('GET', `/api/onboarding/login?accountId=${account.id}`)).json().login;
       return login.status === 'success';
     }, 12000);
-    assert.equal(readStarts(), 2, '重新扫码登录成功后才启动 Native API');
+    assert.equal(workerCounts(env).starts, 2, '重新扫码登录成功后才启动 Worker');
   } finally {
     if (second) await second.close();
     else await ctx.app.close().catch(() => undefined);
@@ -355,20 +379,9 @@ test('本机账号登出后重启不自动拉起 Native API，重新扫码成功
   }
 });
 
-test('已登录本机账号禁用期间重启不拉起 Native API，重新启用后恢复启动', async () => {
+test('已登录本机账号禁用期间重启不拉起 Worker，重新启用后恢复启动', async () => {
   const env = await prepareLocalEnv();
-  const overrides = {
-    localNativeApiUrl: undefined,
-    localNativeApiKey: 'local-native-api-test-key',
-    localWxBin: env.localWxBin,
-    localAgentUrl: 'http://127.0.0.1:19990',
-    localAgentTokenFile: env.tokenFile,
-    localNativeApiScript: env.localNativeApiScript,
-    localPython: process.execPath,
-    localCliEntry: process.execPath,
-  };
-  const startLog = path.join(env.dir, 'scripts', 'native-api-starts.log');
-  const readStarts = () => (readFileSync(startLog, 'utf8').match(/start/g) ?? []).length;
+  const overrides = workerOverrides(env);
   const ctx = await createTestApp({ overrides });
   const sharedDataDir = ctx.dataDir;
   let second: Awaited<ReturnType<typeof createTestApp>> | null = null;
@@ -386,21 +399,22 @@ test('已登录本机账号禁用期间重启不拉起 Native API，重新启用
       const login = (await ctx.api('GET', `/api/onboarding/login?accountId=${account.id}`)).json().login;
       return login.status === 'success';
     }, 12000);
-    assert.equal(readStarts(), 1);
+    assert.equal(workerCounts(env).starts, 1);
     const disabled = await ctx.api('POST', `/api/accounts/${account.id}/disable`);
     assert.equal(disabled.statusCode, 200, disabled.body);
+    await waitFor(() => workerCounts(env).stops >= 1, 3000);
     const blockedLogin = await ctx.api('POST', '/api/onboarding/login', { accountId: account.id, forceQr: true });
     assert.equal(blockedLogin.statusCode, 422);
     assert.equal(blockedLogin.json().error.code, 'account_disabled');
 
     await ctx.app.close();
     second = await createTestApp({ overrides: { ...overrides, dataDir: sharedDataDir } });
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    assert.equal(readStarts(), 1, '禁用账号重启时不应启动 Native API');
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(workerCounts(env).starts, 1, '禁用账号重启时不应启动 Worker');
 
     const enabled = await second.api('POST', `/api/accounts/${account.id}/enable`);
     assert.equal(enabled.statusCode, 200, enabled.body);
-    await waitFor(() => readStarts() === 2, 3000);
+    await waitFor(() => workerCounts(env).starts === 2, 4000);
   } finally {
     if (second) await second.close();
     else await ctx.app.close().catch(() => undefined);
@@ -527,20 +541,9 @@ if (args.includes('logout')) {
   }
 });
 
-test('在线 managed 账号停用会停止 Native API，启用后重新启动', async () => {
+test('在线 managed 账号停用会终止 Worker，启用后重新启动', async () => {
   const env = await prepareLocalEnv();
-  const ctx = await createTestApp({
-    overrides: {
-      localNativeApiUrl: undefined,
-      localNativeApiKey: 'local-native-api-test-key',
-      localWxBin: env.localWxBin,
-      localAgentUrl: 'http://127.0.0.1:19990',
-      localAgentTokenFile: env.tokenFile,
-      localNativeApiScript: env.localNativeApiScript,
-      localPython: process.execPath,
-      localCliEntry: process.execPath,
-    },
-  });
+  const ctx = await createTestApp({ overrides: workerOverrides(env) });
   try {
     const created = await ctx.api('POST', '/api/accounts', { name: '停用重启号' });
     assert.equal(created.statusCode, 201, created.body);
@@ -555,12 +558,12 @@ test('在线 managed 账号停用会停止 Native API，启用后重新启动', 
       const login = (await ctx.api('GET', `/api/onboarding/login?accountId=${account.id}`)).json().login;
       return login.status === 'success';
     }, 12000);
-    const startLog = path.join(env.dir, 'scripts', 'native-api-starts.log');
-    const readStarts = () => (readFileSync(startLog, 'utf8').match(/start/g) ?? []).length;
-    assert.equal(readStarts(), 1);
+    await waitFor(async () => (await ctx.api('GET', `/api/accounts/${account.id}`)).json().account.status === 'online', 3000);
+    assert.equal(workerCounts(env).starts, 1);
 
     const disabled = await ctx.api('POST', `/api/accounts/${account.id}/disable`);
     assert.equal(disabled.statusCode, 200, disabled.body);
+    await waitFor(() => workerCounts(env).stops >= 1, 3000);
     const loginWhileDisabled = await ctx.api('POST', '/api/onboarding/login', { accountId: account.id, forceQr: true });
     assert.equal(loginWhileDisabled.statusCode, 422);
     assert.equal(loginWhileDisabled.json().error.code, 'account_disabled');
@@ -568,27 +571,16 @@ test('在线 managed 账号停用会停止 Native API，启用后重新启动', 
 
     const enabled = await ctx.api('POST', `/api/accounts/${account.id}/enable`);
     assert.equal(enabled.statusCode, 200, enabled.body);
-    await waitFor(() => readStarts() === 2, 3000);
+    await waitFor(() => workerCounts(env).starts === 2, 4000);
   } finally {
     await ctx.close();
     rmSync(env.dir, { recursive: true, force: true });
   }
 });
 
-test('本机账号注册持久化失败会回滚账号与密钥文件，API 不返回成功', async () => {
+test('本机账号注册持久化失败会回滚账号与注册表，API 不返回成功', async () => {
   const env = await prepareLocalEnv();
-  const ctx = await createTestApp({
-    overrides: {
-      localNativeApiUrl: undefined,
-      localNativeApiKey: 'local-native-api-test-key',
-      localWxBin: env.localWxBin,
-      localAgentUrl: 'http://127.0.0.1:19990',
-      localAgentTokenFile: env.tokenFile,
-      localNativeApiScript: env.localNativeApiScript,
-      localPython: process.execPath,
-      localCliEntry: process.execPath,
-    },
-  });
+  const ctx = await createTestApp({ overrides: workerOverrides(env) });
   try {
     const registryPath = path.join(ctx.dataDir, 'local-accounts.json');
     mkdirSync(registryPath, { recursive: true });
@@ -598,8 +590,10 @@ test('本机账号注册持久化失败会回滚账号与密钥文件，API 不�
     const accounts = (await ctx.api('GET', '/api/accounts')).json().accounts;
     assert.equal(accounts.length, 0, '注册失败后不能留下账号');
     const keyDir = path.join(ctx.dataDir, 'local-accounts');
-    const keyFiles = readdirSync(keyDir).filter((name) => name.endsWith('.key'));
-    assert.deepEqual(keyFiles, [], '注册失败后应删除已写入的 Native API 密钥文件');
+    if (readdirSync(path.dirname(keyDir)).includes('local-accounts')) {
+      const keyFiles = readdirSync(keyDir).filter((name) => name.endsWith('.key'));
+      assert.deepEqual(keyFiles, [], '新 Worker 模式不写 Native API 密钥文件');
+    }
     const onboarding = (await ctx.api('GET', '/api/onboarding')).json();
     assert.deepEqual(onboarding.local.accountIds, []);
     // 解除持久化故障后再次注册应成功，且失败账号不会残留在内存注册表中被一起写盘。
@@ -607,9 +601,10 @@ test('本机账号注册持久化失败会回滚账号与密钥文件，API 不�
     const retried = await ctx.api('POST', '/api/accounts', { name: '注册重试号' });
     assert.equal(retried.statusCode, 201, retried.body);
     const retriedId = retried.json().account.id as string;
-    const registry = JSON.parse(readFileSync(registryPath, 'utf8')) as Record<string, unknown>;
+    const registry = JSON.parse(readFileSync(registryPath, 'utf8')) as Record<string, { cursorFile: string }>;
     assert.deepEqual(Object.keys(registry), [retriedId]);
-    assert.equal(readdirSync(keyDir).filter((name) => name.endsWith('.key')).length, 1);
+    assert.match(registry[retriedId].cursorFile, /\.cursor$/);
+    assert.equal(workerCounts(env).starts, 0);
   } finally {
     await ctx.close();
     rmSync(env.dir, { recursive: true, force: true });
@@ -618,18 +613,7 @@ test('本机账号注册持久化失败会回滚账号与密钥文件，API 不�
 
 test('并发两次扫码登录只启动一个 wx 登录子进程', async () => {
   const env = await prepareLocalEnv();
-  const ctx = await createTestApp({
-    overrides: {
-      localNativeApiUrl: undefined,
-      localNativeApiKey: 'local-native-api-test-key',
-      localWxBin: env.localWxBin,
-      localAgentUrl: 'http://127.0.0.1:19990',
-      localAgentTokenFile: env.tokenFile,
-      localNativeApiScript: env.localNativeApiScript,
-      localPython: process.execPath,
-      localCliEntry: process.execPath,
-    },
-  });
+  const ctx = await createTestApp({ overrides: workerOverrides(env) });
   try {
     const created = await ctx.api('POST', '/api/accounts', { name: '并发登录号' });
     assert.equal(created.statusCode, 201, created.body);
@@ -656,20 +640,9 @@ test('并发两次扫码登录只启动一个 wx 登录子进程', async () => {
   }
 });
 
-test('登录激活阶段取消会停止已启动的 Native API 并回滚 autoStart', async () => {
-  const env = await prepareLocalEnv({ hangNativeApiEvents: true });
-  const ctx = await createTestApp({
-    overrides: {
-      localNativeApiUrl: undefined,
-      localNativeApiKey: 'local-native-api-test-key',
-      localWxBin: env.localWxBin,
-      localAgentUrl: 'http://127.0.0.1:19990',
-      localAgentTokenFile: env.tokenFile,
-      localNativeApiScript: env.localNativeApiScript,
-      localPython: process.execPath,
-      localCliEntry: process.execPath,
-    },
-  });
+test('登录激活阶段取消会终止已启动的 Worker 并回滚 autoStart', async () => {
+  const env = await prepareLocalEnv({ hangNativeWorker: true });
+  const ctx = await createTestApp({ overrides: workerOverrides(env) });
   try {
     const created = await ctx.api('POST', '/api/accounts', { name: '激活取消号' });
     assert.equal(created.statusCode, 201, created.body);
@@ -682,29 +655,31 @@ test('登录激活阶段取消会停止已启动的 Native API 并回滚 autoSta
     }, 6000);
     writeFileSync(env.flagFile, 'ok');
     const registryPath = path.join(ctx.dataDir, 'local-accounts.json');
-    const entry = await waitFor(() => {
-      const parsed = JSON.parse(readFileSync(registryPath, 'utf8')) as Record<string, { autoStart?: boolean; port: number; alias: string }>;
+    await waitFor(() => {
+      const parsed = JSON.parse(readFileSync(registryPath, 'utf8')) as Record<string, { autoStart?: boolean; alias: string; cursorFile: string }>;
       return parsed[accountId]?.autoStart === true ? parsed[accountId] : null;
     }, 8000);
-    const startLog = path.join(env.dir, 'scripts', 'native-api-starts.log');
-    assert.match(readFileSync(startLog, 'utf8'), /start/);
-    assert.equal(existsSync(path.join(env.dir, 'scripts', 'native-api-stops.log')), false);
+    await waitFor(() => workerCounts(env).starts === 1, 4000);
+    const startEntry = env.worker.readLog().find((item) => item.event === 'start');
+    assert.ok(startEntry?.pid, 'Worker 应已启动');
+    assert.equal(workerCounts(env).stops, 0);
 
     const cancelled = await ctx.api('DELETE', `/api/onboarding/login?accountId=${accountId}`);
     assert.equal(cancelled.statusCode, 200, cancelled.body);
     assert.equal(cancelled.json().login.status, 'cancelled');
     const registryAfter = JSON.parse(readFileSync(registryPath, 'utf8')) as Record<string, { autoStart?: boolean }>;
     assert.equal(registryAfter[accountId].autoStart, false, '取消激活应恢复 autoStart=false');
-    const stopLog = path.join(env.dir, 'scripts', 'native-api-stops.log');
-    await waitFor(() => existsSync(stopLog) && readFileSync(stopLog, 'utf8').includes('stop'), 4000);
-    await waitFor(async () => {
+    await waitFor(() => workerCounts(env).stops >= 1, 4000);
+    await waitFor(() => {
       try {
-        const response = await fetch(`http://127.0.0.1:${entry.port}/health`);
-        return response.status !== 200;
+        process.kill(startEntry.pid, 0);
+        return false;
       } catch {
         return true;
       }
     }, 4000);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(workerCounts(env).starts, 1, '取消后不应重启 Worker');
   } finally {
     await ctx.close();
     rmSync(env.dir, { recursive: true, force: true });

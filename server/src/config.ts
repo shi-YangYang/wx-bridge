@@ -46,16 +46,27 @@ export interface AppConfig {
   agentSystemPrompt?: string;
   mediaDir: string;
   mediaMaxBytes: number;
-  /** 由本地 CLI 启动时注入：本机 Native API 地址与密钥，用于“只填名字”的账号接入。 */
+  /**
+   * @deprecated 旧版本地 CLI 注入的独立 Native API HTTP 地址与密钥。
+   * 仅用于兼容旧账号（adapterConfig.baseUrl 命中该地址时走 HTTP 模式），新 Worker 路径不再依赖。
+   */
   localNativeApiUrl?: string;
+  /** @deprecated 同上；Worker 通过 stdio 隔离，不再需要 apiKey。 */
   localNativeApiKey?: string;
+  /** Native Worker 脚本路径（核心为每个 native-api 账号 spawn `<python> <script> --stdio`）。 */
+  localNativeWorkerScript: string;
+  /** 主账号（CLI 创建、未在本地注册表中的账号）的 wx alias。 */
+  localNativeAccount: string;
+  /** 主账号的消息事件游标文件。 */
+  localNativeCursorFile: string;
   /** 本机 CLI 扫码登录页地址与 CLI 入口（仅由本地 CLI 注入）。 */
   localLoginUrl: string;
   localCliEntry: string;
-  /** 本机多账号接入所需的 wx 二进制、daemon 与 Native API 启动信息（仅由本地 CLI 注入）。 */
+  /** 本机多账号接入所需的 wx 二进制、daemon 与 Worker 启动信息（仅由本地 CLI 注入）。 */
   localWxBin?: string;
   localAgentUrl?: string;
   localAgentTokenFile?: string;
+  /** @deprecated 旧独立 Native API HTTP 脚本路径，保留字段仅用于兼容旧 CLI 注入。 */
   localNativeApiScript?: string;
   localPython: string;
 }
@@ -150,6 +161,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
   const mediaDir = mediaDirRaw
     ? (path.isAbsolute(mediaDirRaw) ? mediaDirRaw : path.resolve(REPO_ROOT, mediaDirRaw))
     : path.join(dataDir, 'media');
+  const localNativeAccount = env.WX_BRIDGE_LOCAL_NATIVE_ACCOUNT?.trim() || 'wxbridge';
+  const localNativeWorkerScriptRaw = env.WX_BRIDGE_LOCAL_NATIVE_WORKER_SCRIPT?.trim();
+  const localNativeWorkerScript = localNativeWorkerScriptRaw
+    ? (path.isAbsolute(localNativeWorkerScriptRaw) ? localNativeWorkerScriptRaw : path.resolve(REPO_ROOT, localNativeWorkerScriptRaw))
+    : path.join(REPO_ROOT, 'server', 'native-worker', 'worker.py');
+  const localNativeCursorFileRaw = env.WX_BRIDGE_LOCAL_NATIVE_CURSOR_FILE?.trim();
+  const localNativeCursorFile = localNativeCursorFileRaw
+    ? (path.isAbsolute(localNativeCursorFileRaw) ? localNativeCursorFileRaw : path.resolve(dataDir, localNativeCursorFileRaw))
+    : path.join(dataDir, 'local-native', `${localNativeAccount.replace(/[^A-Za-z0-9._-]/g, '_')}.cursor`);
   const agentMaxRetriesRaw = env.WX_BRIDGE_AGENT_MAX_RETRIES;
   let agentMaxRetries = 2;
   if (agentMaxRetriesRaw !== undefined && agentMaxRetriesRaw !== '') {
@@ -200,6 +220,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     mediaMaxBytes: positiveInt(env.WX_BRIDGE_MEDIA_MAX_BYTES, 25 * 1024 * 1024, 'WX_BRIDGE_MEDIA_MAX_BYTES'),
     localNativeApiUrl: (env.WX_BRIDGE_LOCAL_NATIVE_API_URL ?? env.WX_BRIDGE_LOCAL_SIDECAR_URL)?.trim().replace(/\/+$/, '') || undefined,
     localNativeApiKey: (env.WX_BRIDGE_LOCAL_NATIVE_API_KEY ?? env.WX_BRIDGE_LOCAL_SIDECAR_API_KEY)?.trim() || undefined,
+    localNativeWorkerScript,
+    localNativeAccount,
+    localNativeCursorFile,
     localLoginUrl: (env.WX_BRIDGE_LOCAL_LOGIN_URL?.trim() || 'http://127.0.0.1:18992').replace(/\/+$/, ''),
     localCliEntry: env.WX_BRIDGE_CLI_ENTRY?.trim() || path.join(REPO_ROOT, 'cli', 'bin', 'wx-bridge.mjs'),
     localWxBin: env.WX_BRIDGE_LOCAL_WX_BIN?.trim() || undefined,

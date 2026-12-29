@@ -10,8 +10,18 @@ export type OutboxSource = 'rule' | 'api' | 'dashboard' | 'system';
 export type OutboxStatus = 'pending' | 'sending' | 'sent' | 'failed' | 'cancelled' | 'expired' | 'blocked';
 
 export interface NativeApiConfig {
-  baseUrl: string;
+  /**
+   * 旧 HTTP 兼容模式地址：存在 baseUrl 时核心作为客户端连接独立 Native API。
+   * 缺省时由核心为该账号托管 stdio Native Worker。
+   */
+  baseUrl?: string;
   apiKey?: string;
+  /** Worker 模式：wx 账号 alias（通常来自 LocalLoginService 注册表）。 */
+  alias?: string;
+  /** Worker 模式：消息事件游标文件。 */
+  cursorFile?: string;
+  /** Worker 模式：false 表示仅创建了账号但尚未完成扫码登录，核心暂不启动 Worker。 */
+  autoStart?: boolean;
 }
 
 export interface Account {

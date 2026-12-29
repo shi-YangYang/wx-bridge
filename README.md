@@ -4,33 +4,68 @@
 
 ## 架构
 
+当前是“**一个 Fastify 业务 API 服务 + 核心内嵌的按账号隔离 Native Worker 子进程 + 独立 Rust 原生协议内核**”：
+
 ```text
-微信 / 原生协议
-      │
-      ▼
-native-core/（Rust daemon + wx CLI）
-      │  本地 CLI / HTTP / 事件流
-      ▼
-native-api/（Python 标准库 HTTP + SSE 服务，Native API Protocol v1）
-      │  回环地址内部的发送、事件、联系人、群组、朋友圈等接口
-      ▼
-server/（Fastify 核心：账号、消息、规则、Outbox、Governor、Agent、OneBot、Webhook）
-      ├── web/（React 管理控制台）
-      └── cli/（wx-bridge 启动、自检、登录与运维命令）
+微信 / 原生协议数据
+          │
+          ▼
+native-core/（Rust：wx daemon + wx CLI，默认 127.0.0.1:18990）
+          │  本地 CLI / HTTP / 事件流
+          ▼
+server/native-worker/（Python 标准库 Worker，每个账号独立子进程）
+          │  stdin/stdout JSON 行 IPC（无独立端口、无 HTTP 服务）
+          ▼
+server/（唯一 Fastify 业务 API，默认 127.0.0.1:8789）
+   ├── web/       React 管理控制台（开发 :6100，生产由核心托管静态文件）
+   ├── cli/       wx-bridge 启动、登录、自检与运维命令
+   ├── native/    核心内的 Worker 客户端、隔离队列、事件 ack 与重启管理
+   └── SQLite     账号、消息、规则、Outbox、Agent、社交审计等业务数据
 ```
 
-- **`native-api/`**：原生内核的适配服务，对外提供本地 HTTP + SSE API（`/health`、`/events`、`/messages`、`/contacts`、`/groups`、`/moments` 等），负责屏蔽 `wx` CLI/daemon 的接口细节、错误分类与事件转换。它由核心或 CLI 按账号托管，只监听回环地址，不直接面向公网。
-- **`native-core/`**：仓库内的 Rust 原生协议内核，提供 `wx` CLI 与 daemon。该 crate 内部也有“account sidecar”等 SQLite 存储术语，指的是每个账号的辅助存储文件，与本项目的 Native API 服务无关。
-- **`server/`**：唯一业务核心；所有外发都经 `OutboxService → SendScheduler → SendGovernor → Adapter`。
-- **`web/`**：中文管理控制台，生产模式由核心托管 `web/dist`。
-- **`cli/`**：本地与服务器统一的生命周期管理入口。
+### 各层职责
 
-> 命名说明：原先的 `sidecars/native_core/` 已在 2026-12-29 统一更名为 `native-api/`，服务名、协议名、配置段、环境变量、CLI 与适配器类型也统一为 **Native API / `native-api`**，避免把部署角色“sidecar”误当作服务类型。旧数据库中的适配器类型会在启动时自动迁移。
+- **`server/`（Node.js / Fastify 核心）**
+  - 唯一对外业务 API，默认 `127.0.0.1:8789`；也是业务 SQLite 的唯一写入者。
+  - 包含账号与适配器、消息、规则、发送治理（`OutboxService → SendScheduler → SendGovernor → Adapter`）、Agent、社交扩展、OneBot v11、Bot API、Webhook、SSE 事件流。
+  - 为每个 `native-api` 账号 spawn 并托管一个独立 Native Worker 子进程：独立请求队列、请求 id 关联、超时/取消、内存及输出上限、健康检查和崩溃后指数退避重启。
+  - Worker 事件进入核心后，只有业务处理成功才回 ack；Worker 收到 ack 才提交消费游标，未确认时从旧游标重放，核心侧按 `externalId`/幂等键去重。
+  - 旧账号若仍带有 `adapterConfig.baseUrl`，保留旧 HTTP 适配模式用于外部/测试兼容；新 CLI 创建的账号使用核心内嵌 Worker 模式（`adapterConfig: {}`）。
+
+- **`server/native-worker/`（Python Worker）**
+  - 原 `native-api/`，现为 `server/` 内部实现，不再有独立 HTTP/SSE 服务、监听端口、内部 API Key 或 PID 文件。
+  - 入口 `worker.py` 负责调用 `wx` CLI/daemon、统一错误分类、转换消息与社交事件、维护消费游标；`social.py` / `native_protocol.py` 保留社交与协议适配逻辑。
+  - 通过 stdin/stdout JSON 行与核心通信：核心发送请求，Worker 返回响应或事件；stdout 只输出协议 JSON，日志走 stderr。
+  - 每个账号一个进程：某个 Worker 崩溃、超时、卡死或异常输出只会影响对应账号，并由核心隔离重启，不影响其他账号。
+  - Rust `native-core` 内部仍有 “account sidecar” 等 SQLite 存储术语，指的是账号辅助存储文件，与本 Worker 架构无关。
+
+- **`native-core/`（Rust）**
+  - 仓库内原生协议内核，提供 `wx` CLI 与 daemon，负责微信协议、账号数据和原生事件流。
+  - 作为独立进程保留，是协议和存储边界；核心通过本机 daemon 和 `wx` CLI 访问。
+
+- **`web/`（React 管理控制台）**
+  - React 19 + Vite + Ant Design + TanStack Query，管理账号、消息、会话策略、规则、发送队列、风控、Agent 设置、API Key、OneBot 与社交页面。
+  - 开发模式监听 `:6100` 并代理 `/api` 到核心；生产模式由核心托管 `web/dist`。
+
+- **`cli/`（生命周期编排层）**
+  - `wx-bridge` 命令负责配置、密钥、扫码登录、启动/停止、自检、状态查询、日志查看和 systemd 生成。
+  - 统一入口 `npm run dev`：自动构建并拉起原生 daemon、核心与 Vite 控制台；核心内嵌 Worker 随账号登录/启用自动启动。
+  - 不再单独启动/停止 Native Worker，也不生成 Native API 密钥或分配 18991 端口。
+
+### 隔离性
+
+合并的是服务入口和部署形态，不是把各账号状态混在一起：
+
+1. **进程隔离**：每个账号一个 Native Worker 子进程，拥有独立 stdout/stdin、事件循环和内存空间。
+2. **数据隔离**：Worker 不直接打开业务 SQLite，只与主进程 IPC；核心持有业务数据库并按 `account_id` 隔离数据。
+3. **执行隔离**：每账号独立队列/并发上限/请求超时/取消；Worker 异常退出时只使该账号 pending 请求失败并进入重启，不影响其他账号。
+4. **事件隔离与至少一次**：事件按账号处理，业务成功后才 ack 并推进该账号游标；处理失败/崩溃从旧游标重放，依赖消息 `externalId` 和业务幂等键去重。
+5. **协议输出隔离**：Worker stdout 严格 JSON 行协议，stderr 日志单独转发并脱敏；超长/非法协议行会重启对应 Worker。
 
 ## 环境要求
 
 - Node.js 24+（npm workspaces）
-- Python 3.9+（仅使用标准库，无需安装 FastAPI 等框架）
+- Python 3.9+（Worker 仅使用标准库，无需 FastAPI 等框架）
 - Rust 工具链（构建 `native-core/` 时；版本约束见 `native-core/Cargo.toml`）
 - 可选：Docker / Docker Compose
 
@@ -44,14 +79,14 @@ npm run dev                         # 唯一推荐启动入口
 
 `npm run dev` 会构建 `server` / `web`，按需完成扫码登录，并启动：
 
-| 服务 | 默认地址 |
-| --- | --- |
-| 原生协议 daemon | `127.0.0.1:18990` |
-| Native API 服务 | `127.0.0.1:18991` |
-| 核心服务（HTTP API） | `127.0.0.1:8789` |
-| Vite 开发控制台 | `127.0.0.1:6100`（代理 `/api` 到核心） |
+| 服务 | 默认地址 | 说明 |
+| --- | --- | --- |
+| 原生协议 daemon | `127.0.0.1:18990` | Rust `wx serve` |
+| 核心 API | `127.0.0.1:8789` | 唯一业务入口；内嵌按账号 Worker |
+| Vite 开发控制台 | `127.0.0.1:6100` | 代理 `/api` 到核心 |
+| CLI 登录页 | `127.0.0.1:18992` | 扫码登录辅助 |
 
-正常关闭会先通知微信退出登录并清除本地登录态，下次启动需重新扫码。配置、数据与日志默认位于：
+Native Worker 不再监听端口，由核心通过 stdio 直接托管。正常关闭会先通知微信退出登录并清除本地登录态，下次启动需重新扫码。配置、数据与日志默认位于：
 
 - 配置与密钥：`~/.config/wx-bridge/`
 - 数据与 SQLite：`~/.local/share/wx-bridge/`
@@ -63,13 +98,12 @@ npm run dev                         # 唯一推荐启动入口
 npm run build                       # 构建 web/dist 与 server/dist
 npm run typecheck                   # server 与 web 类型检查
 npm run test:all                    # 服务端测试 + CLI 测试
-python3 -m unittest discover -s native-api -p 'test_*.py'
+python3 -m unittest discover -s server/native-worker -p 'test_*.py'
 
 npm run cli -- status --json
 npm run cli -- doctor
 npm run cli -- send <会话ID> "消息内容"
-npm run cli -- logs native-api --follow
-npm run smoke:native-api -- --url http://127.0.0.1:18991 --api-key <KEY>
+npm run cli -- logs core --follow
 ```
 
 原生内核检查：
@@ -80,26 +114,28 @@ cargo check -p wx-native --manifest-path native-core/Cargo.toml
 
 ## 配置与环境变量
 
-核心变量示例见 [.env.example](.env.example)。常用的 Native API 相关配置：
+核心变量示例见 [.env.example](.env.example)。与内嵌 Native Worker 相关的配置：
 
-| 配置 | 说明 |
+| 配置/环境变量 | 说明 |
 | --- | --- |
-| CLI 配置 `nativeApi` 段 | `host` / `port` / `url` / `apiKeyFile` / `cursorFile` / `pidFile` / `logFile` |
-| `WX_BRIDGE_NATIVE_API_PORT` | Native API 监听端口，默认 `18991` |
-| `WX_BRIDGE_LOCAL_NATIVE_API_URL` | 核心访问本机 Native API 的地址（由 CLI 注入） |
-| `WX_BRIDGE_LOCAL_NATIVE_API_KEY` | 核心访问 Native API 的密钥（由 CLI 注入） |
-| `WX_BRIDGE_LOCAL_NATIVE_API_SCRIPT` | Native API 启动脚本路径（由 CLI 注入） |
-| `WX_BRIDGE_PYTHON` | 启动 Native API 的 Python 命令，默认 `python3` |
+| CLI 配置 `nativeApi.cursorFile` | 主账号 Worker 游标文件路径（核心按账号使用独立游标文件） |
+| `WX_BRIDGE_LOCAL_NATIVE_WORKER_SCRIPT` | Worker 入口脚本路径，默认 `server/native-worker/worker.py`（由 CLI/Docker 注入） |
+| `WX_BRIDGE_LOCAL_NATIVE_ACCOUNT` | 主账号别名，默认 `wxbridge`（由 CLI 注入） |
+| `WX_BRIDGE_LOCAL_NATIVE_CURSOR_FILE` | 主账号 Worker 游标路径（由 CLI 注入） |
+| `WX_BRIDGE_LOCAL_WX_BIN` | 原生 `wx` 可执行文件路径 |
+| `WX_BRIDGE_LOCAL_AGENT_URL` / `WX_BRIDGE_LOCAL_AGENT_TOKEN_FILE` | 原生 daemon 地址与令牌文件 |
+| `WX_BRIDGE_LOCAL_PYTHON` | 启动 Worker 的 Python 命令，默认 `python3` |
 | `WX_BRIDGE_ADMIN_TOKEN` | 核心管理令牌，至少 16 个字符 |
 | `WX_BRIDGE_ADMIN_PASSWORD` | Web 控制台管理密码（仅在显式配置或本地默认场景使用） |
 
-默认的 CLI 私密文件位于 `~/.config/wx-bridge/secrets/native-api.key`，运行文件位于 `~/.local/state/wx-bridge/run/native-api.pid` 与 `logs/native-api.log`。
+旧的独立 Native API 环境变量（如 `WX_BRIDGE_LOCAL_NATIVE_API_*`、`WX_BRIDGE_SIDECAR_PORT`）仅在服务端兼容旧配置时读取，不再由 CLI 注入；旧 CLI 配置中的 `sidecar`/`nativeApi` 游标路径会兼容读取，新配置写回 `nativeApi.cursorFile`。
 
 ### 升级兼容
 
 - SQLite 迁移 v21 会把历史账号的适配器类型 `sidecar` 更新为 `native-api`，并保留账号、消息、联系人、发送队列及外键级联关系。
-- 旧 CLI 配置中的 `sidecar` 段与旧环境变量名（`WX_BRIDGE_SIDECAR_PORT`、`WX_BRIDGE_LOCAL_SIDECAR_*`）仍会被读取作为回退；新配置写回时统一使用 `nativeApi` 与新环境变量。
-- Docker 入口脚本会将旧 `/data/local-sidecar.key` 迁移为 `/data/local-native-api.key`。
+- 旧的自托管 HTTP Native API 账号（`adapterConfig.baseUrl`）仍可由核心以 HTTP 兼容模式连接；CLI 在登录/启动时会将其迁移为内嵌 Worker 模式（清空 `baseUrl/apiKey`）。
+- 旧 Worker/本机账号注册表中的 alias 与 cursor 路径会被保留并迁移使用；旧 Native API 端口、HTTP 密钥、PID 与独立日志文件不再生成。
+- Docker 镜像改为复制 `server/native-worker`，核心按账号以 stdio 启动 Worker，不再暴露 18991 端口或保存 `local-native-api.key`。
 
 ## 功能概览
 

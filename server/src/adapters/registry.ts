@@ -28,6 +28,17 @@ export class AdapterRegistry {
     }
   }
 
+  /** 停止某账号并等待所有适配器（含 Native Worker 子进程）真正退出。 */
+  async stopAccount(accountId: string): Promise<void> {
+    for (const adapter of this.adapters.values()) {
+      try {
+        await adapter.stop(accountId);
+      } catch {
+        // 停止失败不阻断账号禁用/删除流程
+      }
+    }
+  }
+
   isConnected(accountId: string): boolean {
     for (const adapter of this.adapters.values()) {
       if (adapter.isConnected(accountId)) return true;

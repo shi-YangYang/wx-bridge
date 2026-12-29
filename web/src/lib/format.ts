@@ -6,7 +6,7 @@ export function isOutgoingMessage(message: Pick<Message, 'direction' | 'isSelf'>
 }
 
 export const ADAPTER_LABEL: Record<string, string> = {
-  'native-api': 'Native API（HTTP + SSE）',
+  'native-api': 'Native Worker（核心内嵌）',
   mock: '本地模拟',
 };
 

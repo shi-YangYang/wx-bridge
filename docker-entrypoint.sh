@@ -2,8 +2,8 @@
 set -eu
 
 DATA_DIR="${WX_BRIDGE_DATA_DIR:-/data}"
-mkdir -p "$DATA_DIR/native-core" "$DATA_DIR/local-accounts" "$DATA_DIR/local-logins"
-chmod 700 "$DATA_DIR" "$DATA_DIR/native-core" "$DATA_DIR/local-accounts" "$DATA_DIR/local-logins" 2>/dev/null || true
+mkdir -p "$DATA_DIR/native-core" "$DATA_DIR/local-accounts" "$DATA_DIR/local-logins" "$DATA_DIR/local-native"
+chmod 700 "$DATA_DIR" "$DATA_DIR/native-core" "$DATA_DIR/local-accounts" "$DATA_DIR/local-logins" "$DATA_DIR/local-native" 2>/dev/null || true
 # 容器重启会创建新的 PID 命名空间；旧容器遗留的 pid=1 锁文件不能按宿主机进程判断。
 rm -f "$DATA_DIR/wx-bridge.lock"
 
@@ -11,15 +11,6 @@ if [ ! -s "$DATA_DIR/native-agent.token" ]; then
   node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex')+'\n')" > "$DATA_DIR/native-agent.token"
 fi
 chmod 600 "$DATA_DIR/native-agent.token"
-
-if [ ! -s "$DATA_DIR/local-native-api.key" ] && [ -s "$DATA_DIR/local-sidecar.key" ]; then
-  mv "$DATA_DIR/local-sidecar.key" "$DATA_DIR/local-native-api.key"
-fi
-if [ ! -s "$DATA_DIR/local-native-api.key" ]; then
-  node -e "process.stdout.write(require('node:crypto').randomBytes(24).toString('base64url')+'\n')" > "$DATA_DIR/local-native-api.key"
-fi
-chmod 600 "$DATA_DIR/local-native-api.key"
-export WX_BRIDGE_LOCAL_NATIVE_API_KEY="$(cat "$DATA_DIR/local-native-api.key")"
 
 native_pid=""
 core_pid=""

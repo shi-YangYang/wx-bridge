@@ -49,12 +49,19 @@
 - 原 `sidecars/native_core/` 统一更名为 `native-api/`：服务文件 `native_api.py`，协议名 Native API Protocol v1，适配器类型 `native-api`，CLI 分组 `nativeApi`；CLI、脚本、Docker、CI、Web 标签与文档同步更新。
 - SQLite 迁移 v21 将历史账号适配器类型 `sidecar` 迁移为 `native-api`；旧 CLI 配置段、旧环境变量与 Docker 旧密钥文件保留兼容读取/迁移。
 
+## 阶段六：Native Worker 合并进核心（2026-12-29）
+
+- 将原独立 `native-api/` Python HTTP + SSE 服务迁入 `server/native-worker/`，协议改为 stdin/stdout JSON 行 IPC，不再监听 18991 端口、不再使用内部 API Key、PID 与独立日志。
+- 每个 `native-api` 账号由 Fastify 核心 spawn 独立 Native Worker 子进程：独立队列、请求 id、超时/取消、并发与输出上限、空闲健康检查、崩溃指数退避重启；一个账号故障只影响自身。业务 SQLite 仍只由主进程读写。
+- Worker 事件带 `eventId` 与可选 `cursor`：核心业务处理成功后才回 ack，Worker 收到 ack 才原子提交游标；处理失败/超时/崩溃保留旧游标重放，按 `externalId` 与业务幂等键去重。
+- CLI 与 Docker 不再启动/保存独立 Native API 服务，只注入 Worker 脚本、主账号别名、游标与原生 daemon 信息；旧 `baseUrl` 账号保留 HTTP 适配兼容并由 CLI 自动迁移到内嵌 Worker。旧 sidecar/native-api 配置与游标路径兼容读取。
+
 ## 当前验证基线（2026-12-29）
 
 | 检查 | 结果 |
 | --- | --- |
-| `npm run test:all`（服务端 + CLI） | 159 / 159 + 33 / 33 通过 |
-| `native-api: python3 -m unittest discover -s native-api -p 'test_*.py'` | 32 / 32 通过 |
+| `npm run test:all`（服务端 + CLI） | 169 / 169 + 38 / 38 通过 |
+| `server/native-worker: python3 -m unittest discover -s server/native-worker -p 'test_*.py'` | 49 / 49 通过 |
 | `cargo check -p wx-native --manifest-path native-core/Cargo.toml` | 通过（仅既有 warning） |
 
 - 已在 macOS arm64 真实微信账号上验证扫码登录、受治理外发、回声入库、真实私聊触发自动回复、CLI 发送与重启复用登录、OneBot v11 只读调用、图片/文件与多模态 Agent 追问。

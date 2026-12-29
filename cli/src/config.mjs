@@ -44,10 +44,6 @@ export function resolvePaths(env = process.env, home = os.homedir()) {
 
 export function defaultConfig(paths, env = process.env) {
   const agentPort = positivePort(env, 'WX_BRIDGE_AGENT_PORT', 18990);
-  const nativeApiPortKey = env.WX_BRIDGE_NATIVE_API_PORT !== undefined && env.WX_BRIDGE_NATIVE_API_PORT !== ''
-    ? 'WX_BRIDGE_NATIVE_API_PORT'
-    : (env.WX_BRIDGE_SIDECAR_PORT !== undefined && env.WX_BRIDGE_SIDECAR_PORT !== '' ? 'WX_BRIDGE_SIDECAR_PORT' : 'WX_BRIDGE_NATIVE_API_PORT');
-  const nativeApiPort = positivePort(env, nativeApiPortKey, 18991);
   const corePort = positivePort(env, 'WX_BRIDGE_CORE_PORT', 8789);
   const loginPort = positivePort(env, 'WX_BRIDGE_LOGIN_PORT', 18992);
   const wxBin = envValue(env, 'WX_BRIDGE_WX_BIN', paths.wxBin);
@@ -64,14 +60,10 @@ export function defaultConfig(paths, env = process.env) {
       pidFile: path.join(paths.runDir, 'native-core.pid'),
       logFile: path.join(paths.logsDir, 'native-core.log'),
     },
+    // 名称保留为 nativeApi 兼容旧配置；核心按账号内嵌 Native Worker 后只需消息游标文件。
+    // host/port/url/apiKeyFile/pidFile/logFile 等旧字段不再读取或写回。
     nativeApi: {
-      host: '127.0.0.1',
-      port: nativeApiPort,
-      url: `http://127.0.0.1:${nativeApiPort}`,
-      apiKeyFile: path.join(paths.secretsDir, 'native-api.key'),
       cursorFile: path.join(paths.nativeDataDir, 'native-api-cursor'),
-      pidFile: path.join(paths.runDir, 'native-api.pid'),
-      logFile: path.join(paths.logsDir, 'native-api.log'),
     },
     core: {
       host: '127.0.0.1',
@@ -142,7 +134,6 @@ export function ensureSecrets(config) {
   const files = {
     agentToken: { file: config.agent.tokenFile, prefix: 'aw' },
     adminToken: { file: config.core.adminTokenFile, prefix: 'br' },
-    nativeApiKey: { file: config.nativeApi.apiKeyFile, prefix: 'na' },
     onebotToken: { file: config.onebot?.tokenFile || path.join(path.dirname(config.core.adminTokenFile), 'onebot.token'), prefix: 'ob' },
   };
   const out = {};
@@ -222,26 +213,30 @@ function normalizeConfig(raw, paths) {
     return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   };
   const nativeApiSection = section('nativeApi');
-  // 兼容旧配置：sidecar 分组仅在未出现 nativeApi 时作为回退，下次写回自动迁移为 nativeApi。
-  const legacyNativeApiSection = Object.keys(nativeApiSection).length > 0 ? nativeApiSection : section('sidecar');
+  // 兼容旧配置：nativeApi / sidecar 中只迁移 cursorFile，旧服务地址、端口、密钥与日志字段一律丢弃。
+  const legacySidecarSection = section('sidecar');
+  const legacyCursorSection =
+    (typeof nativeApiSection.cursorFile === 'string' && nativeApiSection.cursorFile.trim() ? nativeApiSection : null) ||
+    (typeof legacySidecarSection.cursorFile === 'string' && legacySidecarSection.cursorFile.trim() ? legacySidecarSection : null);
   const next = {
     ...defaults,
     version: Number.isInteger(raw.version) ? raw.version : defaults.version,
     wxBin: typeof raw.wxBin === 'string' && raw.wxBin.trim() ? raw.wxBin : defaults.wxBin,
     core: { ...defaults.core, ...section('core') },
     agent: { ...defaults.agent, ...section('agent') },
-    nativeApi: { ...defaults.nativeApi, ...legacyNativeApiSection },
+    nativeApi: {
+      cursorFile: legacyCursorSection ? legacyCursorSection.cursorFile : defaults.nativeApi.cursorFile,
+    },
     login: { ...defaults.login, ...section('login') },
     onebot: { ...defaults.onebot, ...section('onebot') },
     account: { ...defaults.account, ...section('account') },
   };
   delete next.core.remote;
-  for (const [name, key] of [['core', 'WX_BRIDGE_CORE_PORT'], ['agent', 'WX_BRIDGE_AGENT_PORT'], ['nativeApi', 'WX_BRIDGE_NATIVE_API_PORT'], ['login', 'WX_BRIDGE_LOGIN_PORT']]) {
+  for (const [name, key] of [['core', 'WX_BRIDGE_CORE_PORT'], ['agent', 'WX_BRIDGE_AGENT_PORT'], ['login', 'WX_BRIDGE_LOGIN_PORT']]) {
     next[name].port = validPort(next[name].port, key);
   }
   if (!section('core').url) next.core.url = `http://${coreClientHost(next.core.host || '127.0.0.1')}:${next.core.port}`;
   if (!section('agent').url) next.agent.url = `http://${next.agent.host || '127.0.0.1'}:${next.agent.port}`;
-  if (!legacyNativeApiSection.url) next.nativeApi.url = `http://${next.nativeApi.host || '127.0.0.1'}:${next.nativeApi.port}`;
   return next;
 }
 
@@ -273,14 +268,6 @@ export function loadConfig({ env = process.env, create = true, home = os.homedir
     config.agent.port = positivePort(env, 'WX_BRIDGE_AGENT_PORT', config.agent.port);
     config.agent.url = `http://127.0.0.1:${config.agent.port}`;
     envOverrideFields.push('agent.port', 'agent.url');
-  }
-  const nativeApiPortEnv = env.WX_BRIDGE_NATIVE_API_PORT
-    ? 'WX_BRIDGE_NATIVE_API_PORT'
-    : (env.WX_BRIDGE_SIDECAR_PORT ? 'WX_BRIDGE_SIDECAR_PORT' : null);
-  if (nativeApiPortEnv) {
-    config.nativeApi.port = positivePort(env, nativeApiPortEnv, config.nativeApi.port);
-    config.nativeApi.url = `http://127.0.0.1:${config.nativeApi.port}`;
-    envOverrideFields.push('nativeApi.port', 'nativeApi.url');
   }
   // 服务端环境变量：CLI 专有变量优先，其次兼容核心/AGENTS.md 的标准 WX_BRIDGE_* 变量。
   const envCorePortKey = env.WX_BRIDGE_CORE_PORT !== undefined && env.WX_BRIDGE_CORE_PORT !== ''
