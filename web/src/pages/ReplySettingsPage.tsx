@@ -227,7 +227,7 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
               <BeSwitch
                 checked={Boolean(listQuery.data?.globalAutoReply)}
                 loading={globalMutation.isPending}
-                disabled={globalMutation.isPending}
+                disabled={controlsLocked}
                 aria-label="全局默认自动回复"
                 onChange={(checked) => globalMutation.mutate(checked)}
               />

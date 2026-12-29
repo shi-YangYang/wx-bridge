@@ -184,7 +184,7 @@ function AgentSettingsContent() {
 
   const statusText = available ? 'Agent 可用' : data?.configured ? 'Agent 不可用' : 'Agent 未启用';
   const unavailableHint = data?.configured
-    ? 'Agent 暂不可用，请检查 API Key 页面的模型配置。仍可提前保存这里的设置。'
+    ? 'Agent 暂不可用，请到「API Key」页面检查模型配置并点击「应用到 Agent」；若仍不可用，请检查服务端环境变量。仍可提前保存这里的设置。'
     : 'Agent 尚未启用，请先到「API Key」页面保存配置并应用到 Agent。仍可提前保存这里的设置。';
 
   return (

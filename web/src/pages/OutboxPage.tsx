@@ -326,7 +326,11 @@ function OutboxContent({ accountId }: { accountId: string }) {
               />
               {query.hasNextPage ? (
                 <div className="wb-table-load-more">
-                  <BeButton loading={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
+                  <BeButton
+                    loading={query.isFetchingNextPage}
+                    disabled={query.isFetching}
+                    onClick={() => void query.fetchNextPage()}
+                  >
                     加载更早记录
                   </BeButton>
                 </div>
