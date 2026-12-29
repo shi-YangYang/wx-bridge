@@ -81,9 +81,13 @@ export function AccountsPage() {
   });
 
   const logoutMutation = useMutation({
-    mutationFn: (id: string) => api(`/api/accounts/${id}/logout`, { method: 'POST' }),
-    onSuccess: () => {
-      toast.success('已退出登录，下次需重新扫码');
+    mutationFn: (id: string) => api<{ ok: boolean; remoteOutcome?: string | null }>(`/api/accounts/${id}/logout`, { method: 'POST' }),
+    onSuccess: (result) => {
+      const remoteConfirmed = !result.remoteOutcome
+        || result.remoteOutcome === 'confirmed'
+        || result.remoteOutcome === 'not_attempted';
+      if (remoteConfirmed) toast.success('已退出登录，下次需重新扫码');
+      else toast.warning('本地登录已清除，但微信端退出结果未确认，请检查手机端登录状态');
       void invalidateBridgeQueries(queryClient);
     },
     onError: (error) => toast.error(errorMessage(error)),

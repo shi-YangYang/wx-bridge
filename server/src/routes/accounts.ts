@@ -72,7 +72,7 @@ export function registerAccountRoutes(app: FastifyInstance, bridge: Bridge, loca
 
   app.delete('/api/accounts/:id', async (request) => {
     const { id } = request.params as { id: string };
-    if (localLogin?.isLocalAccount(id)) await localLogin.logoutAccount(id);
+    if (localLogin?.isLocalAccount(id)) await localLogin.logoutAccount(id, { requireRemoteLogout: true });
     await localLogin?.removeAccount(id);
     await bridge.runtime.deleteAccount(id);
     return { ok: true };

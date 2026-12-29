@@ -323,7 +323,10 @@ export class LocalLoginService {
    * 登出本机账号：通知微信退出并清除本地登录凭据，同时停止该账号由核心托管的 sidecar。
    * 账号记录、消息历史与本地注册信息保留，下次可重新扫码登录。
    */
-  async logoutAccount(accountId: string): Promise<{ remoteOutcome: string | null; loggedOut: boolean }> {
+  async logoutAccount(
+    accountId: string,
+    options: { requireRemoteLogout?: boolean } = {},
+  ): Promise<{ remoteOutcome: string | null; loggedOut: boolean }> {
     this.accounts.get(accountId);
     const local = this.localAlias(accountId);
     if (!local) throw unprocessable('local_login_unavailable', '该账号不是本机账号，无法登出');
@@ -332,13 +335,44 @@ export class LocalLoginService {
 
     const logout = await this.runWx(['auth', 'logout', '--wait', '8', ...accountArgs], 15_000);
     let remoteOutcome: string | null = null;
+    let logoutState: string | null = null;
+    let waitExpired = false;
     try {
-      const parsed = JSON.parse(logout.stdout.trim()) as { result?: { remoteOutcome?: string } };
+      const parsed = JSON.parse(logout.stdout.trim()) as {
+        state?: string;
+        clientWaitExpired?: boolean;
+        result?: { remoteOutcome?: string };
+      };
+      logoutState = typeof parsed.state === 'string' ? parsed.state : null;
+      waitExpired = parsed.clientWaitExpired === true;
       remoteOutcome = typeof parsed?.result?.remoteOutcome === 'string' ? parsed.result.remoteOutcome : null;
     } catch {
       // 极旧版本或异常输出可能没有 JSON；本地登出围栏仍以下方结果为准
     }
+    const logoutFailure = logout.code !== 0
+      || waitExpired
+      || logoutState === 'failed' || logoutState === 'needs_review'
+      || logoutState === 'running' || logoutState === 'submitting'
+      || remoteOutcome === 'failed' || remoteOutcome === 'unknown';
+    if (options.requireRemoteLogout && logoutFailure) {
+      const detail = `${logout.stderr || logout.stdout || ''}`.trim().slice(-200);
+      throw unprocessable(
+        'remote_logout_not_confirmed',
+        `微信登录尚未确认退出，账号未删除${detail ? `：${detail}` : ''}`,
+      );
+    }
     const forget = await this.runWx(['auth', 'forget', '--yes', ...accountArgs], 12_000);
+    let forgetState: string | null = null;
+    try {
+      const parsed = JSON.parse(forget.stdout.trim()) as { state?: string };
+      forgetState = typeof parsed.state === 'string' ? parsed.state : null;
+    } catch {
+      // 兼容没有 JSON 输出的旧版本
+    }
+    const forgetAccepted = forget.code === 0 && (!forgetState || forgetState === 'succeeded');
+    if (options.requireRemoteLogout && !forgetAccepted) {
+      throw unprocessable('local_logout_failed', '清除本地登录凭据失败，账号未删除，请稍后重试');
+    }
     if (logout.code !== 0 && forget.code !== 0) {
       const detail = `${logout.stderr || forget.stderr || logout.stdout || forget.stdout || ''}`.trim().slice(-200);
       throw unprocessable('local_logout_failed', `登出失败${detail ? `：${detail}` : ''}`);

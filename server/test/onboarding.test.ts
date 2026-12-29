@@ -463,6 +463,60 @@ test('主账号流程：登出立即断开适配器并可重新扫码，删除�
   }
 });
 
+test('删除主账号：远端登出未确认时中止删除且不执行 forget', async () => {
+  const env = await prepareLocalEnv();
+  const sidecar = await FakeSidecar.start();
+  const primaryLogin = path.join(env.dir, 'primary-login-fail.mjs');
+  writeFileSync(primaryLogin, 'process.exit(0);\n');
+  const failLog = path.join(env.dir, 'wx-remote-fail.log');
+  const failJs = path.join(env.dir, 'wx-remote-fail.mjs');
+  const failBin = path.join(env.dir, 'wx-remote-fail');
+  writeFileSync(failJs, `import fs from 'node:fs';
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(failLog)}, args.join(' ') + '\\n');
+if (args.includes('logout')) {
+  console.log(JSON.stringify({ state: 'failed', result: { remoteOutcome: 'failed', reason: 'network' } }));
+} else {
+  console.log(JSON.stringify({ state: 'succeeded', result: {} }));
+}
+`);
+  writeFileSync(failBin, `#!/bin/sh\nexec '${process.execPath.replace(/'/g, "'\\''")}' '${failJs.replace(/'/g, "'\\''")}' "$@"\n`);
+  chmodSync(failBin, 0o755);
+  const ctx = await createTestApp({
+    overrides: {
+      localSidecarUrl: sidecar.baseUrl,
+      localSidecarApiKey: 'primary-sidecar-key',
+      localCliEntry: primaryLogin,
+      localWxBin: failBin,
+      localAgentUrl: 'http://127.0.0.1:19990',
+      localAgentTokenFile: env.tokenFile,
+      localSidecarScript: undefined,
+      localPython: process.execPath,
+    },
+  });
+  try {
+    const created = await ctx.api('POST', '/api/accounts', {
+      name: '远端登出失败主号',
+      adapter: 'sidecar',
+      adapterConfig: { baseUrl: sidecar.baseUrl, apiKey: 'primary-sidecar-key' },
+    });
+    assert.equal(created.statusCode, 201, created.body);
+    const accountId = created.json().account.id as string;
+    await waitFor(async () => (await ctx.api('GET', `/api/accounts/${accountId}`)).json().account.status === 'online', 4000);
+    const removed = await ctx.api('DELETE', `/api/accounts/${accountId}`);
+    assert.equal(removed.statusCode, 422, removed.body);
+    assert.equal(removed.json().error.code, 'remote_logout_not_confirmed');
+    assert.equal((await ctx.api('GET', `/api/accounts/${accountId}`)).statusCode, 200);
+    const calls = readFileSync(failLog, 'utf8');
+    assert.match(calls, /auth logout --wait 8/);
+    assert.doesNotMatch(calls, /auth forget/);
+  } finally {
+    await ctx.close();
+    await sidecar.close();
+    rmSync(env.dir, { recursive: true, force: true });
+  }
+});
+
 test('在线 managed 账号停用会停止 sidecar，启用后重新启动', async () => {
   const env = await prepareLocalEnv();
   const ctx = await createTestApp({
