@@ -9,18 +9,41 @@ const MAX_READ_BYTES = 51_200;
 const MAX_LINE_LENGTH = 2000;
 const SKIP_DIRS = new Set(['.git', 'node_modules']);
 
-function resolveInWorkspace(workspace: string, rawPath: string): string {
+function workspaceRoot(workspace: string): string {
   const root = path.resolve(workspace);
+  try {
+    return fs.realpathSync(root);
+  } catch {
+    return root;
+  }
+}
+
+function resolveInWorkspace(workspace: string, rawPath: string): string {
+  const root = workspaceRoot(workspace);
   const resolved = path.resolve(root, rawPath || '.');
   const rel = path.relative(root, resolved);
   if (rel.startsWith('..') || path.isAbsolute(rel)) {
     throw new Error(`路径超出 Agent 工作目录（${root}）：${rawPath}`);
   }
+  // 不允许任何路径段经过符号链接，防止链接指向工作区外绕过词法校验。
+  let cursor = root;
+  for (const part of rel.split(path.sep).filter(Boolean)) {
+    cursor = path.join(cursor, part);
+    try {
+      if (fs.lstatSync(cursor).isSymbolicLink()) {
+        throw new Error(`路径不能经过符号链接：${rawPath}`);
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('路径不能经过符号链接')) throw error;
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') break;
+      throw new Error(`无法访问路径 "${rawPath}"：${(error as Error).message}`);
+    }
+  }
   return resolved;
 }
 
 function displayPath(workspace: string, absolute: string): string {
-  return path.relative(path.resolve(workspace), absolute) || '.';
+  return path.relative(workspaceRoot(workspace), absolute) || '.';
 }
 
 function walkFiles(root: string, maxFiles = 20_000): string[] {

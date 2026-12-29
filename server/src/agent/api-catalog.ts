@@ -16,9 +16,16 @@ export function normalizePresetId(raw: string | undefined | null): string | unde
   return /^[a-z0-9][a-z0-9-]{0,59}$/.test(value) ? value : undefined;
 }
 
-export function presetHeaders(presetId: string | undefined | null, sessionId = 'api-catalog', requestId = 'api-catalog'): Record<string, string> | undefined {
+/** 返回未替换占位符的模板，供真实对话在每次请求时填入当前 sessionId/requestId。 */
+export function presetHeaderTemplates(presetId: string | undefined | null): Record<string, string> | undefined {
   const preset = normalizePresetId(presetId);
   const source = preset ? API_PRESET_HEADERS[preset] : undefined;
+  if (!source) return undefined;
+  return { ...source };
+}
+
+export function presetHeaders(presetId: string | undefined | null, sessionId = 'api-catalog', requestId = 'api-catalog'): Record<string, string> | undefined {
+  const source = presetHeaderTemplates(presetId);
   if (!source) return undefined;
   return Object.fromEntries(Object.entries(source).map(([name, value]) => [
     name,

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -55,6 +55,42 @@ test('DSH 风格文件工具：read/write/edit/glob/grep、路径越界拒绝与
     assert.match(failed, /\[exit code: 3\]/);
   } finally {
     rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('DSH 风格文件工具：拒绝经符号链接读写工作区外文件', async () => {
+  const workspace = mkdtempSync(path.join(tmpdir(), 'wxbridge-agent-links-'));
+  const outside = mkdtempSync(path.join(tmpdir(), 'wxbridge-agent-outside-'));
+  try {
+    const outsideFile = path.join(outside, 'secret.txt');
+    writeFileSync(outsideFile, 'OUTSIDE_SECRET', 'utf8');
+    symlinkSync(outsideFile, path.join(workspace, 'file-link.txt'));
+    symlinkSync(outside, path.join(workspace, 'dir-link'));
+    symlinkSync(path.join(outside, 'missing.txt'), path.join(workspace, 'dangling-link.txt'));
+    const tools = new Map(createDshTools(workspace).map((tool) => [tool.name, tool]));
+    const read = tools.get('read')!;
+    const write = tools.get('write')!;
+    const edit = tools.get('edit')!;
+    const glob = tools.get('glob')!;
+    const grep = tools.get('grep')!;
+    const applyPatch = tools.get('apply_patch')!;
+
+    await assert.rejects(() => read.execute({ file_path: 'file-link.txt' }, dummyContext), /符号链接/);
+    await assert.rejects(() => write.execute({ file_path: 'file-link.txt', content: 'hacked' }, dummyContext), /符号链接/);
+    await assert.rejects(() => write.execute({ file_path: 'dangling-link.txt', content: 'hacked' }, dummyContext), /符号链接/);
+    await assert.rejects(() => edit.execute({ file_path: 'file-link.txt', old_string: 'OUTSIDE', new_string: 'X' }, dummyContext), /符号链接/);
+    await assert.rejects(() => read.execute({ file_path: 'dir-link/secret.txt' }, dummyContext), /符号链接/);
+    await assert.rejects(() => glob.execute({ pattern: '**/*', path: 'dir-link' }, dummyContext), /符号链接/);
+    await assert.rejects(() => grep.execute({ pattern: 'OUTSIDE', path: 'dir-link' }, dummyContext), /符号链接/);
+    const patch = ['*** Begin Patch', '*** Update File: file-link.txt', '@@', '-OUTSIDE_SECRET', '+CHANGED', '*** End Patch'].join('\n');
+    await assert.rejects(() => applyPatch.execute({ input: patch }, dummyContext), /符号链接/);
+    assert.equal(readFileSync(outsideFile, 'utf8'), 'OUTSIDE_SECRET');
+    assert.equal(existsSync(path.join(outside, 'missing.txt')), false);
+    await write.execute({ file_path: 'normal/nested.txt', content: 'ok' }, dummyContext);
+    assert.equal(readFileSync(path.join(workspace, 'normal/nested.txt'), 'utf8'), 'ok');
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
   }
 });
 

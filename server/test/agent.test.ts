@@ -239,6 +239,115 @@ test('Agent OpenAI-compatible provider：真实 HTTP 请求形状、Authorizatio
   }
 });
 
+test('Agent 会话串行：并发 chat 共用队列，上下文与回复顺序不会交叉', async () => {
+  let active = 0;
+  let maxActive = 0;
+  const requests: any[] = [];
+  const server = createServer((request, response) => {
+    let raw = '';
+    request.on('data', (chunk) => { raw += chunk; });
+    request.on('end', () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      const body = JSON.parse(raw);
+      requests.push(body);
+      const lastUser = [...body.messages].reverse().find((message: any) => message.role === 'user');
+      const text = typeof lastUser?.content === 'string' ? lastUser.content : 'unknown';
+      setTimeout(() => {
+        active -= 1;
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: `reply-${text}` } }] }));
+      }, requests.length === 1 ? 80 : 5);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as AddressInfo).port;
+  const ctx = await createTestApp({
+    overrides: {
+      agentEnabled: true,
+      agentProvider: 'openai',
+      agentBaseUrl: `http://127.0.0.1:${port}`,
+      agentApiKey: 'test-agent-key-serialize',
+      agentModel: 'test-model',
+      agentMaxRetries: 0,
+    },
+  });
+  try {
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    const first = ctx.bridge.agent.chat({
+      accountId: account.id, conversationId: 'wxid_serial_chat', text: 'A', deliver: false,
+    });
+    const second = ctx.bridge.agent.chat({
+      accountId: account.id, conversationId: 'wxid_serial_chat', text: 'B', deliver: false,
+    });
+    const [one, two] = await Promise.all([first, second]);
+    assert.equal(one.reply, 'reply-A');
+    assert.equal(two.reply, 'reply-B');
+    assert.equal(maxActive, 1);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].messages.at(-1).content, 'A');
+    assert.equal(requests[1].messages.at(-1).content, 'B');
+    assert.equal(requests[1].messages.at(-2).role, 'assistant');
+    assert.equal(requests[1].messages.at(-2).content, 'reply-A');
+    assert.equal(requests[1].messages.filter((message: any) => message.role === 'user').length, 2);
+  } finally {
+    await ctx.bridge.agent.waitForIdle();
+    await ctx.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Agent 会话重置：取消在途工具产生的待发消息', async () => {
+  const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
+  try {
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    let toolStartedResolve: (() => void) | undefined;
+    const toolStarted = new Promise<void>((resolve) => { toolStartedResolve = resolve; });
+    let releaseTool: (() => void) | undefined;
+    const internal = ctx.bridge.agent as unknown as {
+      toolMap: Map<string, { execute: (args: Record<string, unknown>, context: { accountId: string; runId: string; sessionId: string }) => Promise<string> }>;
+    };
+    const tool = internal.toolMap.get('wx_remember');
+    assert.ok(tool);
+    tool.execute = async (_args, context) => {
+      toolStartedResolve?.();
+      await new Promise<void>((resolve) => { releaseTool = resolve; });
+      const item = ctx.bridge.outbox.enqueue({
+        accountId: context.accountId,
+        conversationId: 'wxid_reset_tool',
+        content: '会话重置后不应发送',
+        source: 'api',
+        meta: { agent: { runId: context.runId, sessionId: context.sessionId, tool: 'wx_remember' } },
+      });
+      return `queued:${item.id}`;
+    };
+    const pending = ctx.bridge.agent.chat({
+      accountId: account.id,
+      conversationId: 'wxid_reset_tool',
+      text: 'CALL wx_remember {"key":"reset","content":"reset"}',
+      deliver: false,
+    });
+    await toolStarted;
+    const session = ctx.bridge.db.prepare(
+      "SELECT id FROM agent_sessions WHERE account_id = ? AND conversation_id = 'wxid_reset_tool'",
+    ).get(account.id) as { id: string };
+    const reset = await ctx.api('POST', `/api/agent/sessions/${session.id}/reset`, {});
+    assert.equal(reset.statusCode, 200, reset.body);
+    await waitFor(() => releaseTool !== undefined);
+    releaseTool!();
+    await assert.rejects(pending, (error: any) => error?.code === 'agent_run_cancelled');
+    const rows = ctx.bridge.db.prepare(
+      "SELECT status, reason FROM outbox WHERE account_id = ? AND conversation_id = 'wxid_reset_tool'",
+    ).all(account.id) as Array<{ status: string; reason: string | null }>;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].status, 'cancelled');
+    assert.equal(rows[0].reason, 'session_reset');
+    assert.equal((ctx.bridge.db.prepare('SELECT COUNT(*) AS c FROM agent_sessions WHERE id = ?').get(session.id) as { c: number }).c, 0);
+  } finally {
+    await ctx.close();
+  }
+});
+
 test('Agent 取消：账号登出时终止运行中的任务并阻止回复投递', async () => {
   let respond: (() => void) | null = null;
   let arrivedResolve: (() => void) | undefined;

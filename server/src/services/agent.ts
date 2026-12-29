@@ -9,7 +9,7 @@ import type { Account, ConversationType, Message } from '../domain/types.js';
 import type { Db } from '../db/index.js';
 import { buildAgentTools, selectAgentTools } from '../agent/registry.js';
 import { createProvider, LlmProviderError, OpenAiProvider, type LlmProvider } from '../agent/provider.js';
-import { fetchProviderModels, isOpenRouterBase, maskApiKey, normalizeApiBaseUrl, normalizePresetId, presetHeaders, testApiConnection, type AgentModelInfo, type ApiConnectionResult } from '../agent/api-catalog.js';
+import { fetchProviderModels, isOpenRouterBase, maskApiKey, normalizeApiBaseUrl, normalizePresetId, presetHeaderTemplates, presetHeaders, testApiConnection, type AgentModelInfo, type ApiConnectionResult } from '../agent/api-catalog.js';
 import type {
   AgentToolContext,
   AgentToolDefinition,
@@ -225,7 +225,7 @@ export class AgentService {
   private readonly tools: AgentToolDefinition[];
   private readonly toolMap: Map<string, AgentToolDefinition>;
   private readonly queues = new Map<string, Promise<void>>();
-  private readonly cancelledRunIds = new Set<string>();
+  private readonly cancelledRunIds = new Map<string, string>();
 
   constructor(private readonly deps: AgentServiceDeps) {
     const allTools = buildAgentTools(deps.config.agentWorkspace, {
@@ -454,7 +454,11 @@ export class AgentService {
     const activeId = this.readSetting('agent.active_api_profile');
     if (activeId === id) {
       if (remaining[0]) this.writeSetting('agent.active_api_profile', remaining[0].id);
-      else this.writeSetting('agent.active_api_profile', null);
+      else {
+        this.writeSetting('agent.active_api_profile', null);
+        this.writeSetting('agent.model', null);
+        this.writeSetting('agent.reasoning_effort', null);
+      }
       if (remaining[0]) this.alignProfileModel(remaining[0].id);
     }
     const cache = this.readModelsCache();
@@ -519,7 +523,7 @@ export class AgentService {
     if (profile) {
       const openrouter = isOpenRouterBase(profile.baseUrl);
       const opencode = profile.presetId === 'opencode-go';
-      const preset = presetHeaders(profile.presetId);
+      const preset = presetHeaderTemplates(profile.presetId);
       const headers = preset ?? (openrouter ? { 'HTTP-Referer': 'https://wx-bridge.local', 'X-Title': 'wx-bridge' } : undefined);
       return new OpenAiProvider({
         baseUrl: profile.baseUrl,
@@ -920,6 +924,13 @@ export class AgentService {
   }
 
   resetSession(sessionId: string): void {
+    const active = this.deps.db.prepare(
+      "SELECT id FROM agent_runs WHERE session_id = ? AND status IN ('queued', 'running')",
+    ).all(sessionId) as Array<{ id: string }>;
+    for (const run of active) {
+      this.cancelledRunIds.set(run.id, 'session_reset');
+      this.deps.outbox.cancelPendingForAgentRun(run.id, 'session_reset');
+    }
     const result = this.deps.db.prepare('DELETE FROM agent_sessions WHERE id = ?').run(sessionId);
     if (Number(result.changes) === 0) throw notFound('agent_session_not_found', 'Agent 会话不存在');
   }
@@ -1020,21 +1031,10 @@ export class AgentService {
         messageId: message.id,
         attachmentMessageIds: isMedia ? [message.id] : [],
       });
-      const key = `${account.id}:${message.conversationId}`;
-      const previous = this.queues.get(key) ?? Promise.resolve();
-      let task: Promise<void>;
-      task = previous
-        .catch(() => undefined)
-        .then(() => this.executeRun(runId))
-        .then(() => undefined)
-        .catch((error) => {
+      void this.enqueueRun(runId, account.id, message.conversationId).catch((error) => {
           if (error instanceof AgentRunCancelledError) return;
           this.deps.logger.error({ err: error, runId, accountId: account.id }, 'agent inbound run failed');
-        })
-        .finally(() => {
-          if (this.queues.get(key) === task) this.queues.delete(key);
         });
-      this.queues.set(key, task);
       this.deps.events.emit('agent', { action: 'queued', runId, accountId: account.id, wxid: message.senderId });
       return true;
     } catch (error) {
@@ -1077,7 +1077,20 @@ export class AgentService {
       messageId: input.messageId ?? null,
       attachmentMessageIds: input.imageMessageIds ?? [],
     });
-    return this.executeRun(runId);
+    return this.enqueueRun(runId, account.id, conversationId);
+  }
+
+  /** 所有入口共用同一会话串行队列，避免入站消息与手动 chat 并发写乱上下文。 */
+  private enqueueRun(runId: string, accountId: string, conversationId: string): Promise<AgentChatResult> {
+    const key = `${accountId}:${conversationId}`;
+    const previous = this.queues.get(key) ?? Promise.resolve();
+    const result = previous.catch(() => undefined).then(() => this.executeRun(runId));
+    let task: Promise<void>;
+    task = result.then(() => undefined, () => undefined).finally(() => {
+      if (this.queues.get(key) === task) this.queues.delete(key);
+    });
+    this.queues.set(key, task);
+    return result;
   }
 
   /** 等待当前所有已入队的会话任务完成（测试/优雅关闭用）。 */
@@ -1099,7 +1112,8 @@ export class AgentService {
       WHERE account_id = ? AND status IN ('queued', 'running')
     `).run(reason, now, accountId);
     for (const row of rows) {
-      this.cancelledRunIds.add(row.id);
+      // Agent 运行保留面向用户的取消原因；outbox 使用稳定原因码，便于队列查询与前端展示。
+      this.cancelledRunIds.set(row.id, 'agent_run_cancelled');
       this.deps.events.emit('agent', { action: 'failed', runId: row.id, reason: 'account_logged_out', error: reason });
     }
     return rows.length;
@@ -1114,8 +1128,10 @@ export class AgentService {
 
   private assertRunActive(runId: string): void {
     if (!this.isRunRunning(runId)) {
-      if (this.cancelledRunIds.delete(runId)) {
-        this.deps.outbox.cancelPendingForAgentRun(runId);
+      const reason = this.cancelledRunIds.get(runId);
+      if (reason !== undefined) {
+        this.cancelledRunIds.delete(runId);
+        this.deps.outbox.cancelPendingForAgentRun(runId, reason);
       }
       throw new AgentRunCancelledError();
     }
@@ -1359,7 +1375,10 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
 
   private async executeRun(runId: string): Promise<AgentChatResult> {
     const runRow = this.deps.db.prepare('SELECT * FROM agent_runs WHERE id = ?').get(runId) as RunRow | undefined;
-    if (!runRow) throw notFound('agent_run_not_found', 'Agent 运行记录不存在');
+    if (!runRow) {
+      if (this.cancelledRunIds.delete(runId)) throw new AgentRunCancelledError();
+      throw notFound('agent_run_not_found', 'Agent 运行记录不存在');
+    }
     if (runRow.status !== 'queued') {
       this.cancelledRunIds.delete(runId);
       throw new AgentRunCancelledError();
@@ -1540,7 +1559,11 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
       };
     } catch (error) {
       if (error instanceof AgentRunCancelledError) {
-        if (this.cancelledRunIds.delete(runId)) this.deps.outbox.cancelPendingForAgentRun(runId);
+        const reason = this.cancelledRunIds.get(runId);
+        if (reason !== undefined) {
+          this.cancelledRunIds.delete(runId);
+          this.deps.outbox.cancelPendingForAgentRun(runId, reason);
+        }
         throw error;
       }
       const message = error instanceof Error ? error.message : String(error);

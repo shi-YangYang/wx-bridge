@@ -166,6 +166,8 @@ test('Agent API Key 配置：脱敏、测试连接、自动解析 OpenRouter 模
     assert.equal(chatRequest.authorization, 'Bearer sk-local-secret-123456');
     assert.equal(chatRequest.body.model, 'reasoner-model');
     assert.equal(chatRequest.body.max_tokens, 1200);
+    assert.equal(chatRequest.headers['x-opencode-session'], chat.json().result.sessionId);
+    assert.match(String(chatRequest.headers['x-opencode-request'] ?? ''), /^req_/);
     assert.deepEqual(chatRequest.body.tools.map((tool: any) => tool.function.name), ['read', 'wx_remember']);
 
     // OpenRouter 兼容 provider 在请求体里透传 reasoning.effort 与 max_tokens
@@ -192,6 +194,7 @@ test('Agent API Key 配置：脱敏、测试连接、自动解析 OpenRouter 模
     assert.equal(removed.json().profiles.length, 0);
     assert.equal(removed.json().activeId, null);
     assert.equal((await ctx.api('GET', '/api/agent/settings')).json().provider.baseUrl, 'http://127.0.0.1:1/v1');
+    assert.equal((await ctx.api('GET', '/api/agent/settings')).json().model, 'env-model');
   } finally {
     await ctx.close();
     await new Promise<void>((resolve) => upstream.close(() => resolve()));

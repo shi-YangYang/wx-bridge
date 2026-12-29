@@ -16,6 +16,11 @@ test('认证：healthz 公开、未认证 401、登录 Cookie、会话查询、�
     const anonymous = await ctx.app.inject({ method: 'GET', url: '/api/accounts' });
     assert.equal(anonymous.statusCode, 401);
     assert.equal(anonymous.json().error.code, 'unauthorized');
+    for (const encoded of ['/%61pi/accounts', '/%61pi/auth/session', '/%61pi/events']) {
+      const bypass = await ctx.app.inject({ method: 'GET', url: encoded });
+      assert.equal(bypass.statusCode, 401, `${encoded} 不得绕过鉴权`);
+      assert.equal(bypass.json().error.code, 'unauthorized');
+    }
 
     const badLogin = await ctx.app.inject({ method: 'POST', url: '/api/auth/login', payload: { token: 'wrong-token' } });
     assert.equal(badLogin.statusCode, 401);

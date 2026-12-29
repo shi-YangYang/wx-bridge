@@ -119,15 +119,24 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
   });
 
   app.addHook('onRequest', async (request, reply) => {
-    const path = request.url.split('?')[0];
-    if (!path.startsWith('/api/')) return;
+    const rawPath = request.url.split('?')[0];
+    let decodedPath = rawPath;
+    try {
+      decodedPath = decodeURIComponent(rawPath);
+    } catch {
+      // 保留原始路径，非法编码交给路由层返回 404
+    }
+    const routeUrl = typeof request.routeOptions?.url === 'string' ? request.routeOptions.url : '';
+    const apiRoute = routeUrl === '/api' || routeUrl.startsWith('/api/');
+    const path = apiRoute ? routeUrl : decodedPath;
+    if (!apiRoute && !(decodedPath === '/api' || decodedPath.startsWith('/api/'))) return;
     // 仅健康检查与登录允许匿名；session / logout 同样需要 Bearer 或会话 Cookie
     if (path === '/api/healthz' || path === '/api/auth/login') return;
     if (auth.verifyAdmin(request)) {
       request.auth = { kind: 'admin' };
       return;
     }
-    if (path.startsWith('/api/v1/')) {
+    if (path.startsWith('/api/v1/') || decodedPath.startsWith('/api/v1/')) {
       const header = request.headers.authorization;
       if (header?.startsWith('Bearer ')) {
         const token = bridge.tokens.verify(header.slice(7).trim());
