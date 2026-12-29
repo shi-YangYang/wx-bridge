@@ -245,6 +245,7 @@ export class AgentService {
   }
 
   isAvailable(): boolean {
+    if (this.deps.config.agentEnabledExplicit === false) return false;
     if (this.activeApiProfile() && this.readSetting('agent.enabled') === '1') return true;
     if (!this.deps.config.agentEnabled) return false;
     if (this.activeApiProfile()) return true;

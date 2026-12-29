@@ -28,6 +28,8 @@ export interface AppConfig {
   onebotReverseWsUrls: string[];
   onebotHeartbeatMs: number;
   agentEnabled: boolean;
+  /** 环境变量是否显式指定了启用/禁用；显式禁用应压过控制台里保存的启用状态。 */
+  agentEnabledExplicit?: boolean;
   agentProvider: 'openai' | 'mock';
   agentBaseUrl: string;
   agentApiKey?: string;
@@ -178,6 +180,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     onebotReverseWsUrls: wsUrls(env.WX_BRIDGE_ONEBOT_REVERSE_WS),
     onebotHeartbeatMs: positiveInt(env.WX_BRIDGE_ONEBOT_HEARTBEAT_MS, 30000, 'WX_BRIDGE_ONEBOT_HEARTBEAT_MS'),
     agentEnabled: bool(env.WX_BRIDGE_AGENT_ENABLED, agentProviderRaw === 'mock' || Boolean(agentApiKey)),
+    agentEnabledExplicit: env.WX_BRIDGE_AGENT_ENABLED !== undefined && env.WX_BRIDGE_AGENT_ENABLED !== ''
+      ? bool(env.WX_BRIDGE_AGENT_ENABLED, false)
+      : undefined,
     agentProvider: agentProviderRaw,
     agentBaseUrl,
     agentApiKey,

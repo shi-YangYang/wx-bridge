@@ -278,3 +278,23 @@ test('API 连通性测试：HTTP 200 但没有模型列表时判定失败', asyn
     await new Promise<void>((resolve) => upstream.close(() => resolve()));
   }
 });
+
+test('Agent 环境变量显式禁用时不可被控制台配置重新启用', async () => {
+  const ctx = await createTestApp({
+    env: { WX_BRIDGE_AGENT_ENABLED: '0' },
+    overrides: { agentEnabled: false, agentProvider: 'openai', agentApiKey: undefined },
+  });
+  try {
+    const saved = await ctx.api('POST', '/api/agent/api-keys', {
+      name: '禁用环境测试', baseUrl: 'http://127.0.0.1:2/v1', apiKey: 'sk-disabled-123456',
+    });
+    assert.equal(saved.statusCode, 200, saved.body);
+    const profileId = saved.json().savedProfileId as string;
+    const applied = await ctx.api('PUT', '/api/agent/settings', { profileId, model: 'test-model' });
+    assert.equal(applied.statusCode, 200, applied.body);
+    assert.equal(applied.json().available, false);
+    assert.equal((await ctx.api('GET', '/api/agent/tools')).json().enabled, false);
+  } finally {
+    await ctx.close();
+  }
+});

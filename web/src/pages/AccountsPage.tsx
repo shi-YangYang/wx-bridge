@@ -235,7 +235,7 @@ export function AccountsPage() {
                   </BeButton>
                   <BePopconfirm
                     title="删除这个账号？"
-                    description="账号的聊天记录、发送队列与风控记录会一并删除，且无法恢复。"
+                    description="会先退出本机微信登录并清除登录态，再删除聊天记录、发送队列与风控记录，且无法恢复。"
                     okText="删除账号"
                     cancelText="取消"
                     okButtonProps={{ danger: true }}

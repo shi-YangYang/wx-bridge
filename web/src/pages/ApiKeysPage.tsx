@@ -234,7 +234,8 @@ export function ApiKeysPage() {
       void queryClient.invalidateQueries({ queryKey: ['agent', 'api-keys'] });
       void queryClient.invalidateQueries({ queryKey: ['agent', 'settings'] });
       void queryClient.invalidateQueries({ queryKey: ['agent', 'tools'] });
-      toast.success('已切换当前 API 并应用模型');
+      if (next.available) toast.success('已切换当前 API 并应用模型');
+      else toast.warning('API 已切换，但 Agent 仍不可用；请检查服务端是否显式禁用了 Agent');
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
@@ -269,7 +270,8 @@ export function ApiKeysPage() {
       queryClient.setQueryData(['agent', 'settings'], next);
       void queryClient.invalidateQueries({ queryKey: ['agent', 'api-keys'] });
       void queryClient.invalidateQueries({ queryKey: ['agent', 'tools'] });
-      toast.success('已应用到 Agent');
+      if (next.available) toast.success('已应用到 Agent');
+      else toast.warning('模型已保存，但 Agent 仍不可用；请检查服务端是否显式禁用了 Agent');
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
