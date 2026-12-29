@@ -996,18 +996,38 @@ class NativeCoreDriver:
                                 break
                         continue
                     data = event.get("data") or {}
-                    message_id = data.get("messageId")
-                    if not message_id:
+                    message_id = str(data.get("messageId") or "").strip()
+                    thread_id = str(data.get("threadId") or "").strip()
+                    observed_at = str(
+                        data.get("observedAt") or data.get("recalledAt") or datetime.now().astimezone().isoformat()
+                    )
+                    if not message_id and event_kind != "message.recalled":
                         stderr_log("warn: 消息事件缺少 messageId，保留旧游标重试")
                         break
-                    message = self._fetch_message(str(message_id))
+                    message = self._fetch_message(message_id) if message_id else None
+                    if not message_id and event_kind == "message.recalled":
+                        # 原生内核的 message.recalled 只保证有 serverId；目标消息未落库时允许没有 messageId。
+                        server_id = str(data.get("serverId") or "").strip()
+                        if server_id:
+                            message_id = server_id
+                        elif event_cursor:
+                            stderr_log("warn: 撤回事件缺少 messageId/serverId，跳过并推进游标")
+                            try:
+                                self._save_committed_cursor(event_cursor)
+                                committed = event_cursor
+                            except Exception as exc:
+                                stderr_log("warn: 无法保存消息消费游标：{}".format(exc))
+                                break
+                            continue
+                        else:
+                            stderr_log("warn: 撤回事件缺少 messageId/serverId，保留旧游标重试")
+                            break
                     if message is None and event_kind == "message.recalled":
-                        observed_at = str(data.get("observedAt") or datetime.now().astimezone().isoformat())
                         message = {
                             "id": str(message_id),
-                            "threadId": str(data.get("threadId") or ""),
-                            "peerId": str(data.get("threadId") or ""),
-                            "senderId": str(data.get("threadId") or ""),
+                            "threadId": thread_id,
+                            "peerId": thread_id,
+                            "senderId": thread_id,
                             "direction": "incoming",
                             "type": 10000,
                             "body": "",
@@ -1020,7 +1040,6 @@ class NativeCoreDriver:
                     if event_kind == "message.recalled" and not isinstance(message.get("recall"), dict):
                         # daemon 尚未把 stored message 切换为撤回壳时，仍按撤回事件补充元数据，避免漏记。
                         message = dict(message)
-                        observed_at = str(data.get("observedAt") or datetime.now().astimezone().isoformat())
                         message["recall"] = {"observedAt": observed_at, "replacementText": "消息已撤回"}
                     try:
                         self._publish_message(message, cursor=event_cursor)

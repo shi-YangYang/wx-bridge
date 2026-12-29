@@ -1230,6 +1230,53 @@ class WatchCursorTest(unittest.TestCase):
                 self.driver.stop()
                 transport.close("test done")
 
+    def test_watch_publishes_recall_without_message_id_and_advances_cursor(self):
+        os.environ["FAKE_WX_MESSAGES"] = json.dumps({
+            "msg-after-recall": {
+                "id": "msg-after-recall", "threadId": "filehelper", "senderId": "filehelper",
+                "direction": "incoming", "type": 1, "body": "撤回后的下一条消息",
+                "createdAt": "2026-12-29T08:46:00+00:00", "mentions": {"self": False},
+            },
+        }, ensure_ascii=False)
+        os.environ["FAKE_WX_WATCH_EVENTS"] = json.dumps([
+            {
+                "kind": "message.recalled",
+                "cursor": "101",
+                "data": {
+                    "observedAt": "2026-12-29T08:45:00+00:00",
+                    "origin": "live",
+                    "serverId": "6210912904124229767",
+                    "threadId": "room@chatroom",
+                },
+            },
+            {
+                "kind": "message.committed",
+                "cursor": "102",
+                "data": {"messageId": "msg-after-recall", "threadId": "filehelper", "direction": "incoming"},
+            },
+        ], ensure_ascii=False)
+        saved, watch_args = self.instrument()
+        published = self.capture_publisher()
+        self.driver.start()
+        try:
+            self.assertTrue(self.wait_for(lambda: saved == ["101", "102"], 8.0), saved)
+        finally:
+            self.driver.stop()
+        message_events = [item for item in published if item[0] == "message"]
+        self.assertEqual([item[2] for item in message_events], ["101", "102"])
+        recall = message_events[0][1]
+        self.assertEqual(recall["kind"], "system")
+        self.assertEqual(recall["content"], "消息已撤回")
+        self.assertEqual(recall["conversationId"], "room@chatroom")
+        self.assertEqual(recall["externalId"], "6210912904124229767")
+        self.assertEqual(recall["meta"]["recall"]["targetExternalId"], "6210912904124229767")
+        self.assertEqual(recall["meta"]["recall"]["observedAt"], "2026-12-29T08:45:00+00:00")
+        self.assertEqual(message_events[1][1]["externalId"], "msg-after-recall")
+        self.assertEqual(message_events[1][1]["content"], "撤回后的下一条消息")
+        with open(self.cursor, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["cursor"], "102")
+        self.assertEqual(watch_args[0], ["messages", "watch", "--after", "100"])
+
 
 
 class WorkerDispatchTest(unittest.TestCase):
