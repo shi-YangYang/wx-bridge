@@ -115,7 +115,7 @@ export function registerMediaRoutes(app: FastifyInstance, bridge: Bridge): void 
     return reply.send(fs.createReadStream(media.path));
   });
 
-  /** 管理端图片/视频预览：出站媒体读本地受控目录；入站媒体经 sidecar 按需下载；视频支持 HTTP Range。 */
+  /** 管理端图片/视频预览：出站媒体读本地受控目录；入站媒体经 Native API 按需下载；视频支持 HTTP Range。 */
   app.get('/api/messages/:id/media', async (request, reply) => {
     const { id } = request.params as { id: string };
     const message = bridge.messages.findById(id);
@@ -311,7 +311,7 @@ export function registerMediaRoutes(app: FastifyInstance, bridge: Bridge): void 
     }
   });
 
-  /** 管理端真实头像：从 sidecar 读取本账号/联系人/群头像，失败时前端回退到首字母头像。 */
+  /** 管理端真实头像：从 Native API 读取本账号/联系人/群头像，失败时前端回退到首字母头像。 */
   app.get('/api/avatars', async (request, reply) => {
     const query = request.query as Record<string, string | undefined>;
     const accountId = String(query.accountId ?? '').trim();

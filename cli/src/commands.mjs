@@ -13,13 +13,13 @@ import {
   pingReady,
   readLogTail,
   rotateActiveLogFile,
-  sidecarHealth,
+  nativeApiHealth,
   sleep,
   waitFor,
   wxArgs,
   wxJson,
 } from './runtime.mjs';
-import { ensureAgent, ensureCore, ensureSidecar, rollbackStarted, stopAllGracefully, stopService } from './services.mjs';
+import { ensureAgent, ensureCore, ensureNativeApi, rollbackStarted, stopAllGracefully, stopService } from './services.mjs';
 import { runDoctor } from './doctor.mjs';
 import { renderSystemdUnit } from './systemd.mjs';
 import { withCommandLock } from './lock.mjs';
@@ -129,7 +129,7 @@ async function findBridgeAccount(config) {
     const { json } = await adminApi(config, '/api/accounts');
     const accounts = json?.accounts || [];
     return (
-      accounts.find((account) => account.adapter === 'sidecar' && account.adapterConfig?.baseUrl === config.sidecar.url) ||
+      accounts.find((account) => account.adapter === 'native-api' && account.adapterConfig?.baseUrl === config.nativeApi.url) ||
       accounts.find((account) => account.name === config.account.name) ||
       accounts[0] ||
       null
@@ -186,25 +186,25 @@ async function ensureBridgeAccount(config) {
   const accounts = json?.accounts || [];
   let account = accounts.find(
     (item) =>
-      item.adapter === 'sidecar' &&
-      (item.adapterConfig?.baseUrl === config.sidecar.url || item.name === config.account.name),
+      item.adapter === 'native-api' &&
+      (item.adapterConfig?.baseUrl === config.nativeApi.url || item.name === config.account.name),
   );
-  const apiKey = readSecret(config.sidecar.apiKeyFile);
+  const apiKey = readSecret(config.nativeApi.apiKeyFile);
   if (!account) {
     const warmupDays = Number(config.account.warmupDays ?? 3);
     const body = {
       name: config.account.name,
-      adapter: 'sidecar',
-      adapterConfig: { baseUrl: config.sidecar.url, apiKey },
+      adapter: 'native-api',
+      adapterConfig: { baseUrl: config.nativeApi.url, apiKey },
       profile: config.account.profile || 'balanced',
     };
     if (Number.isFinite(warmupDays) && warmupDays > 0) body.warmupStartedAt = Date.now() - warmupDays * 86_400_000;
     const created = await adminApi(config, '/api/accounts', { method: 'POST', body, timeoutMs: 10000 });
     account = created.json.account;
-  } else if (account.adapterConfig?.baseUrl !== config.sidecar.url || account.adapterConfig?.apiKey !== apiKey) {
+  } else if (account.adapterConfig?.baseUrl !== config.nativeApi.url || account.adapterConfig?.apiKey !== apiKey) {
     const updated = await adminApi(config, `/api/accounts/${encodeURIComponent(account.id)}`, {
       method: 'PATCH',
-      body: { adapterConfig: { baseUrl: config.sidecar.url, apiKey } },
+      body: { adapterConfig: { baseUrl: config.nativeApi.url, apiKey } },
       timeoutMs: 10000,
     });
     account = updated.json.account;
@@ -228,11 +228,11 @@ function tag(started) {
   return started ? '已启动' : '已在运行';
 }
 
-function printStatus({ coreOk, agentOk, online, status, sidecarOk, account }) {
+function printStatus({ coreOk, agentOk, online, status, nativeApiOk, account }) {
   out(`wx-bridge CLI ${CLI_VERSION}`);
   out(`核心服务   ${coreOk ? '在线' : '离线'}`);
   out(`原生协议   ${agentOk ? (online ? '在线' : '未登录') : '离线'}${status?.ownUsername ? `  ${status.ownUsername}` : ''}`);
-  out(`Sidecar    ${sidecarOk ? '在线' : '离线'}`);
+  out(`Native API    ${nativeApiOk ? '在线' : '离线'}`);
   if (account) {
     out(
       `微信账号   ${account.status === 'online' && account.connected ? '在线' : account.status || '未接入'}` +
@@ -301,7 +301,7 @@ async function cmdRemoteStatus(config, flags) {
     online: account.status === 'online' && Boolean(account.connected),
     wxid: account.wxid || null,
   }));
-  const primary = safeAccounts.find((account) => account.online) || safeAccounts.find((account) => account.adapter === 'sidecar') || safeAccounts[0] || null;
+  const primary = safeAccounts.find((account) => account.online) || safeAccounts.find((account) => account.adapter === 'native-api') || safeAccounts[0] || null;
   const onebot = remoteOnebotInfo(config);
   const ok = Boolean(coreUsable && authOk && primary?.online);
   const result = {
@@ -313,7 +313,7 @@ async function cmdRemoteStatus(config, flags) {
     accounts: safeAccounts,
     account: primary,
     native: { ok: primary?.online || false, online: primary?.online || false, url: null },
-    sidecar: { ok: primary?.connected || false, url: null },
+    nativeApi: { ok: primary?.connected || false, url: null },
     onebot,
     agent: agentInfo,
   };
@@ -467,14 +467,14 @@ async function cmdLogin(config, flags) {
       status = await qrLogin(config, flags);
     }
     out(`微信已在线：${status.ownUsername || '(已认证)'}`);
-    track(await ensureSidecar(config), config.sidecar.pidFile, 'sidecar');
+    track(await ensureNativeApi(config), config.nativeApi.pidFile, 'Native API');
     track(await ensureCore(config), config.core.pidFile, '核心');
     const account = await ensureBridgeAccount(config);
     out('');
     out('登录完成：');
     out(`  wx-bridge 核心：${config.core.url}`);
     out(`  微信账号：${accountDisplayName(account)}${account.wxid ? ` (${account.wxid})` : ''}`);
-    out(`  sidecar：${config.sidecar.url}`);
+    out(`  Native API：${config.nativeApi.url}`);
     out(`  登录状态已保存在：${config.agent.dataDir}（运行期间复用；正常 down 后会清除，下次需重新扫码）`);
     return 0;
   } catch (error) {
@@ -502,7 +502,7 @@ async function cmdUp(config) {
       status = await waitForAuth(config, 15000);
       if (!status) status = await getAuthStatus(config);
     }
-    track(await ensureSidecar(config), config.sidecar.pidFile, 'sidecar');
+    track(await ensureNativeApi(config), config.nativeApi.pidFile, 'Native API');
     track(await ensureCore(config), config.core.pidFile, '核心');
     let account = null;
     if (isOnlineStatus(status)) {
@@ -516,7 +516,7 @@ async function cmdUp(config) {
       agentOk: await pingAgent(config),
       online: isOnlineStatus(status),
       status,
-      sidecarOk: (await sidecarHealth(config)).ok,
+      nativeApiOk: (await nativeApiHealth(config)).ok,
       account,
     });
     return isOnlineStatus(status) ? 0 : 1;
@@ -553,7 +553,7 @@ async function cmdServe(config, flags = {}) {
     if (!isOnlineStatus(status)) {
       throw new Error('微信未登录或已离线：wx-bridge serve 需要已保存的登录态，请先运行 `wx-bridge login` 完成扫码');
     }
-    track(await ensureSidecar(config), config.sidecar.pidFile, 'sidecar');
+    track(await ensureNativeApi(config), config.nativeApi.pidFile, 'Native API');
     track(await ensureCore(config), config.core.pidFile, '核心');
     await ensureBridgeAccount(config);
   } catch (error) {
@@ -573,20 +573,20 @@ async function cmdServe(config, flags = {}) {
   const supervisor = new StackSupervisor({
     ensure: {
       agent: restart(config.agent.pidFile, '原生协议 daemon', ensureAgent),
-      sidecar: restart(config.sidecar.pidFile, 'sidecar', ensureSidecar),
+      nativeApi: restart(config.nativeApi.pidFile, 'Native API', ensureNativeApi),
       core: restart(config.core.pidFile, '核心', ensureCore),
     },
     probe: async () => {
-      const [agent, sidecar, core] = await Promise.all([
+      const [agent, nativeApi, core] = await Promise.all([
         pingAgent(config),
-        sidecarHealth(config).then((result) => result.ok),
+        nativeApiHealth(config).then((result) => result.ok),
         pingCore(config),
       ]);
-      return { agent, sidecar, core };
+      return { agent, nativeApi, core };
     },
     // serve 长期运行时轮转已打开的日志（copytruncate）；不适合 rename，否则子进程继续写 .1。
     rotateLogs: () => {
-      for (const file of [config.agent.logFile, config.sidecar.logFile, config.core.logFile]) {
+      for (const file of [config.agent.logFile, config.nativeApi.logFile, config.core.logFile]) {
         rotateActiveLogFile(file);
       }
     },
@@ -652,7 +652,7 @@ async function cmdStatus(config, flags = {}) {
       // 未登录或账号槽位尚未创建
     }
   }
-  const sidecarOk = (await sidecarHealth(config)).ok;
+  const nativeApiOk = (await nativeApiHealth(config)).ok;
   const account = await findBridgeAccount(config);
   const accountOk = Boolean(account && account.status === 'online' && account.connected);
   const onebotEnabled = config.onebot?.enabled !== false;
@@ -683,7 +683,7 @@ async function cmdStatus(config, flags = {}) {
   const result = {
     version: CLI_VERSION,
     mode: 'local',
-    ok: Boolean(coreUsable && agentOk && online && sidecarOk && accountOk),
+    ok: Boolean(coreUsable && agentOk && online && nativeApiOk && accountOk),
     core: { ok: coreOk, ready: readiness.ready, checks: readiness.checks, url: config.core.url, host: config.core.host, port: config.core.port },
     native: {
       ok: agentOk,
@@ -693,7 +693,7 @@ async function cmdStatus(config, flags = {}) {
       username: status?.ownUsername || null,
       url: config.agent.url,
     },
-    sidecar: { ok: sidecarOk, url: config.sidecar.url },
+    nativeApi: { ok: nativeApiOk, url: config.nativeApi.url },
     account: account
       ? { id: account.id, name: account.name || null, nickname: account.nickname || null, status: account.status || null, connected: Boolean(account.connected), online: accountOk, wxid: account.wxid || null }
       : null,
@@ -704,7 +704,7 @@ async function cmdStatus(config, flags = {}) {
     out(JSON.stringify(result, null, 2));
     return result.ok ? 0 : 1;
   }
-  printStatus({ coreOk, agentOk, online, status, sidecarOk, account });
+  printStatus({ coreOk, agentOk, online, status, nativeApiOk, account });
   if (onebotEnabled) {
     out(`OneBot     HTTP ${onebot.httpApi}  WS ${onebot.forwardWs}`);
   }
@@ -719,7 +719,7 @@ async function cmdStatus(config, flags = {}) {
     out(`核心未就绪：${readiness.checks ? `database=${readiness.checks.database === true} scheduler=${readiness.checks.scheduler === true}` : '调度器或数据库不可用'}；请检查核心日志。`);
     return 1;
   }
-  if (!coreOk || !agentOk || !online || !sidecarOk) {
+  if (!coreOk || !agentOk || !online || !nativeApiOk) {
     out('提示：在仓库根目录运行 `npm run dev` 启动统一全栈（运行中的会话会直接复用；正常关闭后需重新扫码）。');
     return 1;
   }
@@ -1288,13 +1288,13 @@ async function cmdLogs(config, positionals, flags) {
   const services = {
     agent: config.agent.logFile,
     daemon: config.agent.logFile,
-    sidecar: config.sidecar.logFile,
+    'native-api': config.nativeApi.logFile,
     core: config.core.logFile,
     server: config.core.logFile,
   };
-  const name = positionals[1] || 'sidecar';
+  const name = positionals[1] || 'native-api';
   const file = services[name];
-  if (!file) throw new Error(`未知日志服务：${name}（可用 agent / sidecar / core）`);
+  if (!file) throw new Error(`未知日志服务：${name}（可用 agent / native-api / core）`);
   const lines = Math.min(2000, Math.max(1, Number(flags.lines || 80)));
   if (!fs.existsSync(file)) {
     out('暂无日志文件');
@@ -1327,14 +1327,14 @@ async function cmdLogs(config, positionals, flags) {
 function printHelp() {
   out(`wx-bridge CLI ${CLI_VERSION} — 原生微信个人机器人桥
 
-统一启动入口：在仓库根目录运行 npm run dev（自动构建 web+server、复用已启动服务或完成登录，并启动原生 daemon、sidecar、核心 :8789 与 Vite :6100）；login/up/down/serve 为其底层管理命令。正常 down 会优雅退出微信并清除本地登录态，下次启动需重新扫码。
+统一启动入口：在仓库根目录运行 npm run dev（自动构建 web+server、复用已启动服务或完成登录，并启动原生 daemon、Native API、核心 :8789 与 Vite :6100）；login/up/down/serve 为其底层管理命令。正常 down 会优雅退出微信并清除本地登录态，下次启动需重新扫码。
 
 用法：wx-bridge <命令> [选项]
 
 核心命令：
-  login                 登录并初始化 sidecar + 核心 + 账号（正常 down 后下次需重新扫码）
-  up                    启动原生协议 daemon / sidecar / 核心（复用当前已登录会话）
-  status [--json]       查看核心、原生协议、sidecar 与微信账号在线状态
+  login                 登录并初始化 Native API + 核心 + 账号（正常 down 后下次需重新扫码）
+  up                    启动原生协议 daemon / Native API / 核心（复用当前已登录会话）
+  status [--json]       查看核心、原生协议、Native API 与微信账号在线状态
   doctor [--json]       服务器部署自检：运行时/构建/原生内核/目录权限/端口/核心鉴权
   serve [--interval 5000]
                         前台自愈守护：持续探测并重启失活服务（systemd Type=simple 用）
@@ -1348,7 +1348,7 @@ function printHelp() {
   agent reset <sessionId>
   agent run <runId>
   agent runs [--account ID] [--session ID] [--limit 30] [--json]
-  down                  正常退出微信登录、清除本地登录态并停止 sidecar / 核心 / daemon（下次需重新扫码）
+  down                  正常退出微信登录、清除本地登录态并停止 Native API / 核心 / daemon（下次需重新扫码）
   send <会话ID> <文本>  经 outbox + Governor 发送文本并等待结果
   send <会话ID> --image/--file/--voice/--video <路径> [--text 说明]
                         发送图片或文件（先复制到私有媒体目录再入队）
@@ -1363,7 +1363,7 @@ function printHelp() {
   chats                 查看 wx-bridge 原生内核 会话与名称
   rules [list|add|remove]
                         查看 / 创建 / 删除自动回复规则
-  logs [agent|sidecar|core] [--lines 80] [--follow]
+  logs [agent|native-api|core] [--lines 80] [--follow]
                         查看服务日志
   version               显示版本
   help                  显示本帮助
@@ -1381,7 +1381,7 @@ function printHelp() {
   wx-bridge rules add ping ping "pong from wx-bridge（{{time}}）" --scope private
   wx-bridge send filehelper "你好，这是 CLI 发出的消息"
   wx-bridge messages --to filehelper --limit 10
-  wx-bridge logs sidecar --follow
+  wx-bridge logs native-api --follow
   wx-bridge down
 
 登录态与配置保存在 XDG 目录（默认 ~/.config/wx-bridge 与 ~/.local/share/wx-bridge），

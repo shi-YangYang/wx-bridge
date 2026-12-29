@@ -44,7 +44,10 @@ export function resolvePaths(env = process.env, home = os.homedir()) {
 
 export function defaultConfig(paths, env = process.env) {
   const agentPort = positivePort(env, 'WX_BRIDGE_AGENT_PORT', 18990);
-  const sidecarPort = positivePort(env, 'WX_BRIDGE_SIDECAR_PORT', 18991);
+  const nativeApiPortKey = env.WX_BRIDGE_NATIVE_API_PORT !== undefined && env.WX_BRIDGE_NATIVE_API_PORT !== ''
+    ? 'WX_BRIDGE_NATIVE_API_PORT'
+    : (env.WX_BRIDGE_SIDECAR_PORT !== undefined && env.WX_BRIDGE_SIDECAR_PORT !== '' ? 'WX_BRIDGE_SIDECAR_PORT' : 'WX_BRIDGE_NATIVE_API_PORT');
+  const nativeApiPort = positivePort(env, nativeApiPortKey, 18991);
   const corePort = positivePort(env, 'WX_BRIDGE_CORE_PORT', 8789);
   const loginPort = positivePort(env, 'WX_BRIDGE_LOGIN_PORT', 18992);
   const wxBin = envValue(env, 'WX_BRIDGE_WX_BIN', paths.wxBin);
@@ -61,14 +64,14 @@ export function defaultConfig(paths, env = process.env) {
       pidFile: path.join(paths.runDir, 'native-core.pid'),
       logFile: path.join(paths.logsDir, 'native-core.log'),
     },
-    sidecar: {
+    nativeApi: {
       host: '127.0.0.1',
-      port: sidecarPort,
-      url: `http://127.0.0.1:${sidecarPort}`,
-      apiKeyFile: path.join(paths.secretsDir, 'sidecar.key'),
-      cursorFile: path.join(paths.nativeDataDir, 'sidecar-cursor'),
-      pidFile: path.join(paths.runDir, 'sidecar.pid'),
-      logFile: path.join(paths.logsDir, 'sidecar.log'),
+      port: nativeApiPort,
+      url: `http://127.0.0.1:${nativeApiPort}`,
+      apiKeyFile: path.join(paths.secretsDir, 'native-api.key'),
+      cursorFile: path.join(paths.nativeDataDir, 'native-api-cursor'),
+      pidFile: path.join(paths.runDir, 'native-api.pid'),
+      logFile: path.join(paths.logsDir, 'native-api.log'),
     },
     core: {
       host: '127.0.0.1',
@@ -139,7 +142,7 @@ export function ensureSecrets(config) {
   const files = {
     agentToken: { file: config.agent.tokenFile, prefix: 'aw' },
     adminToken: { file: config.core.adminTokenFile, prefix: 'br' },
-    sidecarKey: { file: config.sidecar.apiKeyFile, prefix: 'sc' },
+    nativeApiKey: { file: config.nativeApi.apiKeyFile, prefix: 'na' },
     onebotToken: { file: config.onebot?.tokenFile || path.join(path.dirname(config.core.adminTokenFile), 'onebot.token'), prefix: 'ob' },
   };
   const out = {};
@@ -188,7 +191,7 @@ function coreClientHost(bindHost) {
 export function saveConfig(config, paths = config?.paths || resolvePaths()) {
   ensureDir(paths.configDir);
   const serializable = { ...config };
-  for (const name of ['core', 'agent', 'sidecar', 'login', 'onebot']) {
+  for (const name of ['core', 'agent', 'nativeApi', 'login', 'onebot']) {
     serializable[name] = { ...(config[name] || {}) };
   }
   delete serializable.core.remote;
@@ -218,24 +221,27 @@ function normalizeConfig(raw, paths) {
     const value = raw[name];
     return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   };
+  const nativeApiSection = section('nativeApi');
+  // 兼容旧配置：sidecar 分组仅在未出现 nativeApi 时作为回退，下次写回自动迁移为 nativeApi。
+  const legacyNativeApiSection = Object.keys(nativeApiSection).length > 0 ? nativeApiSection : section('sidecar');
   const next = {
     ...defaults,
     version: Number.isInteger(raw.version) ? raw.version : defaults.version,
     wxBin: typeof raw.wxBin === 'string' && raw.wxBin.trim() ? raw.wxBin : defaults.wxBin,
     core: { ...defaults.core, ...section('core') },
     agent: { ...defaults.agent, ...section('agent') },
-    sidecar: { ...defaults.sidecar, ...section('sidecar') },
+    nativeApi: { ...defaults.nativeApi, ...legacyNativeApiSection },
     login: { ...defaults.login, ...section('login') },
     onebot: { ...defaults.onebot, ...section('onebot') },
     account: { ...defaults.account, ...section('account') },
   };
   delete next.core.remote;
-  for (const [name, key] of [['core', 'WX_BRIDGE_CORE_PORT'], ['agent', 'WX_BRIDGE_AGENT_PORT'], ['sidecar', 'WX_BRIDGE_SIDECAR_PORT'], ['login', 'WX_BRIDGE_LOGIN_PORT']]) {
+  for (const [name, key] of [['core', 'WX_BRIDGE_CORE_PORT'], ['agent', 'WX_BRIDGE_AGENT_PORT'], ['nativeApi', 'WX_BRIDGE_NATIVE_API_PORT'], ['login', 'WX_BRIDGE_LOGIN_PORT']]) {
     next[name].port = validPort(next[name].port, key);
   }
   if (!section('core').url) next.core.url = `http://${coreClientHost(next.core.host || '127.0.0.1')}:${next.core.port}`;
   if (!section('agent').url) next.agent.url = `http://${next.agent.host || '127.0.0.1'}:${next.agent.port}`;
-  if (!section('sidecar').url) next.sidecar.url = `http://${next.sidecar.host || '127.0.0.1'}:${next.sidecar.port}`;
+  if (!legacyNativeApiSection.url) next.nativeApi.url = `http://${next.nativeApi.host || '127.0.0.1'}:${next.nativeApi.port}`;
   return next;
 }
 
@@ -268,10 +274,13 @@ export function loadConfig({ env = process.env, create = true, home = os.homedir
     config.agent.url = `http://127.0.0.1:${config.agent.port}`;
     envOverrideFields.push('agent.port', 'agent.url');
   }
-  if (env.WX_BRIDGE_SIDECAR_PORT) {
-    config.sidecar.port = positivePort(env, 'WX_BRIDGE_SIDECAR_PORT', config.sidecar.port);
-    config.sidecar.url = `http://127.0.0.1:${config.sidecar.port}`;
-    envOverrideFields.push('sidecar.port', 'sidecar.url');
+  const nativeApiPortEnv = env.WX_BRIDGE_NATIVE_API_PORT
+    ? 'WX_BRIDGE_NATIVE_API_PORT'
+    : (env.WX_BRIDGE_SIDECAR_PORT ? 'WX_BRIDGE_SIDECAR_PORT' : null);
+  if (nativeApiPortEnv) {
+    config.nativeApi.port = positivePort(env, nativeApiPortEnv, config.nativeApi.port);
+    config.nativeApi.url = `http://127.0.0.1:${config.nativeApi.port}`;
+    envOverrideFields.push('nativeApi.port', 'nativeApi.url');
   }
   // 服务端环境变量：CLI 专有变量优先，其次兼容核心/AGENTS.md 的标准 WX_BRIDGE_* 变量。
   const envCorePortKey = env.WX_BRIDGE_CORE_PORT !== undefined && env.WX_BRIDGE_CORE_PORT !== ''

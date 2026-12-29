@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { FakeSidecar, createTestApp, waitFor } from './helpers.js';
+import { FakeNativeApi, createTestApp, waitFor } from './helpers.js';
 
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -47,14 +47,14 @@ if (cmd === 'auth' && args[2] === 'login') {
   return script;
 }
 
-function writeFakeSidecar(dir: string, options: { hangEvents?: boolean } = {}): string {
-  const script = path.join(dir, 'fake-sidecar.mjs');
+function writeFakeNativeApi(dir: string, options: { hangEvents?: boolean } = {}): string {
+  const script = path.join(dir, 'fake-native-api.mjs');
   writeFileSync(script, `import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
-fs.appendFileSync(path.join(here, 'sidecar-starts.log'), 'start\\n');
+fs.appendFileSync(path.join(here, 'native-api-starts.log'), 'start\\n');
 const args = process.argv.slice(2);
 const val = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : ''; };
 const port = Number(val('--port'));
@@ -72,7 +72,7 @@ const server = http.createServer((req, res) => {
 });
 server.listen(port, '127.0.0.1');
 const stop = () => {
-  fs.appendFileSync(path.join(here, 'sidecar-stops.log'), 'stop\\n');
+  fs.appendFileSync(path.join(here, 'native-api-stops.log'), 'stop\\n');
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 150).unref();
 };
@@ -81,7 +81,7 @@ process.on('SIGINT', stop); process.on('SIGTERM', stop);
   return script;
 }
 
-async function prepareLocalEnv(options: { hangSidecarEvents?: boolean } = {}) {
+async function prepareLocalEnv(options: { hangNativeApiEvents?: boolean } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'wxbridge-local-multi-'));
   const tokenFile = path.join(dir, 'agent.token');
   writeFileSync(tokenFile, 'fake-agent-token\n');
@@ -91,20 +91,20 @@ async function prepareLocalEnv(options: { hangSidecarEvents?: boolean } = {}) {
   const fs = await import('node:fs');
   fs.mkdirSync(scriptDir, { recursive: true });
   const localWxBin = writeFakeWx(scriptDir, flagFile, logFile);
-  const localSidecarScript = writeFakeSidecar(scriptDir, { hangEvents: options.hangSidecarEvents === true });
-  return { dir, tokenFile, flagFile, logFile, localWxBin, localSidecarScript };
+  const localNativeApiScript = writeFakeNativeApi(scriptDir, { hangEvents: options.hangNativeApiEvents === true });
+  return { dir, tokenFile, flagFile, logFile, localWxBin, localNativeApiScript };
 }
 
-test('本地多账号：仅提交名字可连续添加多个账号，各自分配独立 sidecar 并可删除', async () => {
+test('本地多账号：仅提交名字可连续添加多个账号，各自分配独立 Native API 并可删除', async () => {
   const env = await prepareLocalEnv();
   const ctx = await createTestApp({
     overrides: {
-      localSidecarUrl: undefined,
-      localSidecarApiKey: 'local-sidecar-test-key',
+      localNativeApiUrl: undefined,
+      localNativeApiKey: 'local-native-api-test-key',
       localWxBin: env.localWxBin,
       localAgentUrl: 'http://127.0.0.1:19990',
       localAgentTokenFile: env.tokenFile,
-      localSidecarScript: env.localSidecarScript,
+      localNativeApiScript: env.localNativeApiScript,
       localPython: process.execPath,
       localCliEntry: process.execPath,
     },
@@ -123,8 +123,8 @@ test('本地多账号：仅提交名字可连续添加多个账号，各自分�
     const a1 = first.json().account;
     const a2 = second.json().account;
     assert.notEqual(a1.id, a2.id);
-    assert.equal(a1.adapter, 'sidecar');
-    assert.equal(a1.adapterConfig.apiKey, 'local-sidecar-test-key');
+    assert.equal(a1.adapter, 'native-api');
+    assert.equal(a1.adapterConfig.apiKey, 'local-native-api-test-key');
     assert.equal(a1.profile, 'balanced');
     assert.match(a1.adapterConfig.baseUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
     const renamed = await ctx.api('PATCH', `/api/accounts/${a1.id}`, { name: '微信一（已编辑）' });
@@ -155,8 +155,8 @@ test('本地多账号：仅提交名字可连续添加多个账号，各自分�
 test('非本地模式：未提供适配器时拒绝创建账号', async () => {
   const ctx = await createTestApp({
     overrides: {
-      localSidecarUrl: undefined, localSidecarApiKey: undefined, localWxBin: undefined,
-      localAgentUrl: undefined, localAgentTokenFile: undefined, localSidecarScript: undefined,
+      localNativeApiUrl: undefined, localNativeApiKey: undefined, localWxBin: undefined,
+      localAgentUrl: undefined, localAgentTokenFile: undefined, localNativeApiScript: undefined,
     },
   });
   try {
@@ -189,16 +189,16 @@ process.on('SIGINT', stop); process.on('SIGTERM', stop);
 `);
   const ctx = await createTestApp({
     overrides: {
-      localSidecarUrl: 'http://127.0.0.1:19991',
-      localSidecarApiKey: 'local-sidecar-test-key',
+      localNativeApiUrl: 'http://127.0.0.1:19991',
+      localNativeApiKey: 'local-native-api-test-key',
       localCliEntry: script,
       localLoginUrl: `http://127.0.0.1:${port}`,
-      localWxBin: undefined, localAgentUrl: undefined, localAgentTokenFile: undefined, localSidecarScript: undefined,
+      localWxBin: undefined, localAgentUrl: undefined, localAgentTokenFile: undefined, localNativeApiScript: undefined,
     },
   });
   try {
     const primary = await ctx.api('POST', '/api/accounts', {
-      name: '原生微信', adapter: 'sidecar', adapterConfig: { baseUrl: 'http://127.0.0.1:19991', apiKey: 'local-sidecar-test-key' },
+      name: '原生微信', adapter: 'native-api', adapterConfig: { baseUrl: 'http://127.0.0.1:19991', apiKey: 'local-native-api-test-key' },
     });
     assert.equal(primary.statusCode, 201, primary.body);
     const accountId = primary.json().account.id as string;
@@ -221,16 +221,16 @@ process.on('SIGINT', stop); process.on('SIGTERM', stop);
   }
 });
 
-test('新增本机账号扫码登录：独立 wx alias 登录成功后启动对应 sidecar 并进入成功状态', async () => {
+test('新增本机账号扫码登录：独立 wx alias 登录成功后启动对应 Native API 并进入成功状态', async () => {
   const env = await prepareLocalEnv();
   const ctx = await createTestApp({
     overrides: {
-      localSidecarUrl: undefined,
-      localSidecarApiKey: 'local-sidecar-test-key',
+      localNativeApiUrl: undefined,
+      localNativeApiKey: 'local-native-api-test-key',
       localWxBin: env.localWxBin,
       localAgentUrl: 'http://127.0.0.1:19990',
       localAgentTokenFile: env.tokenFile,
-      localSidecarScript: env.localSidecarScript,
+      localNativeApiScript: env.localNativeApiScript,
       localPython: process.execPath,
       localCliEntry: process.execPath,
     },
@@ -265,7 +265,7 @@ test('新增本机账号扫码登录：独立 wx alias 登录成功后启动对�
     assert.equal(done.message, '登录成功');
     assert.equal((await ctx.api('GET', `/api/accounts/${account.id}`)).json().account.status, 'online');
     const capabilities = (await ctx.api('GET', `/api/social/capabilities?accountId=${account.id}`)).json().capabilities;
-    assert.equal(capabilities.adapter, 'sidecar');
+    assert.equal(capabilities.adapter, 'native-api');
     assert.equal(capabilities.connected, true);
     const queued = ctx.bridge.outbox.enqueue({
       accountId: account.id,
@@ -294,19 +294,19 @@ test('新增本机账号扫码登录：独立 wx alias 登录成功后启动对�
   }
 });
 
-test('本机账号登出后重启不自动拉起 sidecar，重新扫码成功后才恢复自动启动', async () => {
+test('本机账号登出后重启不自动拉起 Native API，重新扫码成功后才恢复自动启动', async () => {
   const env = await prepareLocalEnv();
   const overrides = {
-    localSidecarUrl: undefined,
-    localSidecarApiKey: 'local-sidecar-test-key',
+    localNativeApiUrl: undefined,
+    localNativeApiKey: 'local-native-api-test-key',
     localWxBin: env.localWxBin,
     localAgentUrl: 'http://127.0.0.1:19990',
     localAgentTokenFile: env.tokenFile,
-    localSidecarScript: env.localSidecarScript,
+    localNativeApiScript: env.localNativeApiScript,
     localPython: process.execPath,
     localCliEntry: process.execPath,
   };
-  const startLog = path.join(env.dir, 'scripts', 'sidecar-starts.log');
+  const startLog = path.join(env.dir, 'scripts', 'native-api-starts.log');
   const readStarts = () => (readFileSync(startLog, 'utf8').match(/start/g) ?? []).length;
   const ctx = await createTestApp({ overrides });
   const sharedDataDir = ctx.dataDir;
@@ -338,7 +338,7 @@ test('本机账号登出后重启不自动拉起 sidecar，重新扫码成功后
     await ctx.app.close();
     second = await createTestApp({ overrides: { ...overrides, dataDir: sharedDataDir } });
     await new Promise((resolve) => setTimeout(resolve, 400));
-    assert.equal(readStarts(), 1, '登出后重启不应自动启动 sidecar');
+    assert.equal(readStarts(), 1, '登出后重启不应自动启动 Native API');
 
     const relogin = await second.api('POST', '/api/onboarding/login', { accountId: account.id, forceQr: true });
     assert.equal(relogin.statusCode, 200, relogin.body);
@@ -346,7 +346,7 @@ test('本机账号登出后重启不自动拉起 sidecar，重新扫码成功后
       const login = (await second!.api('GET', `/api/onboarding/login?accountId=${account.id}`)).json().login;
       return login.status === 'success';
     }, 12000);
-    assert.equal(readStarts(), 2, '重新扫码登录成功后才启动 sidecar');
+    assert.equal(readStarts(), 2, '重新扫码登录成功后才启动 Native API');
   } finally {
     if (second) await second.close();
     else await ctx.app.close().catch(() => undefined);
@@ -355,19 +355,19 @@ test('本机账号登出后重启不自动拉起 sidecar，重新扫码成功后
   }
 });
 
-test('已登录本机账号禁用期间重启不拉起 sidecar，重新启用后恢复启动', async () => {
+test('已登录本机账号禁用期间重启不拉起 Native API，重新启用后恢复启动', async () => {
   const env = await prepareLocalEnv();
   const overrides = {
-    localSidecarUrl: undefined,
-    localSidecarApiKey: 'local-sidecar-test-key',
+    localNativeApiUrl: undefined,
+    localNativeApiKey: 'local-native-api-test-key',
     localWxBin: env.localWxBin,
     localAgentUrl: 'http://127.0.0.1:19990',
     localAgentTokenFile: env.tokenFile,
-    localSidecarScript: env.localSidecarScript,
+    localNativeApiScript: env.localNativeApiScript,
     localPython: process.execPath,
     localCliEntry: process.execPath,
   };
-  const startLog = path.join(env.dir, 'scripts', 'sidecar-starts.log');
+  const startLog = path.join(env.dir, 'scripts', 'native-api-starts.log');
   const readStarts = () => (readFileSync(startLog, 'utf8').match(/start/g) ?? []).length;
   const ctx = await createTestApp({ overrides });
   const sharedDataDir = ctx.dataDir;
@@ -396,7 +396,7 @@ test('已登录本机账号禁用期间重启不拉起 sidecar，重新启用后
     await ctx.app.close();
     second = await createTestApp({ overrides: { ...overrides, dataDir: sharedDataDir } });
     await new Promise((resolve) => setTimeout(resolve, 400));
-    assert.equal(readStarts(), 1, '禁用账号重启时不应启动 sidecar');
+    assert.equal(readStarts(), 1, '禁用账号重启时不应启动 Native API');
 
     const enabled = await second.api('POST', `/api/accounts/${account.id}/enable`);
     assert.equal(enabled.statusCode, 200, enabled.body);
@@ -411,26 +411,26 @@ test('已登录本机账号禁用期间重启不拉起 sidecar，重新启用后
 
 test('主账号流程：登出立即断开适配器并可重新扫码，删除前清理微信登录态', async () => {
   const env = await prepareLocalEnv();
-  const sidecar = await FakeSidecar.start();
+  const nativeApi = await FakeNativeApi.start();
   const primaryLogin = path.join(env.dir, 'primary-login.mjs');
   writeFileSync(primaryLogin, 'process.exit(0);\n');
   const ctx = await createTestApp({
     overrides: {
-      localSidecarUrl: sidecar.baseUrl,
-      localSidecarApiKey: 'primary-sidecar-key',
+      localNativeApiUrl: nativeApi.baseUrl,
+      localNativeApiKey: 'primary-native-api-key',
       localCliEntry: primaryLogin,
       localWxBin: env.localWxBin,
       localAgentUrl: 'http://127.0.0.1:19990',
       localAgentTokenFile: env.tokenFile,
-      localSidecarScript: undefined,
+      localNativeApiScript: undefined,
       localPython: process.execPath,
     },
   });
   try {
     const created = await ctx.api('POST', '/api/accounts', {
       name: '主账号',
-      adapter: 'sidecar',
-      adapterConfig: { baseUrl: sidecar.baseUrl, apiKey: 'primary-sidecar-key' },
+      adapter: 'native-api',
+      adapterConfig: { baseUrl: nativeApi.baseUrl, apiKey: 'primary-native-api-key' },
     });
     assert.equal(created.statusCode, 201, created.body);
     const accountId = created.json().account.id as string;
@@ -468,14 +468,14 @@ test('主账号流程：登出立即断开适配器并可重新扫码，删除�
     assert.equal(forgetCount, 2);
   } finally {
     await ctx.close();
-    await sidecar.close();
+    await nativeApi.close();
     rmSync(env.dir, { recursive: true, force: true });
   }
 });
 
 test('删除主账号：远端登出未确认时中止删除且不执行 forget', async () => {
   const env = await prepareLocalEnv();
-  const sidecar = await FakeSidecar.start();
+  const nativeApi = await FakeNativeApi.start();
   const primaryLogin = path.join(env.dir, 'primary-login-fail.mjs');
   writeFileSync(primaryLogin, 'process.exit(0);\n');
   const failLog = path.join(env.dir, 'wx-remote-fail.log');
@@ -494,21 +494,21 @@ if (args.includes('logout')) {
   chmodSync(failBin, 0o755);
   const ctx = await createTestApp({
     overrides: {
-      localSidecarUrl: sidecar.baseUrl,
-      localSidecarApiKey: 'primary-sidecar-key',
+      localNativeApiUrl: nativeApi.baseUrl,
+      localNativeApiKey: 'primary-native-api-key',
       localCliEntry: primaryLogin,
       localWxBin: failBin,
       localAgentUrl: 'http://127.0.0.1:19990',
       localAgentTokenFile: env.tokenFile,
-      localSidecarScript: undefined,
+      localNativeApiScript: undefined,
       localPython: process.execPath,
     },
   });
   try {
     const created = await ctx.api('POST', '/api/accounts', {
       name: '远端登出失败主号',
-      adapter: 'sidecar',
-      adapterConfig: { baseUrl: sidecar.baseUrl, apiKey: 'primary-sidecar-key' },
+      adapter: 'native-api',
+      adapterConfig: { baseUrl: nativeApi.baseUrl, apiKey: 'primary-native-api-key' },
     });
     assert.equal(created.statusCode, 201, created.body);
     const accountId = created.json().account.id as string;
@@ -522,21 +522,21 @@ if (args.includes('logout')) {
     assert.doesNotMatch(calls, /auth forget/);
   } finally {
     await ctx.close();
-    await sidecar.close();
+    await nativeApi.close();
     rmSync(env.dir, { recursive: true, force: true });
   }
 });
 
-test('在线 managed 账号停用会停止 sidecar，启用后重新启动', async () => {
+test('在线 managed 账号停用会停止 Native API，启用后重新启动', async () => {
   const env = await prepareLocalEnv();
   const ctx = await createTestApp({
     overrides: {
-      localSidecarUrl: undefined,
-      localSidecarApiKey: 'local-sidecar-test-key',
+      localNativeApiUrl: undefined,
+      localNativeApiKey: 'local-native-api-test-key',
       localWxBin: env.localWxBin,
       localAgentUrl: 'http://127.0.0.1:19990',
       localAgentTokenFile: env.tokenFile,
-      localSidecarScript: env.localSidecarScript,
+      localNativeApiScript: env.localNativeApiScript,
       localPython: process.execPath,
       localCliEntry: process.execPath,
     },
@@ -555,7 +555,7 @@ test('在线 managed 账号停用会停止 sidecar，启用后重新启动', asy
       const login = (await ctx.api('GET', `/api/onboarding/login?accountId=${account.id}`)).json().login;
       return login.status === 'success';
     }, 12000);
-    const startLog = path.join(env.dir, 'scripts', 'sidecar-starts.log');
+    const startLog = path.join(env.dir, 'scripts', 'native-api-starts.log');
     const readStarts = () => (readFileSync(startLog, 'utf8').match(/start/g) ?? []).length;
     assert.equal(readStarts(), 1);
 
@@ -579,12 +579,12 @@ test('本机账号注册持久化失败会回滚账号与密钥文件，API 不�
   const env = await prepareLocalEnv();
   const ctx = await createTestApp({
     overrides: {
-      localSidecarUrl: undefined,
-      localSidecarApiKey: 'local-sidecar-test-key',
+      localNativeApiUrl: undefined,
+      localNativeApiKey: 'local-native-api-test-key',
       localWxBin: env.localWxBin,
       localAgentUrl: 'http://127.0.0.1:19990',
       localAgentTokenFile: env.tokenFile,
-      localSidecarScript: env.localSidecarScript,
+      localNativeApiScript: env.localNativeApiScript,
       localPython: process.execPath,
       localCliEntry: process.execPath,
     },
@@ -599,7 +599,7 @@ test('本机账号注册持久化失败会回滚账号与密钥文件，API 不�
     assert.equal(accounts.length, 0, '注册失败后不能留下账号');
     const keyDir = path.join(ctx.dataDir, 'local-accounts');
     const keyFiles = readdirSync(keyDir).filter((name) => name.endsWith('.key'));
-    assert.deepEqual(keyFiles, [], '注册失败后应删除已写入的 sidecar 密钥文件');
+    assert.deepEqual(keyFiles, [], '注册失败后应删除已写入的 Native API 密钥文件');
     const onboarding = (await ctx.api('GET', '/api/onboarding')).json();
     assert.deepEqual(onboarding.local.accountIds, []);
     // 解除持久化故障后再次注册应成功，且失败账号不会残留在内存注册表中被一起写盘。
@@ -620,12 +620,12 @@ test('并发两次扫码登录只启动一个 wx 登录子进程', async () => {
   const env = await prepareLocalEnv();
   const ctx = await createTestApp({
     overrides: {
-      localSidecarUrl: undefined,
-      localSidecarApiKey: 'local-sidecar-test-key',
+      localNativeApiUrl: undefined,
+      localNativeApiKey: 'local-native-api-test-key',
       localWxBin: env.localWxBin,
       localAgentUrl: 'http://127.0.0.1:19990',
       localAgentTokenFile: env.tokenFile,
-      localSidecarScript: env.localSidecarScript,
+      localNativeApiScript: env.localNativeApiScript,
       localPython: process.execPath,
       localCliEntry: process.execPath,
     },
@@ -656,16 +656,16 @@ test('并发两次扫码登录只启动一个 wx 登录子进程', async () => {
   }
 });
 
-test('登录激活阶段取消会停止已启动的 sidecar 并回滚 autoStart', async () => {
-  const env = await prepareLocalEnv({ hangSidecarEvents: true });
+test('登录激活阶段取消会停止已启动的 Native API 并回滚 autoStart', async () => {
+  const env = await prepareLocalEnv({ hangNativeApiEvents: true });
   const ctx = await createTestApp({
     overrides: {
-      localSidecarUrl: undefined,
-      localSidecarApiKey: 'local-sidecar-test-key',
+      localNativeApiUrl: undefined,
+      localNativeApiKey: 'local-native-api-test-key',
       localWxBin: env.localWxBin,
       localAgentUrl: 'http://127.0.0.1:19990',
       localAgentTokenFile: env.tokenFile,
-      localSidecarScript: env.localSidecarScript,
+      localNativeApiScript: env.localNativeApiScript,
       localPython: process.execPath,
       localCliEntry: process.execPath,
     },
@@ -686,16 +686,16 @@ test('登录激活阶段取消会停止已启动的 sidecar 并回滚 autoStart'
       const parsed = JSON.parse(readFileSync(registryPath, 'utf8')) as Record<string, { autoStart?: boolean; port: number; alias: string }>;
       return parsed[accountId]?.autoStart === true ? parsed[accountId] : null;
     }, 8000);
-    const startLog = path.join(env.dir, 'scripts', 'sidecar-starts.log');
+    const startLog = path.join(env.dir, 'scripts', 'native-api-starts.log');
     assert.match(readFileSync(startLog, 'utf8'), /start/);
-    assert.equal(existsSync(path.join(env.dir, 'scripts', 'sidecar-stops.log')), false);
+    assert.equal(existsSync(path.join(env.dir, 'scripts', 'native-api-stops.log')), false);
 
     const cancelled = await ctx.api('DELETE', `/api/onboarding/login?accountId=${accountId}`);
     assert.equal(cancelled.statusCode, 200, cancelled.body);
     assert.equal(cancelled.json().login.status, 'cancelled');
     const registryAfter = JSON.parse(readFileSync(registryPath, 'utf8')) as Record<string, { autoStart?: boolean }>;
     assert.equal(registryAfter[accountId].autoStart, false, '取消激活应恢复 autoStart=false');
-    const stopLog = path.join(env.dir, 'scripts', 'sidecar-stops.log');
+    const stopLog = path.join(env.dir, 'scripts', 'native-api-stops.log');
     await waitFor(() => existsSync(stopLog) && readFileSync(stopLog, 'utf8').includes('stop'), 4000);
     await waitFor(async () => {
       try {

@@ -1,6 +1,6 @@
 export type AccountStatus = 'online' | 'offline' | 'paused' | 'risk_paused';
 export type GovernorProfile = 'cautious' | 'balanced' | 'custom';
-export type AdapterType = 'mock' | 'sidecar';
+export type AdapterType = 'mock' | 'native-api';
 
 export interface GovernorLimits {
   global: { perMinute: number; perHour: number; perDay: number; minGapMs: number; jitterMs: number };

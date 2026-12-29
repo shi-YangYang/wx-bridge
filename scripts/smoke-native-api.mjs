@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * Sidecar Protocol v1 冒烟脚本（用于验证 sidecars/native_core 等适配器的连通性）。
+ * Native API Protocol v1 冒烟脚本（用于验证 native-api 等适配器的连通性）。
  *
  * 用法：
- *   node scripts/smoke-sidecar.mjs --url http://127.0.0.1:8790 --api-key <KEY>
- *   node scripts/smoke-sidecar.mjs --url http://127.0.0.1:8790 --listen 10
- *   node scripts/smoke-sidecar.mjs --url http://127.0.0.1:8790 --api-key <KEY> --to wxid_xxx --text "你好"
+ *   node scripts/smoke-native-api.mjs --url http://127.0.0.1:8790 --api-key <KEY>
+ *   node scripts/smoke-native-api.mjs --url http://127.0.0.1:8790 --listen 10
+ *   node scripts/smoke-native-api.mjs --url http://127.0.0.1:8790 --api-key <KEY> --to wxid_xxx --text "你好"
  *
  * 步骤：GET /health → 可选 GET /events 监听若干秒 → 可选 POST /messages 发送一条文本。
  */
@@ -15,8 +15,8 @@ const argValue = (name, fallback) => {
   return index >= 0 && args[index + 1] ? args[index + 1] : fallback;
 };
 
-const baseUrl = (argValue('url', process.env.SIDECAR_URL ?? 'http://127.0.0.1:8790')).replace(/\/+$/, '');
-const apiKey = argValue('api-key', process.env.SIDECAR_API_KEY ?? '');
+const baseUrl = (argValue('url', process.env.NATIVE_API_URL ?? 'http://127.0.0.1:8790')).replace(/\/+$/, '');
+const apiKey = argValue('api-key', process.env.NATIVE_API_KEY ?? '');
 const listenSeconds = Number(argValue('listen', '0'));
 const to = argValue('to', '');
 const text = argValue('text', '');
@@ -102,7 +102,7 @@ async function sendMessage() {
   }
 }
 
-log('config', `baseUrl=${baseUrl} apiKey=${apiKey ? '已设置' : '未设置（sidecar 需未启用鉴权）'}`);
+log('config', `baseUrl=${baseUrl} apiKey=${apiKey ? '已设置' : '未设置（Native API 需未启用鉴权）'}`);
 const healthy = await checkHealth();
 if (healthy && listenSeconds > 0) await listenEvents(listenSeconds);
 if (healthy && to && text) await sendMessage();

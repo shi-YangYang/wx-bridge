@@ -8,7 +8,7 @@ import { loadConfig } from '../src/config.js';
 import { extractTextForMatching } from '../src/services/rules.js';
 import {
   ADMIN_TOKEN,
-  FakeSidecar,
+  FakeNativeApi,
   HOUR,
   WebhookReceiver,
   createMockAccount,
@@ -49,13 +49,13 @@ async function disableQuietHours(ctx: TestApp, accountId: string): Promise<void>
 // ---------------------------------------------------------------------------
 
 test('返工：发送返回 risk 与 SSE risk 同时上报只计一次风控（首档 1h，一条事件）', async () => {
-  const sidecar = await FakeSidecar.start();
+  const nativeApi = await FakeNativeApi.start();
   const ctx = await createTestApp();
   try {
     const created = await ctx.api('POST', '/api/accounts', {
-      name: '侧车号',
-      adapter: 'sidecar',
-      adapterConfig: { baseUrl: sidecar.baseUrl, apiKey: 'k' },
+      name: 'Native API号',
+      adapter: 'native-api',
+      adapterConfig: { baseUrl: nativeApi.baseUrl, apiKey: 'k' },
       profile: 'balanced',
       warmupStartedAt: null,
     });
@@ -64,8 +64,8 @@ test('返工：发送返回 risk 与 SSE risk 同时上报只计一次风控（�
     await waitFor(async () => (await accountOf(ctx, accountId)).status === 'online');
 
     // 一次发送失败同时走两个通道：SSE risk 事件 + POST /messages 返回 error.code=risk
-    sidecar.sendHandler = () => {
-      sidecar.emit('risk', { type: 'rate_limited', message: '操作过于频繁' });
+    nativeApi.sendHandler = () => {
+      nativeApi.emit('risk', { type: 'rate_limited', message: '操作过于频繁' });
       return { status: 200, body: { ok: false, error: { code: 'risk', message: '操作过于频繁' } } };
     };
     const queued = await ctx.api('POST', '/api/messages/send', { accountId, conversationId: 'wxid_friend', text: '触发风控' });
@@ -92,7 +92,7 @@ test('返工：发送返回 risk 与 SSE risk 同时上报只计一次风控（�
     assert.equal(job.nextAttemptAt, acc.riskUntil);
 
     // 10 秒内的重复 risk 信号仍处于同一故障窗口 → 去重
-    sidecar.emit('risk', { type: 'verification_required', message: '重复信号' });
+    nativeApi.emit('risk', { type: 'verification_required', message: '重复信号' });
     await sleep(40);
     const acc2 = await accountOf(ctx, accountId);
     assert.equal(acc2.riskStrikes, 1);
@@ -101,7 +101,7 @@ test('返工：发送返回 risk 与 SSE risk 同时上报只计一次风控（�
     assert.equal(triggered2.length, 1);
   } finally {
     await ctx.close();
-    await sidecar.close();
+    await nativeApi.close();
   }
 });
 

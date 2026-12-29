@@ -34,7 +34,7 @@ export function InitialAvatar({ name, seed, size = 36 }: { name: string; seed?: 
 
 const failedAvatarUrls = new Set<string>();
 
-/** 真实头像（sidecar 可用时）；加载失败或 mock 账号自动回退为首字母头像。 */
+/** 真实头像（Native API 可用时）；加载失败或 mock 账号自动回退为首字母头像。 */
 export function EntityAvatar({
   name,
   seed,

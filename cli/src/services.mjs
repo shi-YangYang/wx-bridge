@@ -11,7 +11,7 @@ import {
   readLogTail,
   readPid,
   removeFile,
-  sidecarHealth,
+  nativeApiHealth,
   sleep,
   spawnDetached,
   waitFor,
@@ -70,20 +70,20 @@ export async function ensureAgent(config) {
   return { started: true, pid };
 }
 
-export async function ensureSidecar(config) {
-  const current = await sidecarHealth(config);
+export async function ensureNativeApi(config) {
+  const current = await nativeApiHealth(config);
   if (current.ok) return { started: false };
-  const existing = readPid(config.sidecar.pidFile);
+  const existing = readPid(config.nativeApi.pidFile);
   if (existing && isAlive(existing)) {
     try {
-      await waitFor(async () => (await sidecarHealth(config)).ok, { timeoutMs: 5000, label: '等待已有 sidecar' });
+      await waitFor(async () => (await nativeApiHealth(config)).ok, { timeoutMs: 5000, label: '等待已有 Native API' });
       return { started: false, pid: existing };
     } catch {
       // 继续尝试新启动
     }
   }
-  const script = path.join(REPO_ROOT, 'sidecars', 'native_core', 'native_core_sidecar.py');
-  if (!fs.existsSync(script)) throw new Error(`未找到 sidecar 脚本：${script}`);
+  const script = path.join(REPO_ROOT, 'native-api', 'native_api.py');
+  if (!fs.existsSync(script)) throw new Error(`未找到 Native API 脚本：${script}`);
   const python = process.env.WX_BRIDGE_PYTHON || 'python3';
   const pid = spawnDetached(
     python,
@@ -98,28 +98,28 @@ export async function ensureSidecar(config) {
       '--account',
       config.agent.account,
       '--cursor-file',
-      config.sidecar.cursorFile,
+      config.nativeApi.cursorFile,
       '--host',
-      config.sidecar.host,
+      config.nativeApi.host,
       '--port',
-      String(config.sidecar.port),
+      String(config.nativeApi.port),
       '--api-key-file',
-      config.sidecar.apiKeyFile,
+      config.nativeApi.apiKeyFile,
     ],
-    { logFile: config.sidecar.logFile, env: { ...process.env, PYTHONUNBUFFERED: '1' }, cwd: REPO_ROOT },
+    { logFile: config.nativeApi.logFile, env: { ...process.env, PYTHONUNBUFFERED: '1' }, cwd: REPO_ROOT },
   );
-  writePid(config.sidecar.pidFile, pid);
+  writePid(config.nativeApi.pidFile, pid);
   try {
-    await waitFor(async () => (await sidecarHealth(config)).ok, {
+    await waitFor(async () => (await nativeApiHealth(config)).ok, {
       timeoutMs: 15000,
       intervalMs: 300,
-      label: '等待 sidecar 启动',
+      label: '等待 Native API 启动',
     });
   } catch (error) {
-    if (isAlive(pid)) await stopService(config.sidecar.pidFile, 'sidecar').catch(() => undefined);
-    else removeFile(config.sidecar.pidFile);
-    const currentHealth = await sidecarHealth(config);
-    throw new Error(withLog(`${error.message}${currentHealth.error ? `（${currentHealth.error}）` : ''}`, config.sidecar.logFile));
+    if (isAlive(pid)) await stopService(config.nativeApi.pidFile, 'Native API').catch(() => undefined);
+    else removeFile(config.nativeApi.pidFile);
+    const currentHealth = await nativeApiHealth(config);
+    throw new Error(withLog(`${error.message}${currentHealth.error ? `（${currentHealth.error}）` : ''}`, config.nativeApi.logFile));
   }
   return { started: true, pid };
 }
@@ -175,15 +175,15 @@ export async function ensureCore(config) {
       WX_BRIDGE_ENABLE_MOCK: '0',
       WX_BRIDGE_ONEBOT_ENABLED: onebotEnabled ? '1' : '0',
       WX_BRIDGE_ONEBOT_TOKEN: onebotToken,
-      // 本机 sidecar 连接与扫码登录编排：核心不需要用户手填地址/密钥
-      WX_BRIDGE_LOCAL_SIDECAR_URL: config.sidecar.url,
-      WX_BRIDGE_LOCAL_SIDECAR_API_KEY: readSecret(config.sidecar.apiKeyFile),
+      // 本机 Native API 连接与扫码登录编排：核心不需要用户手填地址/密钥
+      WX_BRIDGE_LOCAL_NATIVE_API_URL: config.nativeApi.url,
+      WX_BRIDGE_LOCAL_NATIVE_API_KEY: readSecret(config.nativeApi.apiKeyFile),
       WX_BRIDGE_LOCAL_LOGIN_URL: `http://${config.login?.host || '127.0.0.1'}:${config.login?.port || 18992}`,
       WX_BRIDGE_CLI_ENTRY: path.join(REPO_ROOT, 'cli', 'bin', 'wx-bridge.mjs'),
       WX_BRIDGE_LOCAL_WX_BIN: config.wxBin,
       WX_BRIDGE_LOCAL_AGENT_URL: config.agent.url,
       WX_BRIDGE_LOCAL_AGENT_TOKEN_FILE: config.agent.tokenFile,
-      WX_BRIDGE_LOCAL_SIDECAR_SCRIPT: path.join(REPO_ROOT, 'sidecars', 'native_core', 'native_core_sidecar.py'),
+      WX_BRIDGE_LOCAL_NATIVE_API_SCRIPT: path.join(REPO_ROOT, 'native-api', 'native_api.py'),
       WX_BRIDGE_LOCAL_PYTHON: process.env.WX_BRIDGE_PYTHON || 'python3',
       ...(reverseWs ? { WX_BRIDGE_ONEBOT_REVERSE_WS: reverseWs } : {}),
       WX_BRIDGE_LOG_LEVEL: process.env.WX_BRIDGE_LOG_LEVEL || 'warn',
@@ -236,7 +236,7 @@ export async function stopService(pidFile, label) {
 
 export async function stopAll(config) {
   const results = [];
-  results.push(await stopService(config.sidecar.pidFile, 'sidecar'));
+  results.push(await stopService(config.nativeApi.pidFile, 'Native API'));
   results.push(await stopService(config.core.pidFile, '核心'));
   results.push(await stopService(config.agent.pidFile, '原生协议 daemon'));
   return results;

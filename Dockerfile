@@ -27,7 +27,7 @@ ENV NODE_ENV=production \
     WX_BRIDGE_LOCAL_WX_BIN=/app/native-core/wx \
     WX_BRIDGE_LOCAL_AGENT_URL=http://127.0.0.1:18990 \
     WX_BRIDGE_LOCAL_AGENT_TOKEN_FILE=/data/native-agent.token \
-    WX_BRIDGE_LOCAL_SIDECAR_SCRIPT=/app/sidecars/native_core/native_core_sidecar.py \
+    WX_BRIDGE_LOCAL_NATIVE_API_SCRIPT=/app/native-api/native_api.py \
     WX_BRIDGE_LOCAL_PYTHON=python3 \
     WX_BRIDGE_CLI_ENTRY=/app/cli/bin/wx-bridge.mjs
 WORKDIR /app
@@ -44,7 +44,7 @@ COPY --from=build /app/server/dist ./server/dist
 COPY --from=build /app/web/package.json ./web/package.json
 COPY --from=build /app/web/dist ./web/dist
 COPY cli ./cli
-COPY sidecars/native_core ./sidecars/native_core
+COPY native-api ./native-api
 COPY native-core/target/release/wx ./native-core/wx
 COPY docker-entrypoint.sh ./docker-entrypoint.sh
 

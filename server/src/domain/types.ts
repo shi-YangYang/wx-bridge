@@ -1,4 +1,4 @@
-export type AdapterType = 'mock' | 'sidecar';
+export type AdapterType = 'mock' | 'native-api';
 export type AccountStatus = 'online' | 'offline' | 'paused' | 'risk_paused';
 export type MessageKind = 'text' | 'image' | 'file' | 'voice' | 'video' | 'sticker' | 'chat_history' | 'link' | 'system' | 'other';
 export type MessageRole = 'user' | 'agent' | 'system';
@@ -9,7 +9,7 @@ export type RuleScope = 'all' | 'private' | 'group';
 export type OutboxSource = 'rule' | 'api' | 'dashboard' | 'system';
 export type OutboxStatus = 'pending' | 'sending' | 'sent' | 'failed' | 'cancelled' | 'expired' | 'blocked';
 
-export interface SidecarConfig {
+export interface NativeApiConfig {
   baseUrl: string;
   apiKey?: string;
 }
@@ -18,7 +18,7 @@ export interface Account {
   id: string;
   name: string;
   adapter: AdapterType;
-  adapterConfig: SidecarConfig | Record<string, never>;
+  adapterConfig: NativeApiConfig | Record<string, never>;
   enabled: boolean;
   status: AccountStatus;
   /** 适配器最近一次上报是否在线；与 paused/risk_paused 等控制状态独立。 */

@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { test } from 'node:test';
-import { FakeSidecar, createTestApp, enableAutoReplyConversations, tick, waitFor } from './helpers.js';
+import { FakeNativeApi, createTestApp, enableAutoReplyConversations, tick, waitFor } from './helpers.js';
 
 test('表情包与扩展协议：sticker 入站/预览、列表/预览/发送、引用提及、会话状态、群成员、撤回与 Agent 工具', async () => {
-  const sidecar = await FakeSidecar.start();
+  const nativeApi = await FakeNativeApi.start();
   const stickerBytes = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('fake-sticker-jpeg')]);
   const previewBytes = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('preview')]);
   const fileBytes = Buffer.from('%PDF-1.4 fake-protocol-file');
   const protocolCalls: Array<{ method: string; path: string; body: any }> = [];
   let recalledImageUnavailable = false;
-  sidecar.mediaHandler = (body) => {
+  nativeApi.mediaHandler = (body) => {
     assert.ok(['sc_sticker_1', 'sc_sticker_2', 'sc_file_1', 'sc_recall_img_1'].includes(body.messageId));
     if (body.messageId === 'sc_recall_img_1') {
       if (recalledImageUnavailable) {
@@ -46,8 +46,8 @@ test('表情包与扩展协议：sticker 入站/预览、列表/预览/发送、
       },
     };
   };
-  sidecar.sendHandler = (body) => ({ status: 200, body: { ok: true, messageId: `sc_msg_${body.kind}_${sidecar.requests.length}` } });
-  sidecar.protocolHandler = (method, path, body) => {
+  nativeApi.sendHandler = (body) => ({ status: 200, body: { ok: true, messageId: `sc_msg_${body.kind}_${nativeApi.requests.length}` } });
+  nativeApi.protocolHandler = (method, path, body) => {
     protocolCalls.push({ method, path, body });
     if (method === 'GET' && path === '/stickers') {
       return { status: 200, body: { ok: true, items: [{ id: 'stk_a', caption: '笑脸' }, { id: 'stk_b' }] } };
@@ -73,7 +73,7 @@ test('表情包与扩展协议：sticker 入站/预览、列表/预览/发送、
   const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
   try {
     const created = await ctx.api('POST', '/api/accounts', {
-      name: '协议账号', adapter: 'sidecar', adapterConfig: { baseUrl: `${sidecar.baseUrl}/`, apiKey: 'sc-secret-key' },
+      name: '协议账号', adapter: 'native-api', adapterConfig: { baseUrl: `${nativeApi.baseUrl}/`, apiKey: 'sc-secret-key' },
       profile: 'balanced', warmupStartedAt: null,
     });
     assert.equal(created.statusCode, 201, created.body);
@@ -81,8 +81,8 @@ test('表情包与扩展协议：sticker 入站/预览、列表/预览/发送、
     await waitFor(async () => (await ctx.api('GET', `/api/accounts/${accountId}`)).json().account.status === 'online');
     assert.equal((await ctx.api('PUT', '/api/agent/settings', { autoReply: false })).statusCode, 200);
 
-    // 表情包入站：sidecar kind=sticker → 入库 + 预览由 /media 按需下载
-    sidecar.emit('message', {
+    // 表情包入站：Native API kind=sticker → 入库 + 预览由 /media 按需下载
+    nativeApi.emit('message', {
       conversationId: 'wxid_sticker_in', conversationName: '表情好友', conversationType: 'private',
       senderId: 'wxid_sticker_in', senderName: '表情好友', kind: 'sticker', content: '[表情]', externalId: 'sc_sticker_1',
     });
@@ -102,13 +102,13 @@ test('表情包与扩展协议：sticker 入站/预览、列表/预览/发送、
     assert.ok(archivedSticker.startsWith(realpathSync(ctx.config.mediaDir) + '/inbound/'));
     assert.deepEqual(readFileSync(archivedSticker), stickerBytes);
 
-    // 分享卡片：新侧车类型化为 link；入站媒体在到达时即归档，微信端撤回后原消息与附件仍完整保留。
-    sidecar.emit('message', {
+    // 分享卡片：新Native API类型化为 link；入站媒体在到达时即归档，微信端撤回后原消息与附件仍完整保留。
+    nativeApi.emit('message', {
       conversationId: 'wxid_sticker_in', conversationName: '表情好友', conversationType: 'private',
       senderId: 'wxid_sticker_in', senderName: '表情好友', kind: 'link', content: '[链接] 测试分享卡片',
       externalId: 'sc_link_1', meta: { link: { title: '测试分享卡片', url: 'https://example.com/article?id=1', sourceName: '示例来源' } },
     });
-    sidecar.emit('message', {
+    nativeApi.emit('message', {
       conversationId: 'wxid_sticker_in', conversationName: '表情好友', conversationType: 'private',
       senderId: 'wxid_sticker_in', senderName: '表情好友', kind: 'image', content: '',
       externalId: 'sc_recall_img_1',
@@ -127,7 +127,7 @@ test('表情包与扩展协议：sticker 入站/预览、列表/预览/发送、
     assert.equal(existsSync(recallArchivePath), true);
     assert.deepEqual(readFileSync(recallArchivePath), stickerBytes);
     recalledImageUnavailable = true;
-    sidecar.emit('message', {
+    nativeApi.emit('message', {
       conversationId: 'wxid_sticker_in', conversationName: '表情好友', conversationType: 'private',
       senderId: 'wxid_sticker_in', senderName: '表情好友', kind: 'system', content: '"表情好友" 撤回了一条消息',
       externalId: 'sc_recall_img_1',
@@ -151,23 +151,23 @@ test('表情包与扩展协议：sticker 入站/预览、列表/预览/发送、
     assert.deepEqual(afterRecallPreview.rawPayload, stickerBytes);
 
     // 引用回复：正文作为 text 入库，引用块保存在 meta_json；文件与合并聊天记录分别类型化并保留结构
-    sidecar.emit('message', {
+    nativeApi.emit('message', {
       conversationId: 'wxid_sticker_in', conversationName: '表情好友', conversationType: 'private',
       senderId: 'wxid_sticker_in', senderName: '表情好友', kind: 'text', content: '我也觉得',
       externalId: 'sc_quote_1', meta: { quote: { senderName: '阿明', text: '[图片]', state: 'embedded' } },
     });
-    sidecar.emit('message', {
+    nativeApi.emit('message', {
       conversationId: 'wxid_sticker_in', conversationName: '表情好友', conversationType: 'private',
       senderId: 'wxid_sticker_in', senderName: '表情好友', kind: 'file', content: '[文件]',
       externalId: 'sc_file_1',
     });
-    sidecar.emit('message', {
+    nativeApi.emit('message', {
       conversationId: 'wxid_sticker_in', conversationName: '表情好友', conversationType: 'private',
       senderId: 'wxid_sticker_in', senderName: '表情好友', kind: 'chat_history', content: '[聊天记录] 群聊记录',
       externalId: 'sc_history_1',
       meta: { chatHistory: { title: '群聊记录', items: [{ kind: 'text', senderName: '阿明', text: '你好' }, { kind: 'image', senderName: '小红', text: '[图片]' }], truncated: false } },
     });
-    sidecar.emit('message', {
+    nativeApi.emit('message', {
       conversationId: 'wxid_sticker_in', conversationName: '表情好友', conversationType: 'private',
       senderId: 'system', senderName: '系统', kind: 'system', content: '你已添加了测试好友，以上是打招呼的消息。',
       externalId: 'sc_system_1',
@@ -231,13 +231,13 @@ test('表情包与扩展协议：sticker 入站/预览、列表/预览/发送、
     await tick(ctx);
     const sentSticker = (await ctx.api('GET', `/api/outbox/${stickerItem.id}`)).json().outbox;
     assert.equal(sentSticker.status, 'sent');
-    const stickerSendRequest = sidecar.requests.find((req) => req.path === '/messages' && req.json?.kind === 'sticker');
+    const stickerSendRequest = nativeApi.requests.find((req) => req.path === '/messages' && req.json?.kind === 'sticker');
     assert.ok(stickerSendRequest);
     assert.equal(stickerSendRequest.json.stickerId, 'stk_a');
     assert.equal(stickerSendRequest.json.stickerPack, 'pack_1');
     assert.equal(stickerSendRequest.json.conversationId, 'wxid_sticker_in');
 
-    // 引用回复 + @提及 + mentionAll：参数进入 outbox meta 并传给 sidecar /messages
+    // 引用回复 + @提及 + mentionAll：参数进入 outbox meta 并传给 Native API /messages
     const quote = await ctx.api('POST', '/api/messages/send', {
       accountId, conversationId: 'wxid_sticker_in', text: '引用回复', replyToMessageId: inbound.id,
       mentions: ['wxid_m1'], mentionAll: true,
@@ -252,7 +252,7 @@ test('表情包与扩展协议：sticker 入站/预览、列表/预览/发送、
     assert.equal(wrongTarget.json().error.code, 'reply_target_invalid');
     ctx.clock.advance(120_000);
     await tick(ctx);
-    const quoteSendRequest = sidecar.requests.find((req) => req.path === '/messages' && req.json?.kind === 'text' && req.json?.content === '引用回复');
+    const quoteSendRequest = nativeApi.requests.find((req) => req.path === '/messages' && req.json?.kind === 'text' && req.json?.content === '引用回复');
     assert.ok(quoteSendRequest);
     assert.equal(quoteSendRequest.json.quoteMessageId, 'sc_sticker_1');
     assert.deepEqual(quoteSendRequest.json.mentions, ['wxid_m1']);
@@ -274,7 +274,7 @@ test('表情包与扩展协议：sticker 入站/预览、列表/预览/发送、
     assert.ok(protocolCalls.some((call) => call.path === '/chats' && call.body.action === 'mute'));
 
     // 构造一条自己发出的回声消息，测试撤回（只允许自己的消息）
-    sidecar.emit('message', {
+    nativeApi.emit('message', {
       conversationId: 'wxid_sticker_in', conversationName: '表情好友', conversationType: 'private',
       senderId: 'wxid_bot', senderName: '我', kind: 'text', content: '可撤回消息', externalId: 'sc_own_1', isSelf: true,
     });
@@ -335,7 +335,7 @@ test('表情包与扩展协议：sticker 入站/预览、列表/预览/发送、
     // 显式开启该会话的自动回复后，新入站表情包会触发 Agent（附件保存到 inbox 后生成受治理回复）
     assert.equal((await ctx.api('PUT', '/api/agent/settings', { autoReply: true })).statusCode, 200);
     enableAutoReplyConversations(ctx, accountId, 'wxid_sticker_auto');
-    sidecar.emit('message', {
+    nativeApi.emit('message', {
       conversationId: 'wxid_sticker_auto', conversationName: '表情好友', conversationType: 'private',
       senderId: 'wxid_sticker_auto', senderName: '表情好友', kind: 'sticker', content: '[表情]', externalId: 'sc_sticker_2',
     });
@@ -345,7 +345,7 @@ test('表情包与扩展协议：sticker 入站/预览、列表/预览/发送、
     }, 5000);
     assert.ok(autoReply);
     assert.equal(JSON.parse(String(autoReply.meta_json)).agent !== undefined, true);
-    assert.ok(sidecar.requests.some((req) => req.path === '/media' && req.json?.messageId === 'sc_sticker_2'));
+    assert.ok(nativeApi.requests.some((req) => req.path === '/media' && req.json?.messageId === 'sc_sticker_2'));
     ctx.clock.advance(120_000);
     await tick(ctx);
     const autoReplyMessage = ctx.bridge.messages.list({ accountId, conversationId: 'wxid_sticker_auto', limit: 10 })
@@ -354,6 +354,6 @@ test('表情包与扩展协议：sticker 入站/预览、列表/预览/发送、
     assert.equal(autoReplyMessage!.role, 'agent');
   } finally {
     await ctx.close();
-    await sidecar.close();
+    await nativeApi.close();
   }
 });

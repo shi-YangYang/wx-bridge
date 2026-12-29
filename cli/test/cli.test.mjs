@@ -111,13 +111,17 @@ test('loadConfig：在私有目录创建配置和 600 secret，重复加载保�
   assert.equal(fs.statSync(first.config.agent.tokenFile).mode & 0o777, 0o600);
   assert.ok(first.secrets.agentToken.startsWith('aw_'));
   assert.ok(first.secrets.adminToken.startsWith('br_'));
-  assert.ok(first.secrets.sidecarKey.startsWith('sc_'));
+  assert.ok(first.secrets.nativeApiKey.startsWith('na_'));
   assert.equal(first.config.wxBin, path.join(first.paths.dataDir, 'native-core', 'wx'));
-  assert.equal(first.config.sidecar.url, 'http://127.0.0.1:18991');
+  assert.equal(first.config.nativeApi.url, 'http://127.0.0.1:18991');
+  assert.ok(first.config.nativeApi.apiKeyFile.endsWith(path.join('secrets', 'native-api.key')));
+  assert.ok(first.config.nativeApi.cursorFile.endsWith('native-api-cursor'));
+  assert.ok(first.config.nativeApi.pidFile.endsWith('native-api.pid'));
+  assert.ok(first.config.nativeApi.logFile.endsWith('native-api.log'));
   const second = loadConfig({ env, home: root, create: true });
   assert.equal(second.secrets.agentToken, first.secrets.agentToken);
   assert.equal(second.secrets.adminToken, first.secrets.adminToken);
-  assert.equal(second.secrets.sidecarKey, first.secrets.sidecarKey);
+  assert.equal(second.secrets.nativeApiKey, first.secrets.nativeApiKey);
 });
 
 function startFakeCore(config, adminToken, options = {}) {
@@ -161,8 +165,8 @@ function startFakeCore(config, adminToken, options = {}) {
             {
               id: 'acc_test',
               name: '测试账号',
-              adapter: 'sidecar',
-              adapterConfig: { baseUrl: config.sidecar.url },
+              adapter: 'native-api',
+              adapterConfig: { baseUrl: config.nativeApi.url },
               status: 'online',
               connected: true,
             },
@@ -545,7 +549,7 @@ test('CLI status --json：输出可供服务端监控解析的结构化状态', 
     assert.equal(json.onebot.enabled, true);
     assert.match(json.onebot.httpApi, /\/onebot\/v11$/);
     assert.equal(typeof json.native.ok, 'boolean');
-    assert.equal(typeof json.sidecar.ok, 'boolean');
+    assert.equal(typeof json.nativeApi.ok, 'boolean');
     assert.equal(result.stderr, '');
   } finally {
     await new Promise((resolve) => fake.server.close(resolve));
@@ -556,7 +560,7 @@ test('CLI doctor --json：服务器部署自检包含运行时/原生内核/目�
   const { env, root } = tempEnv();
   const corePort = await freePort();
   const agentPort = await freePort();
-  const sidecarPort = await freePort();
+  const nativeApiPort = await freePort();
   const loginPort = await freePort();
   const wxBin = path.join(root, 'fake-wx');
   fs.writeFileSync(wxBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
@@ -565,7 +569,7 @@ test('CLI doctor --json：服务器部署自检包含运行时/原生内核/目�
     ...env,
     WX_BRIDGE_CORE_PORT: String(corePort),
     WX_BRIDGE_AGENT_PORT: String(agentPort),
-    WX_BRIDGE_SIDECAR_PORT: String(sidecarPort),
+    WX_BRIDGE_NATIVE_API_PORT: String(nativeApiPort),
     WX_BRIDGE_LOGIN_PORT: String(loginPort),
     WX_BRIDGE_WX_BIN: wxBin,
     WX_BRIDGE_ADMIN_PASSWORD: 'server-test-password',
@@ -625,7 +629,7 @@ test('loadConfig：旧版/缺失字段配置自动补全，非法端口拒绝', 
   assert.equal(loaded.config.core.url, 'http://127.0.0.1:9010');
   assert.equal(loaded.config.agent.port, 19010);
   assert.equal(loaded.config.agent.url, 'http://127.0.0.1:19010');
-  assert.equal(loaded.config.sidecar.port, 18991);
+  assert.equal(loaded.config.nativeApi.port, 18991);
   assert.equal(loaded.config.login.port, 18992);
   assert.equal(loaded.config.onebot.enabled, false);
   assert.equal(loaded.config.account.name, 'wx-bridge');
@@ -636,6 +640,22 @@ test('loadConfig：旧版/缺失字段配置自动补全，非法端口拒绝', 
   assert.throws(() => loadConfig({ env, home: root, create: false }), /WX_BRIDGE_CORE_PORT/);
   fs.writeFileSync(first.paths.configFile, JSON.stringify([]));
   assert.throws(() => loadConfig({ env, home: root, create: false }), /根节点必须是 JSON 对象/);
+
+  // 旧版 sidecar 配置段与旧端口环境变量仍可读取，运行时统一暴露为 nativeApi。
+  fs.writeFileSync(first.paths.configFile, JSON.stringify({
+    sidecar: { host: '127.0.0.1', port: 19291, url: 'http://127.0.0.1:19291' },
+  }));
+  const legacy = loadConfig({ env, home: root, create: false });
+  assert.equal(legacy.config.nativeApi.port, 19291);
+  assert.equal(legacy.config.nativeApi.url, 'http://127.0.0.1:19291');
+  assert.equal('sidecar' in legacy.config, false);
+  saveConfig(legacy.config, legacy.paths);
+  const written = JSON.parse(fs.readFileSync(first.paths.configFile, 'utf8'));
+  assert.equal(written.nativeApi.port, 19291);
+  assert.equal('sidecar' in written, false);
+  const legacyEnv = loadConfig({ env: { ...env, WX_BRIDGE_SIDECAR_PORT: '19391' }, home: root, create: false });
+  assert.equal(legacyEnv.config.nativeApi.port, 19391);
+  assert.equal(legacyEnv.config.nativeApi.url, 'http://127.0.0.1:19391');
 });
 
 test('CLI systemd：生成全栈单元并可写入指定文件，非法名称拒绝', () => {
@@ -847,14 +867,14 @@ test('httpJson：默认拒绝重定向，管理令牌不会被 302 转发到其�
 test('StackSupervisor：只重启失活层、失败后下轮重试、停止后不再探测', async () => {
   const calls = [];
   const logs = [];
-  let health = { agent: true, sidecar: false, core: true };
+  let health = { agent: true, nativeApi: false, core: true };
   let failCore = false;
   let rotations = 0;
   const supervisor = new StackSupervisor({
     rotateLogs: () => { rotations += 1; },
     ensure: {
       agent: async () => { calls.push('agent'); return { started: true, pid: 1 }; },
-      sidecar: async () => { calls.push('sidecar'); health.sidecar = true; return { started: true, pid: 2 }; },
+      nativeApi: async () => { calls.push('nativeApi'); health.nativeApi = true; return { started: true, pid: 2 }; },
       core: async () => { calls.push('core'); if (failCore) throw new Error('端口冲突'); return { started: true, pid: 3 }; },
     },
     probe: async () => health,
@@ -863,14 +883,14 @@ test('StackSupervisor：只重启失活层、失败后下轮重试、停止后�
     now: () => 'T0',
   });
   const first = await supervisor.tick();
-  assert.deepEqual(first, { restarted: ['sidecar'], failed: [] });
-  assert.deepEqual(calls, ['sidecar']);
-  assert.ok(logs.some((line) => line.includes('sidecar 已拉起（pid=2）')));
+  assert.deepEqual(first, { restarted: ['nativeApi'], failed: [] });
+  assert.deepEqual(calls, ['nativeApi']);
+  assert.ok(logs.some((line) => line.includes('Native API 已拉起（pid=2）')));
   assert.deepEqual(await supervisor.tick(), { restarted: [], failed: [] });
-  assert.deepEqual(calls, ['sidecar']);
+  assert.deepEqual(calls, ['nativeApi']);
   assert.equal(rotations, 2);
 
-  health = { agent: true, sidecar: true, core: false };
+  health = { agent: true, nativeApi: true, core: false };
   failCore = true;
   const failedTick = await supervisor.tick();
   assert.deepEqual(failedTick, { restarted: [], failed: ['core'] });
@@ -879,18 +899,18 @@ test('StackSupervisor：只重启失活层、失败后下轮重试、停止后�
   failCore = false;
   const recovered = await supervisor.tick();
   assert.deepEqual(recovered, { restarted: ['core'], failed: [] });
-  assert.deepEqual(calls, ['sidecar', 'core', 'core']);
+  assert.deepEqual(calls, ['nativeApi', 'core', 'core']);
 
   supervisor.stop();
-  health = { agent: false, sidecar: false, core: false };
+  health = { agent: false, nativeApi: false, core: false };
   assert.deepEqual(await supervisor.tick(), { restarted: [], failed: [] });
-  assert.deepEqual(calls, ['sidecar', 'core', 'core']);
+  assert.deepEqual(calls, ['nativeApi', 'core', 'core']);
 });
 
 test('StackSupervisor：探测异常只记录日志不抛出', async () => {
   const logs = [];
   const supervisor = new StackSupervisor({
-    ensure: { agent: async () => {}, sidecar: async () => {}, core: async () => {} },
+    ensure: { agent: async () => {}, nativeApi: async () => {}, core: async () => {} },
     probe: async () => { throw new Error('boom'); },
     log: (line) => logs.push(line),
     now: () => 'T1',
@@ -970,8 +990,8 @@ test('ensureCore：复用已有核心前校验管理令牌，不匹配时明确�
 test('StackSupervisor.run：stop() 能打断长巡检间隔并迅速退出', async () => {
   let probes = 0;
   const supervisor = new StackSupervisor({
-    ensure: { agent: async () => {}, sidecar: async () => {}, core: async () => {} },
-    probe: async () => { probes += 1; return { agent: true, sidecar: true, core: true }; },
+    ensure: { agent: async () => {}, nativeApi: async () => {}, core: async () => {} },
+    probe: async () => { probes += 1; return { agent: true, nativeApi: true, core: true }; },
     intervalMs: 5000,
   });
   const running = supervisor.run();
@@ -995,13 +1015,13 @@ test('CLI doctor（本地）：已有核心时验证管理鉴权与 /readyz 就�
   const wxBin = path.join(root, 'fake-wx');
   fs.writeFileSync(wxBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   const agentPort = await freePort();
-  const sidecarPort = await freePort();
+  const nativeApiPort = await freePort();
   const loginPort = await freePort();
   const doctorEnv = {
     ...process.env,
     ...env,
     WX_BRIDGE_AGENT_PORT: String(agentPort),
-    WX_BRIDGE_SIDECAR_PORT: String(sidecarPort),
+    WX_BRIDGE_NATIVE_API_PORT: String(nativeApiPort),
     WX_BRIDGE_LOGIN_PORT: String(loginPort),
     WX_BRIDGE_WX_BIN: wxBin,
     WX_BRIDGE_ADMIN_PASSWORD: 'server-test-password',

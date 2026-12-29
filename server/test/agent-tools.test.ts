@@ -179,7 +179,7 @@ test('工具注册表：默认安全集合包含 DSH 文件/抓取与 wx-bridge 
   const groupActions = (groupsTool.parameters as { properties: { action: { enum: string[] } } }).properties.action.enum;
   assert.ok(groupActions.includes('list'));
   assert.ok(groupActions.includes('members-list'));
-  assert.ok(!groupActions.includes('search'), '群搜索应走 list/search 或 find，不能声明 sidecar 不支持的独立 search 动作');
+  assert.ok(!groupActions.includes('search'), '群搜索应走 list/search 或 find，不能声明 Native API 不支持的独立 search 动作');
   const nativeTool = all.find((tool) => tool.name === 'wx_native_protocol')!;
   const nativeDomains = (nativeTool.parameters as { properties: { domain: { enum: string[] } } }).properties.domain.enum;
   assert.deepEqual(nativeDomains, ['me', 'favorites', 'transfers', 'miniprogram', 'messages', 'account-operations']);

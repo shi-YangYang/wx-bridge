@@ -29,10 +29,10 @@ export function registerAccountRoutes(app: FastifyInstance, bridge: Bridge, loca
     let preparedAccount: Awaited<ReturnType<LocalLoginService['prepareManagedAccount']>> | undefined;
     let prepared = false;
     if (!adapter && localLogin?.managedAvailable) {
-      // 本机模式：只需要名称，为每个账号分配独立的 wx alias、端口与 sidecar
+      // 本机模式：只需要名称，为每个账号分配独立的 wx alias、端口与 Native API
       preparedAccount = await localLogin.prepareManagedAccount();
       prepared = true;
-      adapter = 'sidecar';
+      adapter = 'native-api';
       adapterConfig = { baseUrl: preparedAccount.baseUrl, apiKey: preparedAccount.apiKey };
       if (raw.profile === undefined) profile = 'balanced';
       if (raw.warmupStartedAt === undefined) warmupStartedAt = bridge.clock.now() - 3 * 86_400_000;
@@ -97,7 +97,7 @@ export function registerAccountRoutes(app: FastifyInstance, bridge: Bridge, loca
   app.post('/api/accounts/:id/disable', async (request) => {
     const { id } = request.params as { id: string };
     await localLogin?.cancel(id);
-    await localLogin?.stopManagedSidecar(id);
+    await localLogin?.stopManagedNativeApi(id);
     return { account: view(await bridge.runtime.setEnabled(id, false)) };
   });
 

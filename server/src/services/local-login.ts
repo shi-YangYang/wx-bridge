@@ -65,7 +65,7 @@ interface LoginJob {
   state: LoginState;
   cancelled: boolean;
   qrDir?: string;
-  sidecarStarted?: boolean;
+  nativeApiStarted?: boolean;
   previousAutoStart?: boolean;
 }
 
@@ -110,13 +110,13 @@ async function findFreePort(): Promise<number> {
 
 /**
  * 本机微信账号管理：
- * - 主账号：沿用 CLI 托管的主 sidecar 与 `wx-bridge login` 扫码流程。
- * - 新增账号：为每个账号分配独立 wx alias、端口与 sidecar，直接编排 `wx auth login` + sidecar 子进程；
- *   核心退出时终止自己启动的 sidecar，下次启动按本地注册表恢复。
+ * - 主账号：沿用 CLI 托管的主 Native API 与 `wx-bridge login` 扫码流程。
+ * - 新增账号：为每个账号分配独立 wx alias、端口与 Native API，直接编排 `wx auth login` + Native API 子进程；
+ *   核心退出时终止自己启动的 Native API，下次启动按本地注册表恢复。
  */
 export class LocalLoginService {
   private jobs = new Map<string, LoginJob>();
-  private sidecars = new Map<string, ChildProcess>();
+  private nativeApis = new Map<string, ChildProcess>();
   private registry = new Map<string, ManagedEntry>();
   private readonly registryFile: string;
   private readonly accountsDir: string;
@@ -135,14 +135,14 @@ export class LocalLoginService {
   }
 
   private get primaryAvailable(): boolean {
-    return Boolean(this.config.localSidecarUrl && this.config.localSidecarApiKey && existsSync(this.config.localCliEntry));
+    return Boolean(this.config.localNativeApiUrl && this.config.localNativeApiKey && existsSync(this.config.localCliEntry));
   }
 
   get managedAvailable(): boolean {
-    const { localWxBin, localAgentUrl, localAgentTokenFile, localSidecarScript, localPython, localSidecarApiKey } = this.config;
+    const { localWxBin, localAgentUrl, localAgentTokenFile, localNativeApiScript, localPython, localNativeApiKey } = this.config;
     return Boolean(
-      localWxBin && localAgentUrl && localAgentTokenFile && localSidecarScript && localPython && localSidecarApiKey
-      && existsSync(localWxBin) && existsSync(localAgentTokenFile) && existsSync(localSidecarScript),
+      localWxBin && localAgentUrl && localAgentTokenFile && localNativeApiScript && localPython && localNativeApiKey
+      && existsSync(localWxBin) && existsSync(localAgentTokenFile) && existsSync(localNativeApiScript),
     );
   }
 
@@ -179,8 +179,8 @@ export class LocalLoginService {
     const account = this.accounts.find(accountId);
     if (!account) return null;
     if (this.primaryAvailable
-      && account.adapter === 'sidecar'
-      && normalizeUrl(account.adapterConfig.baseUrl) === normalizeUrl(this.config.localSidecarUrl)) {
+      && account.adapter === 'native-api'
+      && normalizeUrl(account.adapterConfig.baseUrl) === normalizeUrl(this.config.localNativeApiUrl)) {
       return { alias: '' };
     }
     return null;
@@ -190,13 +190,13 @@ export class LocalLoginService {
     return this.localAlias(accountId) !== null;
   }
 
-  /** 停止某个托管 sidecar，但保留注册信息与消息游标；重新启用时从原 cursor 继续。 */
-  async stopManagedSidecar(accountId: string): Promise<void> {
+  /** 停止某个托管 Native API，但保留注册信息与消息游标；重新启用时从原 cursor 继续。 */
+  async stopManagedNativeApi(accountId: string): Promise<void> {
     const entry = this.registry.get(accountId);
     if (!entry) return;
-    const sidecar = this.sidecars.get(entry.alias);
-    if (!sidecar) return;
-    if (sidecar.exitCode === null) {
+    const nativeApi = this.nativeApis.get(entry.alias);
+    if (!nativeApi) return;
+    if (nativeApi.exitCode === null) {
       await new Promise<void>((resolve) => {
         let settled = false;
         const finish = () => {
@@ -207,30 +207,30 @@ export class LocalLoginService {
         };
         const timer = setTimeout(() => {
           try {
-            sidecar.kill('SIGKILL');
+            nativeApi.kill('SIGKILL');
           } catch {
             // 已退出
           }
           finish();
         }, 1500);
-        sidecar.once('exit', finish);
+        nativeApi.once('exit', finish);
         try {
-          sidecar.kill('SIGTERM');
+          nativeApi.kill('SIGTERM');
         } catch {
           finish();
         }
-        if (sidecar.exitCode !== null) finish();
+        if (nativeApi.exitCode !== null) finish();
       });
     }
-    if (this.sidecars.get(entry.alias) === sidecar) this.sidecars.delete(entry.alias);
+    if (this.nativeApis.get(entry.alias) === nativeApi) this.nativeApis.delete(entry.alias);
   }
 
   /** 当前本机模式下的账号 ID（CLI 主账号 + Web 新增的本机账号） */
   localAccountIds(): string[] {
-    const primaryUrl = normalizeUrl(this.config.localSidecarUrl);
+    const primaryUrl = normalizeUrl(this.config.localNativeApiUrl);
     const ids: string[] = [];
     for (const account of this.accounts.list()) {
-      if (account.adapter !== 'sidecar') continue;
+      if (account.adapter !== 'native-api') continue;
       if (this.registry.has(account.id) || (primaryUrl && normalizeUrl(account.adapterConfig.baseUrl) === primaryUrl)) ids.push(account.id);
     }
     return ids;
@@ -242,13 +242,13 @@ export class LocalLoginService {
     }
   }
 
-  /** 账号启用或服务启动时，仅对已登录且未登出的本机账号恢复 sidecar。 */
+  /** 账号启用或服务启动时，仅对已登录且未登出的本机账号恢复 Native API。 */
   ensureManagedRunning(accountId: string): void {
     const entry = this.registry.get(accountId);
     if (!entry) return;
     const account = this.accounts.find(accountId);
     if (!account || !account.enabled || entry.autoStart === false) return;
-    this.startManagedSidecar(entry);
+    this.startManagedNativeApi(entry);
   }
 
   async prepareManagedAccount(): Promise<PreparedLocalAccount> {
@@ -265,7 +265,7 @@ export class LocalLoginService {
       alias,
       port,
       baseUrl: `http://127.0.0.1:${port}`,
-      apiKey: this.config.localSidecarApiKey as string,
+      apiKey: this.config.localNativeApiKey as string,
       keyFile: path.join(this.accountsDir, `${alias}.key`),
       cursorFile: path.join(this.accountsDir, `${alias}.cursor`),
     };
@@ -307,15 +307,15 @@ export class LocalLoginService {
     this.jobs.delete(accountId);
     const entry = this.registry.get(accountId);
     if (!entry) return;
-    const sidecar = this.sidecars.get(entry.alias);
-    if (sidecar && sidecar.exitCode === null) {
+    const nativeApi = this.nativeApis.get(entry.alias);
+    if (nativeApi && nativeApi.exitCode === null) {
       try {
-        sidecar.kill('SIGTERM');
+        nativeApi.kill('SIGTERM');
       } catch {
         // 已退出
       }
     }
-    this.sidecars.delete(entry.alias);
+    this.nativeApis.delete(entry.alias);
     this.registry.delete(accountId);
     try {
       this.saveRegistry();
@@ -338,7 +338,7 @@ export class LocalLoginService {
   }
 
   /**
-   * 登出本机账号：通知微信退出并清除本地登录凭据，同时停止该账号由核心托管的 sidecar。
+   * 登出本机账号：通知微信退出并清除本地登录凭据，同时停止该账号由核心托管的 Native API。
    * 账号记录、消息历史与本地注册信息保留，下次可重新扫码登录。
    */
   async logoutAccount(
@@ -399,15 +399,15 @@ export class LocalLoginService {
     if (entry) {
       entry.autoStart = false;
       this.saveRegistry();
-      const sidecar = this.sidecars.get(entry.alias);
-      if (sidecar && sidecar.exitCode === null) {
+      const nativeApi = this.nativeApis.get(entry.alias);
+      if (nativeApi && nativeApi.exitCode === null) {
         try {
-          sidecar.kill('SIGTERM');
+          nativeApi.kill('SIGTERM');
         } catch {
-          // sidecar 可能已退出
+          // Native API 可能已退出
         }
       }
-      this.sidecars.delete(entry.alias);
+      this.nativeApis.delete(entry.alias);
     }
     // 远端登出/清除凭据已确认后立即冻结队列与 Agent，避免等待适配器断线的窗口里继续外发。
     this.hooks.cancelPendingOutbox?.(accountId);
@@ -429,8 +429,8 @@ export class LocalLoginService {
       account = this.accounts.list().find((item) => item.id === accountId);
       if (!account) throw notFound('account_not_found', '账号不存在');
     } else {
-      const primaryUrl = normalizeUrl(this.config.localSidecarUrl);
-      account = this.accounts.list().find((item) => this.registry.has(item.id) || (primaryUrl && item.adapter === 'sidecar' && normalizeUrl(item.adapterConfig.baseUrl) === primaryUrl));
+      const primaryUrl = normalizeUrl(this.config.localNativeApiUrl);
+      account = this.accounts.list().find((item) => this.registry.has(item.id) || (primaryUrl && item.adapter === 'native-api' && normalizeUrl(item.adapterConfig.baseUrl) === primaryUrl));
       if (!account) throw unprocessable('local_account_required', '请指定要登录的本机账号');
     }
     return { account, job: this.jobs.get(account.id) };
@@ -451,7 +451,7 @@ export class LocalLoginService {
       return this.snapshot(account.id);
     }
     if (this.registry.has(account.id)) return this.startManaged(account.id, options);
-    if (this.primaryAvailable && normalizeUrl(account.adapterConfig.baseUrl) === normalizeUrl(this.config.localSidecarUrl)) {
+    if (this.primaryAvailable && normalizeUrl(account.adapterConfig.baseUrl) === normalizeUrl(this.config.localNativeApiUrl)) {
       return this.startPrimary(account.id, options);
     }
     throw unprocessable('local_login_unavailable', '该账号不是本机账号，无法使用本机扫码登录');
@@ -631,14 +631,14 @@ export class LocalLoginService {
     }
   }
 
-  private startManagedSidecar(entry: ManagedEntry): ChildProcess | null {
-    const existing = this.sidecars.get(entry.alias);
+  private startManagedNativeApi(entry: ManagedEntry): ChildProcess | null {
+    const existing = this.nativeApis.get(entry.alias);
     if (existing && existing.exitCode === null) return existing;
     if (!this.managedAvailable) return null;
     let child: ChildProcess;
     try {
       child = spawn(this.config.localPython, [
-        this.config.localSidecarScript as string,
+        this.config.localNativeApiScript as string,
         '--wx-bin', this.config.localWxBin as string,
         '--server-url', this.config.localAgentUrl as string,
         '--token-file', this.config.localAgentTokenFile as string,
@@ -654,28 +654,28 @@ export class LocalLoginService {
         windowsHide: true,
       });
     } catch (error) {
-      this.logger.warn({ err: error instanceof Error ? error.message : String(error) }, 'failed to spawn managed sidecar');
+      this.logger.warn({ err: error instanceof Error ? error.message : String(error) }, 'failed to spawn managed Native API');
       return null;
     }
-    this.sidecars.set(entry.alias, child);
+    this.nativeApis.set(entry.alias, child);
     // 子进程日志可能包含账号标识，丢弃
     child.stdout?.resume();
     child.stderr?.resume();
     child.once('error', (error) => {
-      this.logger.warn({ err: error.message }, 'managed sidecar process error');
+      this.logger.warn({ err: error.message }, 'managed Native API process error');
     });
     child.once('exit', () => {
-      if (this.sidecars.get(entry.alias) === child) this.sidecars.delete(entry.alias);
+      if (this.nativeApis.get(entry.alias) === child) this.nativeApis.delete(entry.alias);
     });
     return child;
   }
 
-  private async waitSidecarHealthy(job: LoginJob, entry: ManagedEntry, timeoutMs = 25_000): Promise<boolean> {
+  private async waitNativeApiHealthy(job: LoginJob, entry: ManagedEntry, timeoutMs = 25_000): Promise<boolean> {
     let apiKey = '';
     try {
       apiKey = readFileSync(entry.keyFile, 'utf8').trim();
     } catch {
-      apiKey = this.config.localSidecarApiKey ?? '';
+      apiKey = this.config.localNativeApiKey ?? '';
     }
     const end = Date.now() + timeoutMs;
     while (Date.now() < end) {
@@ -687,7 +687,7 @@ export class LocalLoginService {
         });
         if (response.ok) return true;
       } catch {
-        // sidecar 尚未启动
+        // Native API 尚未启动
       }
       await new Promise((resolve) => setTimeout(resolve, 350));
     }
@@ -701,16 +701,16 @@ export class LocalLoginService {
       job.state = { ...job.state, status: 'failed', message: '账号已停用，登录后未启动本地服务，请先启用账号', authenticated: false, qrReady: false, finishedAt: Date.now() };
       return;
     }
-    const existingSidecar = this.sidecars.get(entry.alias);
-    const hadSidecar = Boolean(existingSidecar && existingSidecar.exitCode === null);
+    const existingNativeApi = this.nativeApis.get(entry.alias);
+    const hadNativeApi = Boolean(existingNativeApi && existingNativeApi.exitCode === null);
     job.previousAutoStart = entry.autoStart;
-    const child = this.startManagedSidecar(entry);
-    job.sidecarStarted = !hadSidecar && Boolean(child);
+    const child = this.startManagedNativeApi(entry);
+    job.nativeApiStarted = !hadNativeApi && Boolean(child);
     if (!child) {
       job.state = { ...job.state, status: 'failed', message: '微信登录成功，但本地服务启动失败，请重试', authenticated: false, qrReady: false, finishedAt: Date.now() };
       return;
     }
-    const healthy = await this.waitSidecarHealthy(job, entry);
+    const healthy = await this.waitNativeApiHealthy(job, entry);
     if (job.cancelled) return;
     if (healthy) {
       const previousAutoStart = entry.autoStart;
@@ -721,10 +721,10 @@ export class LocalLoginService {
         entry.autoStart = previousAutoStart;
         job.state = { ...job.state, status: 'failed', message: '微信已登录，但保存本机账号配置失败，请重试', authenticated: false, qrReady: false, finishedAt: Date.now() };
         this.logger.warn({ err: error instanceof Error ? error.message : String(error) }, 'failed to persist managed account activation');
-        await this.stopManagedSidecar(job.accountId);
+        await this.stopManagedNativeApi(job.accountId);
         return;
       }
-      // 登出或禁用后适配器可能已被移除；sidecar 就绪后重建连接，避免出现“登录成功但账号仍离线”。
+      // 登出或禁用后适配器可能已被移除；Native API 就绪后重建连接，避免出现“登录成功但账号仍离线”。
       if (this.hooks.restartAdapter) this.hooks.restartAdapter(job.accountId);
       else this.hooks.reconnectAdapter?.(job.accountId);
       const online = await this.waitManagedAccountOnline(job);
@@ -735,7 +735,7 @@ export class LocalLoginService {
       if (!online) this.logger.warn({ accountId: job.accountId, port: entry.port }, 'managed account adapter did not become online after login');
     } else {
       job.state = { ...job.state, status: 'failed', message: '微信登录成功，但本地服务启动失败，请重试', authenticated: false, qrReady: false, finishedAt: Date.now() };
-      this.logger.warn({ port: entry.port }, 'managed sidecar did not become healthy after login');
+      this.logger.warn({ port: entry.port }, 'managed Native API did not become healthy after login');
     }
   }
 
@@ -869,8 +869,8 @@ export class LocalLoginService {
       });
       if (job.child === child) job.child = null;
     }
-    if (job.sidecarStarted) {
-      await this.stopManagedSidecar(accountId ?? job.accountId);
+    if (job.nativeApiStarted) {
+      await this.stopManagedNativeApi(accountId ?? job.accountId);
       const entry = this.registry.get(job.accountId);
       if (entry && job.previousAutoStart !== undefined && entry.autoStart !== job.previousAutoStart) {
         entry.autoStart = job.previousAutoStart;
@@ -880,7 +880,7 @@ export class LocalLoginService {
           // 取消登录时尽量回滚持久状态，保留取消结果
         }
       }
-      job.sidecarStarted = false;
+      job.nativeApiStarted = false;
     }
     return this.snapshotOf(job);
   }
@@ -895,7 +895,7 @@ export class LocalLoginService {
         // 已退出
       }
     }
-    for (const child of this.sidecars.values()) {
+    for (const child of this.nativeApis.values()) {
       if (child.exitCode !== null) continue;
       try {
         child.kill('SIGTERM');
@@ -903,6 +903,6 @@ export class LocalLoginService {
         // 已退出
       }
     }
-    this.sidecars.clear();
+    this.nativeApis.clear();
   }
 }

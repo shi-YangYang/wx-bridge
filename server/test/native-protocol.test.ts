@@ -1,26 +1,26 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { FakeSidecar, createTestApp, waitFor } from './helpers.js';
+import { FakeNativeApi, createTestApp, waitFor } from './helpers.js';
 
 async function setup(extraCapabilities: Record<string, unknown> = {}) {
-  const sidecar = await FakeSidecar.start();
-  sidecar.capabilities = { ...sidecar.capabilities, ...extraCapabilities };
+  const nativeApi = await FakeNativeApi.start();
+  nativeApi.capabilities = { ...nativeApi.capabilities, ...extraCapabilities };
   const ctx = await createTestApp();
   const created = await ctx.api('POST', '/api/accounts', {
     name: '原生扩展测试',
-    adapter: 'sidecar',
-    adapterConfig: { baseUrl: sidecar.baseUrl, apiKey: 'sc-key' },
+    adapter: 'native-api',
+    adapterConfig: { baseUrl: nativeApi.baseUrl, apiKey: 'sc-key' },
     profile: 'balanced',
     warmupStartedAt: null,
   });
   assert.equal(created.statusCode, 201, created.body);
   const accountId = created.json().account.id as string;
   await waitFor(async () => (await ctx.api('GET', `/api/accounts/${accountId}`)).json().account.status === 'online');
-  return { sidecar, ctx, accountId };
+  return { nativeApi, ctx, accountId };
 }
 
 test('原生扩展协议：能力发现、只读域代理与参数/域名白名单', async () => {
-  const { sidecar, ctx, accountId } = await setup({
+  const { nativeApi, ctx, accountId } = await setup({
     nativeExtensions: {
       domains: { me: ['get', 'qr'], favorites: ['list'], transfers: ['list'], miniprogram: ['info'], messages: ['transcribe'], 'account-operations': ['get'] },
       writes: { me: ['set'] },
@@ -28,7 +28,7 @@ test('原生扩展协议：能力发现、只读域代理与参数/域名白名�
   });
   try {
     const calls: Array<{ path: string; body: any }> = [];
-    sidecar.protocolHandler = (_method, pathName, body) => {
+    nativeApi.protocolHandler = (_method, pathName, body) => {
       calls.push({ path: pathName, body });
       if (pathName === '/native/me' && body.action === 'get') return { status: 200, body: { ok: true, action: 'get', result: { nickname: '小桥', signature: '你好' } } };
       if (pathName === '/native/favorites' && body.action === 'list') return { status: 200, body: { ok: true, action: 'list', result: { items: [{ id: 'fav-1' }], nextCursor: null } } };
@@ -58,18 +58,18 @@ test('原生扩展协议：能力发现、只读域代理与参数/域名白名�
     assert.equal((await ctx.api('POST', '/api/native/me/GET_BAD', { accountId })).statusCode, 400);
     assert.equal((await ctx.api('POST', '/api/native/me/get', { accountId, payload: [] })).statusCode, 400);
   } finally {
-    await sidecar.close();
+    await nativeApi.close();
     await ctx.close();
   }
 });
 
 test('原生扩展协议：写动作审计/幂等重放，未知结果不盲重试', async () => {
-  const { sidecar, ctx, accountId } = await setup();
+  const { nativeApi, ctx, accountId } = await setup();
   try {
     let removeCalls = 0;
     let setCalls = 0;
     let addTextCalls = 0;
-    sidecar.protocolHandler = (_method, pathName, body) => {
+    nativeApi.protocolHandler = (_method, pathName, body) => {
       if (pathName === '/native/favorites' && body.action === 'add-text') {
         addTextCalls += 1;
         return { status: 200, body: { ok: true, action: 'add-text', result: { state: 'completed', text: body.payload.text } } };
@@ -115,7 +115,7 @@ test('原生扩展协议：写动作审计/幂等重放，未知结果不盲重�
     assert.equal(retry.json().error.details.status, 'unknown');
     assert.equal(setCalls, 1);
 
-    // 新协议写动作：收藏文本按幂等键复用响应，不重复请求 sidecar
+    // 新协议写动作：收藏文本按幂等键复用响应，不重复请求 Native API
     const added = await ctx.api('POST', '/api/native/favorites/add-text', {
       accountId, payload: { text: '收藏一段文字' }, idempotencyKey: 'native-add-1',
     });
@@ -128,7 +128,7 @@ test('原生扩展协议：写动作审计/幂等重放，未知结果不盲重�
     assert.equal(addedReplay.json().replayed, true);
     assert.equal(addTextCalls, 1);
 
-    // 新协议写动作：翻译超时返回 unknown，幂等重放不重复调用 sidecar
+    // 新协议写动作：翻译超时返回 unknown，幂等重放不重复调用 Native API
     const translated = await ctx.api('POST', '/api/native/messages/translate', {
       accountId, payload: { id: 'msg-1', to: 'en' }, idempotencyKey: 'native-tr-1',
     });
@@ -147,7 +147,7 @@ test('原生扩展协议：写动作审计/幂等重放，未知结果不盲重�
     assert.equal(rows.some((row: any) => row.domain === 'native/favorites' && row.action === 'add-text' && row.status === 'completed'), true);
     assert.equal(rows.some((row: any) => row.domain === 'native/messages' && row.action === 'translate' && row.status === 'unknown'), true);
   } finally {
-    await sidecar.close();
+    await nativeApi.close();
     await ctx.close();
   }
 });

@@ -5,11 +5,11 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { test } from 'node:test';
-import { FakeSidecar, createMockAccount, createTestApp, enableAutoReplyConversations, waitFor } from './helpers.js';
+import { FakeNativeApi, createMockAccount, createTestApp, enableAutoReplyConversations, waitFor } from './helpers.js';
 
 const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x76, 0x69, 0x73, 0x69, 0x6f, 0x6e]);
 
-test('入站图片自动触发 Agent：sidecar 下载附件并以 image_url 发给多模态 Provider（含请求头模板）', async () => {
+test('入站图片自动触发 Agent：Native API 下载附件并以 image_url 发给多模态 Provider（含请求头模板）', async () => {
   const requests: Array<{ headers: Record<string, string | string[] | undefined>; body: any }> = [];
   const llm = createServer((request, response) => {
     let raw = '';
@@ -25,7 +25,7 @@ test('入站图片自动触发 Agent：sidecar 下载附件并以 image_url 发�
   });
   await new Promise<void>((resolve) => llm.listen(0, '127.0.0.1', () => resolve()));
   const llmPort = (llm.address() as AddressInfo).port;
-  const sidecar = await FakeSidecar.start();
+  const nativeApi = await FakeNativeApi.start();
   const ctx = await createTestApp({
     overrides: {
       agentEnabled: true,
@@ -42,9 +42,9 @@ test('入站图片自动触发 Agent：sidecar 下载附件并以 image_url 发�
   });
   try {
     const created = await ctx.api('POST', '/api/accounts', {
-      name: '视觉侧车',
-      adapter: 'sidecar',
-      adapterConfig: { baseUrl: `${sidecar.baseUrl}/`, apiKey: 'sc-secret-key' },
+      name: '视觉Native API',
+      adapter: 'native-api',
+      adapterConfig: { baseUrl: `${nativeApi.baseUrl}/`, apiKey: 'sc-secret-key' },
       profile: 'balanced',
       warmupStartedAt: null,
     });
@@ -55,7 +55,7 @@ test('入站图片自动触发 Agent：sidecar 下载附件并以 image_url 发�
       return current.json().account.status === 'online';
     });
     enableAutoReplyConversations(ctx, account.id, 'wxid_img_in');
-    sidecar.emit('message', {
+    nativeApi.emit('message', {
       conversationId: 'wxid_img_in',
       conversationName: '朋友',
       conversationType: 'private',
@@ -71,8 +71,8 @@ test('入站图片自动触发 Agent：sidecar 下载附件并以 image_url 发�
         .get() as { status?: string; session_id?: string } | undefined;
       return run?.status === 'completed';
     }, 4000);
-    const mediaRequest = sidecar.requests.find((request) => request.method === 'POST' && request.path === '/media');
-    assert.ok(mediaRequest, 'inbound image should be fetched through sidecar /media');
+    const mediaRequest = nativeApi.requests.find((request) => request.method === 'POST' && request.path === '/media');
+    assert.ok(mediaRequest, 'inbound image should be fetched through nativeApi /media');
     assert.equal(mediaRequest.json.conversationId, 'wxid_img_in');
     assert.equal(mediaRequest.json.messageId, 'sc_img_1');
 
@@ -100,7 +100,7 @@ test('入站图片自动触发 Agent：sidecar 下载附件并以 image_url 发�
     assert.equal(outbox.kind, 'text');
     assert.equal(outbox.content, '这是一张测试图片');
   } finally {
-    await sidecar.close();
+    await nativeApi.close();
     await ctx.close();
     await new Promise<void>((resolve) => llm.close(() => resolve()));
   }
@@ -136,7 +136,7 @@ test('Agent 管理 API：imageMessageIds 支持本地图片附件，Mock Provide
   }
 });
 
-test('入站文件自动触发 Agent：sidecar 下载到 inbox，模型收到附件路径说明', async () => {
+test('入站文件自动触发 Agent：Native API 下载到 inbox，模型收到附件路径说明', async () => {
   const requests: Array<{ body: any }> = [];
   const llm = createServer((request, response) => {
     let raw = '';
@@ -150,9 +150,9 @@ test('入站文件自动触发 Agent：sidecar 下载到 inbox，模型收到附
   });
   await new Promise<void>((resolve) => llm.listen(0, '127.0.0.1', () => resolve()));
   const llmPort = (llm.address() as AddressInfo).port;
-  const fileBytes = Buffer.from('hello from sidecar');
-  const sidecar = await FakeSidecar.start();
-  sidecar.mediaHandler = () => ({
+  const fileBytes = Buffer.from('hello from nativeApi');
+  const nativeApi = await FakeNativeApi.start();
+  nativeApi.mediaHandler = () => ({
     status: 200,
     body: {
       ok: true,
@@ -176,9 +176,9 @@ test('入站文件自动触发 Agent：sidecar 下载到 inbox，模型收到附
   });
   try {
     const created = await ctx.api('POST', '/api/accounts', {
-      name: '文件侧车',
-      adapter: 'sidecar',
-      adapterConfig: { baseUrl: `${sidecar.baseUrl}/`, apiKey: 'sc-secret-key' },
+      name: '文件Native API',
+      adapter: 'native-api',
+      adapterConfig: { baseUrl: `${nativeApi.baseUrl}/`, apiKey: 'sc-secret-key' },
       profile: 'balanced',
       warmupStartedAt: null,
     });
@@ -186,7 +186,7 @@ test('入站文件自动触发 Agent：sidecar 下载到 inbox，模型收到附
     const account = created.json().account;
     await waitFor(async () => (await ctx.api('GET', `/api/accounts/${account.id}`)).json().account.status === 'online');
     enableAutoReplyConversations(ctx, account.id, 'wxid_file_in');
-    sidecar.emit('message', {
+    nativeApi.emit('message', {
       conversationId: 'wxid_file_in',
       conversationName: '朋友',
       conversationType: 'private',
@@ -206,7 +206,7 @@ test('入站文件自动触发 Agent：sidecar 下载到 inbox，模型收到附
       .get() as { id: string };
     const saved = path.join(ctx.config.agentWorkspace, 'inbox', `${message.id}.txt`);
     assert.equal(existsSync(saved), true);
-    assert.equal(readFileSync(saved, 'utf8'), 'hello from sidecar');
+    assert.equal(readFileSync(saved, 'utf8'), 'hello from nativeApi');
     const userMessage = [...(requests[0].body.messages as Array<{ role: string; content: unknown }>)].reverse()
       .find((item) => item.role === 'user');
     assert.equal(typeof userMessage?.content, 'string');
@@ -214,7 +214,7 @@ test('入站文件自动触发 Agent：sidecar 下载到 inbox，模型收到附
     assert.match(String(userMessage?.content), /note\.txt/);
     assert.match(String(userMessage?.content), /已保存到 inbox\//);
   } finally {
-    await sidecar.close();
+    await nativeApi.close();
     await ctx.close();
     await new Promise<void>((resolve) => llm.close(() => resolve()));
   }

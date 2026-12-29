@@ -255,7 +255,7 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
       if (!downloaded) {
         if (!message.externalId) throw new Error('该消息没有可下载的外部消息 ID');
         const adapter = deps.adapters.get(context.account.adapter);
-        if (typeof adapter.fetchMedia !== 'function') throw new Error('当前适配器不支持媒体下载（仅 sidecar）');
+        if (typeof adapter.fetchMedia !== 'function') throw new Error('当前适配器不支持媒体下载（仅 Native API）');
         downloaded = await adapter.fetchMedia(context.account, {
           conversationId: message.conversationId,
           messageId: message.externalId,
@@ -456,7 +456,7 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
     source: 'wx-bridge',
     async execute(args: JsonObject, context: AgentToolContext): Promise<string> {
       const adapter = deps.adapters.get(context.account.adapter);
-      if (typeof adapter.listStickers !== 'function') throw new Error('当前适配器不支持表情包列表（仅 sidecar）');
+      if (typeof adapter.listStickers !== 'function') throw new Error('当前适配器不支持表情包列表（仅 Native API）');
       const result = await adapter.listStickers(context.account);
       const limit = Math.min(200, Math.max(1, Math.floor(toolArgNumber(args, 'limit', 50) ?? 50)));
       return json({ items: result.items.slice(0, limit), total: result.items.length });
@@ -559,7 +559,7 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
       const conversationId = (toolArgString(args, 'conversation_id', false) || context.conversationId).trim();
       if (!conversationId) throw new Error('conversation_id 不能为空');
       const adapter = deps.adapters.get(context.account.adapter);
-      if (typeof adapter.chatAction !== 'function') throw new Error('当前适配器不支持会话状态操作（仅 sidecar）');
+      if (typeof adapter.chatAction !== 'function') throw new Error('当前适配器不支持会话状态操作（仅 Native API）');
       const result = await adapter.chatAction(context.account, { conversationId, action: 'get' });
       return json({ conversation_id: conversationId, chat: result.chat ?? {} });
     },
@@ -585,7 +585,7 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
       const conversationId = (toolArgString(args, 'conversation_id', false) || context.conversationId).trim();
       if (!conversationId) throw new Error('conversation_id 不能为空');
       const adapter = deps.adapters.get(context.account.adapter);
-      if (typeof adapter.chatAction !== 'function') throw new Error('当前适配器不支持会话状态操作（仅 sidecar）');
+      if (typeof adapter.chatAction !== 'function') throw new Error('当前适配器不支持会话状态操作（仅 Native API）');
       const result = await adapter.chatAction(context.account, { conversationId, action });
       return json({ conversation_id: conversationId, ...result });
     },
@@ -607,7 +607,7 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
       if (!conversationId) throw new Error('conversation_id 不能为空');
       const limit = Math.min(200, Math.max(1, Math.floor(toolArgNumber(args, 'limit', 100) ?? 100)));
       const adapter = deps.adapters.get(context.account.adapter);
-      if (typeof adapter.groupMembers !== 'function') throw new Error('当前适配器不支持群成员读取（仅 sidecar）');
+      if (typeof adapter.groupMembers !== 'function') throw new Error('当前适配器不支持群成员读取（仅 Native API）');
       const result = await adapter.groupMembers(context.account, { conversationId, limit });
       return json({ conversation_id: conversationId, items: result.items });
     },
@@ -631,7 +631,7 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
       if (!message.isSelf && message.direction !== 'out') throw new Error('只能撤回自己发送的消息');
       if (!message.externalId) throw new Error('该消息缺少外部消息 ID，无法撤回');
       const adapter = deps.adapters.get(context.account.adapter);
-      if (typeof adapter.recallMessage !== 'function') throw new Error('当前适配器不支持消息撤回（仅 sidecar）');
+      if (typeof adapter.recallMessage !== 'function') throw new Error('当前适配器不支持消息撤回（仅 Native API）');
       const result = await adapter.recallMessage(context.account, { conversationId: message.conversationId, messageId: message.externalId });
       return json({ ...result, local_message_id: messageId });
     },

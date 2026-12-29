@@ -115,7 +115,7 @@ function OverviewContent({ accountId }: { accountId: string }) {
             type="info"
             showIcon
             style={{ borderRadius: 12 }}
-            message={account.riskReason === 'session_expired' ? '微信会话已失效，请重新登录 sidecar；上线后队列会自动继续。' : '账号当前离线，适配器尚未连接。队列中的消息会等待上线后发送。'}
+            message={account.riskReason === 'session_expired' ? '微信会话已失效，请重新登录 Native API；上线后队列会自动继续。' : '账号当前离线，适配器尚未连接。队列中的消息会等待上线后发送。'}
             action={
               <Link to="/accounts">
                 <BeButton size="small">查看账号</BeButton>

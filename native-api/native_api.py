@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-wx-bridge Sidecar Protocol v1 适配器：wx-bridge 原生内核 原生协议（MIT，Rust）。
+wx-bridge Native API Protocol v1 适配器：wx-bridge 原生内核 原生协议（MIT，Rust）。
 
 wx-bridge 原生内核 的 `wx` CLI/daemon 负责真实微信协议；本进程只把它的 CLI JSON 流
-翻译成 wx-bridge Sidecar Protocol v1：
+翻译成 wx-bridge Native API Protocol v1：
 
-    python3 native_core_sidecar.py \\
+    python3 native_api.py \\
       --wx-bin /path/to/wx --account wxbridge \\
       --server-url http://127.0.0.1:18990 --token-file /path/to/wx-bridge-native.token \\
       --port 8791 --api-key "<SIDE CAR KEY>"
@@ -69,7 +69,7 @@ SOCIAL_EVENT_KINDS = set(SOCIAL_CAPABILITIES["events"])
 SOCIAL_PATHS = ("/contacts", "/contact-labels", "/friend-requests", "/moments", "/groups")
 NATIVE_PATHS = ("/native/me", "/native/favorites", "/native/transfers", "/native/miniprogram", "/native/messages", "/native/account-operations")
 
-# wx-bridge 原生内核 message.type -> Sidecar message.kind
+# wx-bridge 原生内核 message.type -> Native API message.kind
 MESSAGE_TYPE_KIND = {
     1: "text",
     3: "image",
@@ -83,7 +83,7 @@ MESSAGE_TYPE_KIND = {
 
 
 def stderr_log(*parts) -> None:
-    print("[wx-bridge-native-sidecar]", *parts, file=sys.stderr, flush=True)
+    print("[wx-bridge-native-api]", *parts, file=sys.stderr, flush=True)
 
 
 def format_sse(event: str, data: dict) -> str:
@@ -125,7 +125,7 @@ class EventHub:
                     pass
 
 
-class SidecarSendError(Exception):
+class NativeApiSendError(Exception):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
@@ -198,7 +198,7 @@ def _normalize_cli_error(code: str, message: str) -> tuple[str, str]:
 
 
 def classify_error(code: str, message: str) -> str:
-    """把 wx 错误码/文案映射到 Sidecar Protocol v1 的错误分类。"""
+    """把 wx 错误码/文案映射到 Native API Protocol v1 的错误分类。"""
     raw = "{} {}".format(code or "", message or "")
     lower = raw.lower()
     if any(
@@ -428,7 +428,7 @@ def convert_message(
     sender_name: str = "",
     own_wxid: str = "",
 ) -> dict:
-    """把 wx-bridge Native Core 的 stored message 转为 Sidecar message 事件。"""
+    """把 wx-bridge Native Core 的 stored message 转为 Native API message 事件。"""
     thread_id = str(message.get("threadId") or message.get("peerId") or "").strip()
     conversation_type = "group" if thread_id.endswith("@chatroom") else "private"
     sender_id = str(message.get("senderId") or thread_id)
@@ -503,7 +503,7 @@ def convert_message(
         meta["recall"] = recall_meta
     mentions = message.get("mentions")
     mentions = mentions if isinstance(mentions, dict) else {}
-    # wx-bridge 原生内核 用 mentions.self 表示是否 @ 了账号本人。Sidecar Protocol v1
+    # wx-bridge 原生内核 用 mentions.self 表示是否 @ 了账号本人。Native API Protocol v1
     # 约定群聊正文保留 @昵称；若正文没有展开 @ 文本，则补上，保证核心的群聊
     # @ 提及判定与规则引擎能工作。只对 mentions.self=true 的消息这样做。
     if (
@@ -854,7 +854,7 @@ class NativeCoreDriver:
         os.replace(temp, self.cursor_file)
 
     def _newest_event_cursor(self):
-        """首次启动时以当前最新事件为起点，之后只由本 sidecar 提交已消费游标。"""
+        """首次启动时以当前最新事件为起点，之后只由本 Native API 提交已消费游标。"""
         try:
             payload, _ = self._run_json(["events", "list", "--limit", "1"], timeout=min(10.0, self.command_timeout))
         except Exception:
@@ -1038,7 +1038,7 @@ class NativeCoreDriver:
         state = str(payload.get("state") or "").lower()
         if payload.get("errorCode") or state in ("failed", "rejected", "cancelled", "canceled"):
             message = str(payload.get("errorCode") or payload.get("error") or "wx {}失败（state={}）".format(action, state or "未知"))
-            raise SidecarSendError(classify_error(str(payload.get("errorCode") or ""), message), message)
+            raise NativeApiSendError(classify_error(str(payload.get("errorCode") or ""), message), message)
 
     def send(
         self,
@@ -1055,14 +1055,14 @@ class NativeCoreDriver:
         options = options if isinstance(options, dict) else {}
         if kind == "sticker":
             if not sticker_id:
-                raise SidecarSendError("invalid", "stickerId 不能为空")
+                raise NativeApiSendError("invalid", "stickerId 不能为空")
             args = ["stickers", "send", "--to", conversation_id, str(sticker_id)]
             if sticker_pack:
                 args += ["--pack", str(sticker_pack)]
             args += ["--wait", "30"]
         elif kind == "text":
             if not content:
-                raise SidecarSendError("invalid", "content 不能为空")
+                raise NativeApiSendError("invalid", "content 不能为空")
             args = ["messages", "send", conversation_id, "--text", content]
             quote_message_id = options.get("quoteMessageId")
             quote_server_id = options.get("quoteServerId")
@@ -1085,24 +1085,24 @@ class NativeCoreDriver:
                 args += ["--mention-all"]
         elif kind in ("image", "file", "voice", "video"):
             if not media_path:
-                raise SidecarSendError("invalid", "mediaPath 不能为空")
+                raise NativeApiSendError("invalid", "mediaPath 不能为空")
             if not os.path.isfile(media_path):
-                raise SidecarSendError("invalid", "媒体文件不存在")
+                raise NativeApiSendError("invalid", "媒体文件不存在")
             flag = {"image": "--image", "file": "--file", "voice": "--voice", "video": "--video"}[kind]
             args = ["messages", "send", conversation_id, flag, media_path]
         else:
-            raise SidecarSendError("unsupported", "仅支持发送 text / sticker / image / file / voice / video 消息")
+            raise NativeApiSendError("unsupported", "仅支持发送 text / sticker / image / file / voice / video 消息")
         if request_id:
             args += ["--idempotency-key", str(request_id)[:200]]
         try:
             timeout = min(45.0, max(self.command_timeout, 30.0)) if kind in ("sticker", "image", "file", "voice", "video") else min(12.0, self.command_timeout)
             payload, _ = self._run_json(args, timeout=timeout)
         except CliFailure as exc:
-            raise SidecarSendError(classify_error(exc.code, exc.message), exc.message)
+            raise NativeApiSendError(classify_error(exc.code, exc.message), exc.message)
         self._raise_for_failed_payload(payload, "发送")
         message_id = payload.get("serverId") or payload.get("id") or payload.get("localMessageId") or payload.get("messageId")
         if not message_id:
-            raise SidecarSendError("transient", "wx 已返回但缺少可用的消息 ID")
+            raise NativeApiSendError("transient", "wx 已返回但缺少可用的消息 ID")
         return {"messageId": str(message_id)}
 
     def list_stickers(self) -> dict:
@@ -1110,7 +1110,7 @@ class NativeCoreDriver:
         try:
             payload, _ = self._run_json(["stickers", "list"], timeout=min(20.0, max(self.command_timeout, 15.0)))
         except CliFailure as exc:
-            raise SidecarSendError(classify_error(exc.code, exc.message), exc.message)
+            raise NativeApiSendError(classify_error(exc.code, exc.message), exc.message)
         items = []
         for item in payload.get("items") or []:
             if not isinstance(item, dict):
@@ -1130,7 +1130,7 @@ class NativeCoreDriver:
         """把已保存表情转为展示用 PNG（不保存新表情、不发送）。"""
         sticker_id = str(sticker_id or "").strip()
         if not sticker_id:
-            raise SidecarSendError("invalid", "stickerId 不能为空")
+            raise NativeApiSendError("invalid", "stickerId 不能为空")
         with tempfile.TemporaryDirectory(prefix="wxbridge-sticker-preview-") as tmp_dir:
             output = os.path.join(tmp_dir, "preview.png")
             payload = None
@@ -1145,16 +1145,16 @@ class NativeCoreDriver:
                     if attempt < 4 and ("preview unavailable" in lowered or "download it first" in lowered):
                         time.sleep(0.8 + attempt * 0.8)
                         continue
-                    raise SidecarSendError(classify_error(exc.code, message), message)
+                    raise NativeApiSendError(classify_error(exc.code, message), message)
             if payload is None:
-                raise SidecarSendError("transient", "wx 表情预览未返回结果")
+                raise NativeApiSendError("transient", "wx 表情预览未返回结果")
             self._raise_for_failed_payload(payload, "表情预览")
             saved = str(payload.get("output") or output)
             if not os.path.isfile(saved):
-                raise SidecarSendError("transient", "wx 表情预览未产生输出文件")
+                raise NativeApiSendError("transient", "wx 表情预览未产生输出文件")
             size = os.path.getsize(saved)
             if size <= 0 or size > 10 * 1024 * 1024:
-                raise SidecarSendError("invalid", "表情预览文件大小异常")
+                raise NativeApiSendError("invalid", "表情预览文件大小异常")
             with open(saved, "rb") as fh:
                 data = fh.read()
             return {
@@ -1177,9 +1177,9 @@ class NativeCoreDriver:
         action = str(action or "").strip().lower()
         conversation_id = str(conversation_id or "").strip()
         if not conversation_id:
-            raise SidecarSendError("invalid", "conversationId 不能为空")
+            raise NativeApiSendError("invalid", "conversationId 不能为空")
         if action not in ("get", "read", "unread", "mute", "unmute", "pin", "unpin"):
-            raise SidecarSendError("invalid", "不支持的会话操作")
+            raise NativeApiSendError("invalid", "不支持的会话操作")
         try:
             if action == "get":
                 payload, _ = self._run_json(["chats", "get", conversation_id], timeout=min(20.0, max(self.command_timeout, 15.0)))
@@ -1189,7 +1189,7 @@ class NativeCoreDriver:
                 chat, _ = self._run_json(["chats", "get", conversation_id], timeout=min(20.0, max(self.command_timeout, 15.0)))
                 version = str(chat.get("readStateVersion") or "").strip()
                 if not version:
-                    raise SidecarSendError("transient", "wx 未返回会话 readStateVersion")
+                    raise NativeApiSendError("transient", "wx 未返回会话 readStateVersion")
                 args += ["--expected-version", version]
             elif action in ("mute", "unmute", "pin", "unpin"):
                 args += ["--wait", "15"]
@@ -1197,20 +1197,20 @@ class NativeCoreDriver:
             self._raise_for_failed_payload(payload, "会话状态变更")
             return {"action": action, "result": payload}
         except CliFailure as exc:
-            raise SidecarSendError(classify_error(exc.code, exc.message), exc.message)
+            raise NativeApiSendError(classify_error(exc.code, exc.message), exc.message)
 
     def group_members(self, conversation_id: str, limit: int = 100) -> dict:
         conversation_id = str(conversation_id or "").strip()
         if not conversation_id:
-            raise SidecarSendError("invalid", "conversationId 不能为空")
+            raise NativeApiSendError("invalid", "conversationId 不能为空")
         try:
             limit = max(1, min(200, int(limit)))
         except (TypeError, ValueError):
-            raise SidecarSendError("invalid", "limit 必须是整数")
+            raise NativeApiSendError("invalid", "limit 必须是整数")
         try:
             payload, _ = self._run_json(["groups", "members", "list", conversation_id, "--limit", str(limit)], timeout=min(25.0, max(self.command_timeout, 15.0)))
         except CliFailure as exc:
-            raise SidecarSendError(classify_error(exc.code, exc.message), exc.message)
+            raise NativeApiSendError(classify_error(exc.code, exc.message), exc.message)
         items = []
         for item in (payload.get("items") or [])[:limit]:
             if not isinstance(item, dict):
@@ -1228,45 +1228,45 @@ class NativeCoreDriver:
         conversation_id = str(conversation_id or "").strip()
         message_id = str(message_id or "").strip()
         if not conversation_id or not message_id:
-            raise SidecarSendError("invalid", "conversationId 与 messageId 不能为空")
+            raise NativeApiSendError("invalid", "conversationId 与 messageId 不能为空")
         try:
             message, _ = self._run_json(["messages", "get", conversation_id, message_id], timeout=min(20.0, max(self.command_timeout, 15.0)))
             server_id = str(message.get("serverId") or "").strip()
             if not server_id:
-                raise SidecarSendError("invalid", "wx 消息缺少 serverId，无法撤回")
+                raise NativeApiSendError("invalid", "wx 消息缺少 serverId，无法撤回")
             payload, _ = self._run_json(["messages", "recall", message_id, "--server-id", server_id, "--wait", "15"], timeout=min(35.0, max(self.command_timeout, 20.0)))
         except CliFailure as exc:
-            raise SidecarSendError(classify_error(exc.code, exc.message), exc.message)
+            raise NativeApiSendError(classify_error(exc.code, exc.message), exc.message)
         self._raise_for_failed_payload(payload, "撤回")
         return {"recalled": True, "messageId": message_id, "state": str(payload.get("state") or "completed")}
 
     def fetch_media(self, conversation_id: str, message_id: str, max_bytes: int = 25 * 1024 * 1024) -> dict:
         """下载一条消息的附件并返回 Base64；临时文件在返回前删除，不保留原聊天附件。"""
         if not conversation_id or not message_id:
-            raise SidecarSendError("invalid", "conversationId 与 messageId 不能为空")
+            raise NativeApiSendError("invalid", "conversationId 与 messageId 不能为空")
         try:
             max_bytes = int(max_bytes)
         except (TypeError, ValueError):
-            raise SidecarSendError("invalid", "maxBytes 必须是整数")
+            raise NativeApiSendError("invalid", "maxBytes 必须是整数")
         if max_bytes <= 0:
-            raise SidecarSendError("invalid", "maxBytes 必须大于 0")
+            raise NativeApiSendError("invalid", "maxBytes 必须大于 0")
         with tempfile.TemporaryDirectory(prefix="wxbridge-media-") as tmp_dir:
             target = os.path.join(tmp_dir, "attachment")
             args = ["messages", "media", conversation_id, message_id, "--output", target, "--wait", "20"]
             try:
                 payload, _ = self._run_json(args, timeout=min(45.0, max(self.command_timeout, 30.0)))
             except CliFailure as exc:
-                raise SidecarSendError(classify_error(exc.code, exc.message), exc.message)
+                raise NativeApiSendError(classify_error(exc.code, exc.message), exc.message)
             state = str(payload.get("state") or "").lower()
             if payload.get("errorCode") or state in ("failed", "rejected", "cancelled", "canceled"):
                 message = str(payload.get("errorCode") or payload.get("error") or "wx 媒体下载失败（state={}）".format(state or "未知"))
-                raise SidecarSendError(classify_error(str(payload.get("errorCode") or ""), message), message)
+                raise NativeApiSendError(classify_error(str(payload.get("errorCode") or ""), message), message)
             saved = str(payload.get("output") or target)
             if not os.path.isfile(saved):
-                raise SidecarSendError("transient", "wx 媒体下载未产生输出文件")
+                raise NativeApiSendError("transient", "wx 媒体下载未产生输出文件")
             size = os.path.getsize(saved)
             if size > max_bytes:
-                raise SidecarSendError("invalid", "媒体文件超过上限 {} 字节".format(max_bytes))
+                raise NativeApiSendError("invalid", "媒体文件超过上限 {} 字节".format(max_bytes))
             with open(saved, "rb") as fh:
                 data = fh.read()
             return {
@@ -1282,9 +1282,9 @@ class NativeCoreDriver:
         kind = str(kind or "contact")
         target = str(target or "").strip()
         if kind not in ("self", "contact", "group"):
-            raise SidecarSendError("invalid", "kind 仅支持 self / contact / group")
+            raise NativeApiSendError("invalid", "kind 仅支持 self / contact / group")
         if kind != "self" and not target:
-            raise SidecarSendError("invalid", "target 不能为空")
+            raise NativeApiSendError("invalid", "target 不能为空")
         with tempfile.TemporaryDirectory(prefix="wxbridge-avatar-") as tmp_dir:
             output = os.path.join(tmp_dir, "avatar")
             if kind == "self":
@@ -1298,14 +1298,14 @@ class NativeCoreDriver:
                 payload, _ = self._run_json(base_args, timeout=min(35.0, max(self.command_timeout, 20.0)))
             except CliFailure as exc:
                 if kind == "self":
-                    raise SidecarSendError(classify_error(exc.code, exc.message), exc.message)
+                    raise NativeApiSendError(classify_error(exc.code, exc.message), exc.message)
                 # 本地头像未缓存时 wx CLI 可能返回 media_not_cached（部分版本归为 unknown）；
                 # 对联系人/群统一尝试一次刷新，再由下方轮询重试读取。
                 refresh_args = ["contacts", "avatar", target, "--output", output, "--refresh", "--wait", "20"]
                 try:
                     self._run_json(refresh_args, timeout=min(40.0, max(self.command_timeout, 25.0)))
                 except CliFailure as refresh_exc:
-                    raise SidecarSendError(classify_error(exc.code, exc.message), exc.message)
+                    raise NativeApiSendError(classify_error(exc.code, exc.message), exc.message)
                 used_refresh = True
                 if not os.path.isfile(output):
                     # 刷新任务返回成功后，daemon 写入本地缓存可能滞后；短暂轮询重试。
@@ -1317,12 +1317,12 @@ class NativeCoreDriver:
                         except CliFailure as retry_exc:
                             if attempt < 3:
                                 continue
-                            raise SidecarSendError(classify_error(retry_exc.code, retry_exc.message), retry_exc.message)
+                            raise NativeApiSendError(classify_error(retry_exc.code, retry_exc.message), retry_exc.message)
             if payload is not None:
                 state = str(payload.get("state") or "").lower()
                 if payload.get("errorCode") or state in ("failed", "rejected", "cancelled", "canceled"):
                     message = str(payload.get("errorCode") or payload.get("error") or "wx 头像获取失败（state={}）".format(state or "未知"))
-                    raise SidecarSendError(classify_error(str(payload.get("errorCode") or ""), message), message)
+                    raise NativeApiSendError(classify_error(str(payload.get("errorCode") or ""), message), message)
                 saved = str(payload.get("output") or output)
             else:
                 saved = output
@@ -1330,10 +1330,10 @@ class NativeCoreDriver:
                 if used_refresh and os.path.isfile(output):
                     saved = output
                 else:
-                    raise SidecarSendError("transient", "wx 头像获取未产生输出文件")
+                    raise NativeApiSendError("transient", "wx 头像获取未产生输出文件")
             size = os.path.getsize(saved)
             if size <= 0 or size > 10 * 1024 * 1024:
-                raise SidecarSendError("invalid", "头像文件大小异常")
+                raise NativeApiSendError("invalid", "头像文件大小异常")
             with open(saved, "rb") as fh:
                 data = fh.read()
             if data.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -1357,7 +1357,7 @@ class NativeCoreDriver:
 # --------------------------------------------------------------------------- #
 
 
-class SidecarApp:
+class NativeApiApp:
     def __init__(self, driver, api_key: str = "", host: str = "127.0.0.1", port: int = 8791) -> None:
         self.driver = driver
         self.hub = driver.hub
@@ -1446,7 +1446,7 @@ class SidecarApp:
                     try:
                         result = app.driver.list_stickers()
                         self._send_json(200, {"ok": True, **(result or {})})
-                    except SidecarSendError as exc:
+                    except NativeApiSendError as exc:
                         self._send_json(200, {"ok": False, "error": {"code": exc.code, "message": exc.message}})
                     except Exception as exc:
                         self._send_json(200, {"ok": False, "error": {"code": "transient", "message": str(exc)}})
@@ -1504,7 +1504,7 @@ class SidecarApp:
                         else:
                             result = execute_social(app.driver, domain, action, payload)
                         self._send_json(200, {"ok": True, "action": action, "result": result})
-                    except (SocialActionError, SidecarSendError, CliFailure) as exc:
+                    except (SocialActionError, NativeApiSendError, CliFailure) as exc:
                         self._send_json(200, {"ok": False, "error": {"code": exc.code, "message": exc.message}})
                     except Exception as exc:
                         self._send_json(200, {"ok": False, "error": {"code": "transient", "message": str(exc)}})
@@ -1517,7 +1517,7 @@ class SidecarApp:
                     try:
                         preview = app.driver.preview_sticker(sticker_id)
                         self._send_json(200, {"ok": True, "preview": preview})
-                    except SidecarSendError as exc:
+                    except NativeApiSendError as exc:
                         self._send_json(200, {"ok": False, "error": {"code": exc.code, "message": exc.message}})
                     except Exception as exc:
                         self._send_json(200, {"ok": False, "error": {"code": "transient", "message": str(exc)}})
@@ -1529,7 +1529,7 @@ class SidecarApp:
                     try:
                         result = app.driver.chat_action(str(body.get("conversationId") or ""), str(body.get("action") or "get"))
                         self._send_json(200, {"ok": True, **(result or {})})
-                    except SidecarSendError as exc:
+                    except NativeApiSendError as exc:
                         self._send_json(200, {"ok": False, "error": {"code": exc.code, "message": exc.message}})
                     except Exception as exc:
                         self._send_json(200, {"ok": False, "error": {"code": "transient", "message": str(exc)}})
@@ -1541,7 +1541,7 @@ class SidecarApp:
                     try:
                         result = app.driver.group_members(str(body.get("conversationId") or ""), body.get("limit", 100))
                         self._send_json(200, {"ok": True, **(result or {})})
-                    except SidecarSendError as exc:
+                    except NativeApiSendError as exc:
                         self._send_json(200, {"ok": False, "error": {"code": exc.code, "message": exc.message}})
                     except Exception as exc:
                         self._send_json(200, {"ok": False, "error": {"code": "transient", "message": str(exc)}})
@@ -1553,7 +1553,7 @@ class SidecarApp:
                     try:
                         result = app.driver.recall_message(str(body.get("conversationId") or ""), str(body.get("messageId") or ""))
                         self._send_json(200, {"ok": True, **(result or {})})
-                    except SidecarSendError as exc:
+                    except NativeApiSendError as exc:
                         self._send_json(200, {"ok": False, "error": {"code": exc.code, "message": exc.message}})
                     except Exception as exc:
                         self._send_json(200, {"ok": False, "error": {"code": "transient", "message": str(exc)}})
@@ -1570,7 +1570,7 @@ class SidecarApp:
                     try:
                         media = app.driver.fetch_media(conversation_id, message_id, body.get("maxBytes", 25 * 1024 * 1024))
                         self._send_json(200, {"ok": True, "media": media})
-                    except SidecarSendError as exc:
+                    except NativeApiSendError as exc:
                         self._send_json(200, {"ok": False, "error": {"code": exc.code, "message": exc.message}})
                     except Exception as exc:
                         self._send_json(200, {"ok": False, "error": {"code": "transient", "message": str(exc)}})
@@ -1584,7 +1584,7 @@ class SidecarApp:
                     try:
                         avatar = app.driver.fetch_avatar(kind=kind, target=target)
                         self._send_json(200, {"ok": True, "avatar": avatar})
-                    except SidecarSendError as exc:
+                    except NativeApiSendError as exc:
                         self._send_json(200, {"ok": False, "error": {"code": exc.code, "message": exc.message}})
                     except Exception as exc:
                         self._send_json(200, {"ok": False, "error": {"code": "transient", "message": str(exc)}})
@@ -1630,7 +1630,7 @@ class SidecarApp:
                         options=send_options,
                     )
                     self._send_json(200, {"ok": True, **(result or {})})
-                except SidecarSendError as exc:
+                except NativeApiSendError as exc:
                     self._send_json(200, {"ok": False, "error": {"code": exc.code, "message": exc.message}})
                 except Exception as exc:
                     self._send_json(200, {"ok": False, "error": {"code": "transient", "message": str(exc)}})
@@ -1648,7 +1648,7 @@ class SidecarApp:
     def serve_forever(self) -> None:
         self.start_background()
         print(
-            "[wx-bridge-native-sidecar] 已启动：http://{}:{}  driver={}  account={}  鉴权={}".format(
+            "[wx-bridge-native-api] 已启动：http://{}:{}  driver={}  account={}  鉴权={}".format(
                 self.host, self.port, self.driver.name, getattr(self.driver, "account", "-"),
                 "已启用" if self.api_key else "未启用",
             ),
@@ -1682,7 +1682,7 @@ def default_cursor_file() -> str:
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
-        description="wx-bridge Sidecar Protocol v1 适配器（wx-bridge 原生内核 原生协议 / MIT Rust）"
+        description="wx-bridge Native API Protocol v1 适配器（wx-bridge 原生内核 原生协议 / MIT Rust）"
     )
     parser.add_argument("--wx-bin", default=os.environ.get("WX_BRIDGE_NATIVE_BIN", "wx"), help="wx-bridge 原生内核 `wx` 可执行文件路径")
     parser.add_argument("--server-url", default=os.environ.get("WX_BRIDGE_NATIVE_URL", "http://127.0.0.1:18990"), help="wx-bridge 原生内核 daemon URL")
@@ -1729,7 +1729,7 @@ def main(argv=None) -> int:
         poll_interval=args.poll_interval,
         command_timeout=args.command_timeout,
     )
-    app = SidecarApp(driver, api_key=api_key, host=args.host, port=args.port)
+    app = NativeApiApp(driver, api_key=api_key, host=args.host, port=args.port)
     try:
         app.serve_forever()
     except KeyboardInterrupt:

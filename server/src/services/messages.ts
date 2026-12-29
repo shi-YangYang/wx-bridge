@@ -91,14 +91,14 @@ export class MessageService {
     let content = String(inbound.content ?? '');
     let externalId = inbound.externalId ? String(inbound.externalId) : null;
     // 规范身份：发送者 ID 等于当前账号 wxid 即为本账号发出（手机端发出也一样）。
-    // 原生内核/旧侧车只按 direction=outgoing 给出的 isSelf 仅作为补充，不再作为唯一依据。
+    // 原生内核/旧Native API只按 direction=outgoing 给出的 isSelf 仅作为补充，不再作为唯一依据。
     const accountRow = this.db.prepare('SELECT wxid FROM accounts WHERE id = ?').get(accountId) as { wxid?: unknown } | undefined;
     const ownWxid = typeof accountRow?.wxid === 'string' ? accountRow.wxid.trim() : '';
     const isSelf = Boolean(inbound.isSelf) || (ownWxid !== '' && senderId === ownWxid);
     const direction: MessageDirection = isSelf ? 'out' : 'in';
     const meta = normalizeMessageMeta(inbound.meta);
 
-    // 撤回事件由 sidecar 随同消息 ID 送达：原消息（正文、类型、本地归档附件）保持不变，
+    // 撤回事件由 Native API 随同消息 ID 送达：原消息（正文、类型、本地归档附件）保持不变，
     // 只合并 meta.recall；若原消息从未入库，则保存一条独立撤回提示（externalId 加前缀避免抢占原消息 ID）。
     const recallInput = meta.recall && typeof meta.recall === 'object' && !Array.isArray(meta.recall)
       ? meta.recall as Record<string, unknown>

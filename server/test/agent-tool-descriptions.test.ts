@@ -15,7 +15,7 @@ test('Agent 工具描述：全部工具与参数说明非空、简洁、无内�
     assert.equal(new Set(tools.map((tool) => tool.name)).size, tools.length);
     assert.deepEqual(new Set(tools.map((tool) => tool.name)), new Set(ALL_AGENT_TOOL_NAMES));
 
-    const internalJargon = /SendGovernor|outbox|wx-bridge|sidecar|opaque|opcode|remoteRejected|remoteApplied|localOnly|outcomeUnknown|action_id/i;
+    const internalJargon = /SendGovernor|outbox|wx-bridge|nativeApi|opaque|opcode|remoteRejected|remoteApplied|localOnly|outcomeUnknown|action_id/i;
     const sendTools = ['wx_send_message', 'wx_send_image', 'wx_send_file', 'wx_send_voice', 'wx_send_video', 'wx_send_sticker', 'wx_reply_message'];
 
     for (const tool of tools) {

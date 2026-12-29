@@ -1,5 +1,5 @@
 import type { AdapterRegistry } from '../adapters/registry.js';
-import { ProtocolCapabilityError } from '../adapters/sidecar.js';
+import { ProtocolCapabilityError } from '../adapters/native-api.js';
 import type { Db } from '../db/index.js';
 import type { Clock } from '../domain/clock.js';
 import { AppError, conflict, notFound, unprocessable } from '../domain/errors.js';
@@ -131,7 +131,7 @@ function statusForCode(code: string): number {
 
 /**
  * 社交域服务：联系人、好友申请、朋友圈、群组。
- * 读操作直通 sidecar；写操作先落 social_actions 审计与幂等记录，再调用 sidecar，保留原生内核的“结果未知”状态。
+ * 读操作直通 Native API；写操作先落 social_actions 审计与幂等记录，再调用 Native API，保留原生内核的“结果未知”状态。
  */
 export class SocialService {
   constructor(
@@ -247,7 +247,7 @@ export class SocialService {
     }
   }
 
-  /** 把 sidecar 联系人列表写入本地目录缓存（保留原始昵称与备注两列）。 */
+  /** 把 Native API 联系人列表写入本地目录缓存（保留原始昵称与备注两列）。 */
   private cacheContactsResult(accountId: string, result: Record<string, unknown>): void {
     const raw = Array.isArray(result.items) ? result.items as Array<Record<string, unknown>> : (result.id ? [result] : []);
     const contacts = raw.map((item) => {
@@ -521,7 +521,7 @@ export class SocialService {
       const result = await this.call(account, 'friend-requests', action, { ...payload, idempotencyKey });
       const peerId = typeof (result as any).peerId === 'string' ? (result as any).peerId : null;
       const finishedAt = this.clock.now();
-      // 只有 sidecar 报告真实远端提交（补丁协议 verifyuser opcode 4）时才标记 remoteRejected；
+      // 只有 Native API 报告真实远端提交（补丁协议 verifyuser opcode 4）时才标记 remoteRejected；
       // 旧版内核本地清理或 cancel/ignore 永远为 false，绝不把本地隐藏伪装成远端成功。
       const remoteRejected = action === 'reject' && result.remoteApplied === true && result.remoteRejected === true;
       const remoteApplied = remoteRejected ? 1 : 0;
@@ -595,7 +595,7 @@ export class SocialService {
   ): Promise<Record<string, unknown>> {
     const adapter = this.adapters.get(account.adapter);
     if (typeof adapter.socialRequest !== 'function') {
-      throw new ProtocolCapabilityError('unsupported', '当前适配器不支持社交扩展能力（仅 sidecar）', 422);
+      throw new ProtocolCapabilityError('unsupported', '当前适配器不支持社交扩展能力（仅 Native API）', 422);
     }
     try {
       const response = await adapter.socialRequest(account, {

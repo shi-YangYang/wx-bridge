@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, wr
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { FakeSidecar, createMockAccount, createTestApp, enableAutoReplyConversations, tick, waitFor } from './helpers.js';
+import { FakeNativeApi, createMockAccount, createTestApp, enableAutoReplyConversations, tick, waitFor } from './helpers.js';
 
 test('媒体外发：图片/文件校验、mock 发送、同媒体可再次排队与发往多个会话', async () => {
   const outsideDir = mkdtempSync(path.join(tmpdir(), 'wxbridge-media-outside-'));
@@ -354,14 +354,14 @@ test('媒体内容签名：伪装扩展名的图片与可执行/脚本文件被�
   }
 });
 
-test('Agent wx_get_media：经 sidecar 下载非文本附件到 inbox，并可用 saved_path 再发送', async () => {
-  const sidecar = await FakeSidecar.start();
+test('Agent wx_get_media：经 Native API 下载非文本附件到 inbox，并可用 saved_path 再发送', async () => {
+  const nativeApi = await FakeNativeApi.start();
   const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
   try {
     const created = await ctx.api('POST', '/api/accounts', {
-      name: '媒体侧车',
-      adapter: 'sidecar',
-      adapterConfig: { baseUrl: `${sidecar.baseUrl}/`, apiKey: 'sc-secret-key' },
+      name: '媒体Native API',
+      adapter: 'native-api',
+      adapterConfig: { baseUrl: `${nativeApi.baseUrl}/`, apiKey: 'sc-secret-key' },
       profile: 'balanced',
       warmupStartedAt: null,
     });
@@ -371,7 +371,7 @@ test('Agent wx_get_media：经 sidecar 下载非文本附件到 inbox，并可�
       const current = await ctx.api('GET', `/api/accounts/${account.id}`);
       return current.json().account.status === 'online';
     });
-    sidecar.emit('message', {
+    nativeApi.emit('message', {
       conversationId: 'wxid_media_in',
       conversationName: '朋友',
       conversationType: 'private',
@@ -411,7 +411,7 @@ test('Agent wx_get_media：经 sidecar 下载非文本附件到 inbox，并可�
     const savedFile = path.join(ctx.config.agentWorkspace, String(saved.saved_path));
     assert.equal(realpathSync(savedFile).startsWith(realpathSync(ctx.config.agentWorkspace)), true);
     assert.equal(statSync(savedFile).mode & 0o777, 0o600);
-    const mediaRequest = sidecar.requests.find((request) => request.method === 'POST' && request.path === '/media');
+    const mediaRequest = nativeApi.requests.find((request) => request.method === 'POST' && request.path === '/media');
     assert.ok(mediaRequest);
     assert.equal(mediaRequest.json.conversationId, 'wxid_media_in');
     assert.equal(mediaRequest.json.messageId, 'sc_img_1');
@@ -435,7 +435,7 @@ test('Agent wx_get_media：经 sidecar 下载非文本附件到 inbox，并可�
     assert.equal(ctx.bridge.outbox.get(String(forwardedMeta.captionOutboxId)).content, '转发的图片');
     assert.ok(String(forwarded.media_path).endsWith('.png'));
   } finally {
-    await sidecar.close();
+    await nativeApi.close();
     await ctx.close();
   }
 });

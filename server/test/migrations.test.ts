@@ -18,7 +18,7 @@ test('迁移 v7-v17：从 v6 重建 outbox 保留历史记录并允许 sticker/v
   `).run('out_old', 'acc_migrate', 'wxid_old', '历史文本', 1000, 1000, 'old-key', '{"old":true}', 1000, 1005, 1005);
 
   migrate(db);
-  assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 20);
+  assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, MIGRATIONS.length);
   const accountColumns = (db.prepare('PRAGMA table_info(accounts)').all() as Array<{ name: string }>).map((column) => column.name);
   assert.equal(accountColumns.includes('adapter_online'), true);
   const messageColumns = (db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>).map((column) => column.name);
@@ -126,7 +126,7 @@ test('迁移 v17：历史手机端发出的自消息从 direction=in 修正为 o
     db.prepare('INSERT INTO messages (id, account_id, conversation_id, conversation_type, sender_id, direction, kind, content, external_id, is_self, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run('m_agent', 'acc_dir', 'room@chatroom', 'group', 'wxid_own', 'out', 'text', 'Agent 发出', null, 1, 'agent', 1004);
     migrate(db);
-    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 20);
+    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, MIGRATIONS.length);
     const rows = db.prepare('SELECT id, direction, is_self, role FROM messages ORDER BY id').all() as Array<Record<string, unknown>>;
     assert.deepEqual(rows.map((row) => ({ ...row })), [
       { id: 'm_agent', direction: 'out', is_self: 1, role: 'agent' },
@@ -175,7 +175,7 @@ test('迁移 v18→v20：OneBot message_id 统一映射回填；rule_hits/rule_o
     once.run('rule_1', 'wxid_orphan', 2200);
 
     migrate(db);
-    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 20);
+    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, MIGRATIONS.length);
 
     // v19：历史消息沿用 rowid；历史 outbox 排在历史消息之后，数值不再与 messages.rowid 碰撞。
     const mappings = db.prepare(
@@ -233,6 +233,46 @@ test('迁移 v18→v20：OneBot message_id 统一映射回填；rule_hits/rule_o
     db.prepare("DELETE FROM rules WHERE id = 'rule_1'").run();
     assert.equal(Number((db.prepare('SELECT COUNT(*) AS c FROM rule_hits').get() as { c: number }).c), 0);
     assert.equal(Number((db.prepare('SELECT COUNT(*) AS c FROM rule_once').get() as { c: number }).c), 0);
+  } finally {
+    db.close();
+  }
+});
+
+test('迁移 v20→v21：sidecar 适配器迁移为 native-api，保留关联数据与外键级联', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec('PRAGMA foreign_keys = ON');
+    for (const sql of MIGRATIONS.slice(0, 20)) db.exec(sql);
+    db.exec('PRAGMA user_version = 20');
+    const account = db.prepare('INSERT INTO accounts (id, name, adapter, adapter_config, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)');
+    account.run('acc_old', '旧适配器账号', 'sidecar', '{"baseUrl":"http://127.0.0.1:18991","apiKey":"old-key"}', 1000, 1000);
+    account.run('acc_mock', '模拟账号', 'mock', '{}', 1000, 1000);
+    db.prepare("INSERT INTO contacts (account_id, id, name, kind, updated_at) VALUES ('acc_old', 'wxid_a', '甲', 'private', 1000)").run();
+    db.prepare("INSERT INTO messages (id, account_id, conversation_id, sender_id, direction, kind, content, created_at) VALUES ('msg_old', 'acc_old', 'wxid_a', 'wxid_a', 'in', 'text', '保留', 1000)").run();
+    db.prepare("INSERT INTO outbox (id, account_id, conversation_id, content, source, not_before, next_attempt_at, created_at, updated_at) VALUES ('out_old', 'acc_old', 'wxid_a', '保留', 'api', 1000, 1000, 1000, 1000)").run();
+
+    migrate(db);
+    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, MIGRATIONS.length);
+    assert.equal((db.prepare("SELECT adapter FROM accounts WHERE id = 'acc_old'").get() as { adapter: string }).adapter, 'native-api');
+    assert.equal((db.prepare("SELECT adapter FROM accounts WHERE id = 'acc_mock'").get() as { adapter: string }).adapter, 'mock');
+    assert.deepEqual(
+      JSON.parse((db.prepare("SELECT adapter_config FROM accounts WHERE id = 'acc_old'").get() as { adapter_config: string }).adapter_config),
+      { baseUrl: 'http://127.0.0.1:18991', apiKey: 'old-key' },
+    );
+    assert.equal(Number((db.prepare("SELECT COUNT(*) AS c FROM contacts WHERE account_id = 'acc_old'").get() as { c: number }).c), 1);
+    assert.equal(Number((db.prepare("SELECT COUNT(*) AS c FROM messages WHERE account_id = 'acc_old'").get() as { c: number }).c), 1);
+    assert.equal(Number((db.prepare("SELECT COUNT(*) AS c FROM outbox WHERE account_id = 'acc_old'").get() as { c: number }).c), 1);
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+
+    db.prepare('INSERT INTO accounts (id, name, adapter, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run('acc_new', '新账号', 'native-api', 2000, 2000);
+    assert.throws(() => {
+      db.prepare('INSERT INTO accounts (id, name, adapter, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run('acc_bad', '旧值', 'sidecar', 2000, 2000);
+    }, /CHECK constraint failed/);
+    db.prepare("DELETE FROM accounts WHERE id = 'acc_old'").run();
+    assert.equal(Number((db.prepare("SELECT COUNT(*) AS c FROM contacts WHERE account_id = 'acc_old'").get() as { c: number }).c), 0);
+    assert.equal(Number((db.prepare("SELECT COUNT(*) AS c FROM messages WHERE account_id = 'acc_old'").get() as { c: number }).c), 0);
+    assert.equal(Number((db.prepare("SELECT COUNT(*) AS c FROM outbox WHERE account_id = 'acc_old'").get() as { c: number }).c), 0);
+    assert.equal(Number((db.prepare("SELECT COUNT(*) AS c FROM accounts WHERE id = 'acc_mock'").get() as { c: number }).c), 1);
   } finally {
     db.close();
   }

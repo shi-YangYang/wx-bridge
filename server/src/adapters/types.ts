@@ -12,7 +12,7 @@ export interface MessagingAdapter {
     options?: { kind?: OutboxKind; mediaPath?: string | null; requestId?: string; meta?: Record<string, unknown> },
   ): Promise<SendResult>;
   isConnected(accountId: string): boolean;
-  /** 可选：下载会话中某条消息的附件（目前仅 sidecar 支持）。 */
+  /** 可选：下载会话中某条消息的附件（目前仅 Native API 支持）。 */
   fetchMedia?(
     account: Account,
     request: { conversationId: string; messageId: string; maxBytes?: number },
@@ -36,7 +36,7 @@ export interface MessagingAdapter {
     account: Account,
     request: { conversationId: string; messageId: string },
   ): Promise<{ recalled: boolean; messageId: string; state?: string }>;
-  /** 可选：社交扩展域（联系人/好友申请/朋友圈/群组），仅 sidecar 支持。 */
+  /** 可选：社交扩展域（联系人/好友申请/朋友圈/群组），仅 Native API 支持。 */
   socialRequest?(
     account: Account,
     request: { path: string; body: Record<string, unknown>; timeoutMs?: number },

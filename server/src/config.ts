@@ -46,17 +46,17 @@ export interface AppConfig {
   agentSystemPrompt?: string;
   mediaDir: string;
   mediaMaxBytes: number;
-  /** 由本地 CLI 启动时注入：本机 sidecar 地址与密钥，用于“只填名字”的账号接入。 */
-  localSidecarUrl?: string;
-  localSidecarApiKey?: string;
+  /** 由本地 CLI 启动时注入：本机 Native API 地址与密钥，用于“只填名字”的账号接入。 */
+  localNativeApiUrl?: string;
+  localNativeApiKey?: string;
   /** 本机 CLI 扫码登录页地址与 CLI 入口（仅由本地 CLI 注入）。 */
   localLoginUrl: string;
   localCliEntry: string;
-  /** 本机多账号接入所需的 wx 二进制、daemon 与 sidecar 启动信息（仅由本地 CLI 注入）。 */
+  /** 本机多账号接入所需的 wx 二进制、daemon 与 Native API 启动信息（仅由本地 CLI 注入）。 */
   localWxBin?: string;
   localAgentUrl?: string;
   localAgentTokenFile?: string;
-  localSidecarScript?: string;
+  localNativeApiScript?: string;
   localPython: string;
 }
 
@@ -198,14 +198,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     agentSystemPrompt: env.WX_BRIDGE_AGENT_SYSTEM_PROMPT?.trim() || undefined,
     mediaDir,
     mediaMaxBytes: positiveInt(env.WX_BRIDGE_MEDIA_MAX_BYTES, 25 * 1024 * 1024, 'WX_BRIDGE_MEDIA_MAX_BYTES'),
-    localSidecarUrl: env.WX_BRIDGE_LOCAL_SIDECAR_URL?.trim().replace(/\/+$/, '') || undefined,
-    localSidecarApiKey: env.WX_BRIDGE_LOCAL_SIDECAR_API_KEY?.trim() || undefined,
+    localNativeApiUrl: (env.WX_BRIDGE_LOCAL_NATIVE_API_URL ?? env.WX_BRIDGE_LOCAL_SIDECAR_URL)?.trim().replace(/\/+$/, '') || undefined,
+    localNativeApiKey: (env.WX_BRIDGE_LOCAL_NATIVE_API_KEY ?? env.WX_BRIDGE_LOCAL_SIDECAR_API_KEY)?.trim() || undefined,
     localLoginUrl: (env.WX_BRIDGE_LOCAL_LOGIN_URL?.trim() || 'http://127.0.0.1:18992').replace(/\/+$/, ''),
     localCliEntry: env.WX_BRIDGE_CLI_ENTRY?.trim() || path.join(REPO_ROOT, 'cli', 'bin', 'wx-bridge.mjs'),
     localWxBin: env.WX_BRIDGE_LOCAL_WX_BIN?.trim() || undefined,
     localAgentUrl: env.WX_BRIDGE_LOCAL_AGENT_URL?.trim().replace(/\/+$/, '') || undefined,
     localAgentTokenFile: env.WX_BRIDGE_LOCAL_AGENT_TOKEN_FILE?.trim() || undefined,
-    localSidecarScript: env.WX_BRIDGE_LOCAL_SIDECAR_SCRIPT?.trim() || undefined,
+    localNativeApiScript: (env.WX_BRIDGE_LOCAL_NATIVE_API_SCRIPT ?? env.WX_BRIDGE_LOCAL_SIDECAR_SCRIPT)?.trim() || undefined,
     localPython: env.WX_BRIDGE_LOCAL_PYTHON?.trim() || process.env.WX_BRIDGE_PYTHON?.trim() || 'python3',
     ...overrides,
   };

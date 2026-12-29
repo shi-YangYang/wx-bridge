@@ -262,7 +262,7 @@ export class AccountService {
     const account = this.get(id);
     const now = this.clock.now();
     // 同一故障窗口内的重复信号去重：账号已处于风控暂停，且距上次计数不超过 10 秒
-    // （例如第三方 sidecar 同时通过 SSE risk 事件与发送错误返回 risk，或一次故障被重复上报）。
+    // （例如第三方 Native API 同时通过 SSE risk 事件与发送错误返回 risk，或一次故障被重复上报）。
     if (account.status === 'risk_paused' && account.lastRiskAt !== null && now >= account.lastRiskAt && now - account.lastRiskAt <= 10_000) {
       return account;
     }
@@ -302,7 +302,7 @@ export class AccountService {
   }
 
   /**
-   * sidecar 报告会话失效：
+   * Native API 报告会话失效：
    * - online / offline：置离线并记录 risk_reason=session_expired，等待重新登录后上线；
    * - paused / risk_paused：保留暂停状态与风控计时（不能被随后的上线信号覆盖为 online），只记录事件。
    */
@@ -312,14 +312,14 @@ export class AccountService {
     const now = this.clock.now();
     if (account.status === 'paused' || account.status === 'risk_paused') {
       this.db.prepare('UPDATE accounts SET adapter_online = 0, updated_at = ? WHERE id = ?').run(now, id);
-      this.recordEvent(id, 'session_expired', 'warning', message ?? '微信会话已失效，需要重新登录 sidecar（保留当前暂停状态）', {
+      this.recordEvent(id, 'session_expired', 'warning', message ?? '微信会话已失效，需要重新登录 Native API（保留当前暂停状态）', {
         preservedStatus: account.status,
       });
       const updated = this.get(id);
       this.events.emit('account', { account: this.publicView(updated) });
       return updated;
     }
-    this.recordEvent(id, 'session_expired', 'warning', message ?? '微信会话已失效，需要重新登录 sidecar');
+    this.recordEvent(id, 'session_expired', 'warning', message ?? '微信会话已失效，需要重新登录 Native API');
     this.db.prepare("UPDATE accounts SET status = 'offline', adapter_online = 0, risk_reason = 'session_expired', updated_at = ? WHERE id = ?").run(now, id);
     const updated = this.get(id);
     this.events.emit('account', { account: this.publicView(updated) });

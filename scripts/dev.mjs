@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * wx-bridge 唯一启动入口（npm run dev）。
- * 1) 自动构建最新 server/dist；2) 经 CLI 完成登录/复用登录态并拉起原生 daemon、sidecar、核心（:8789）；
+ * 1) 自动构建最新 server/dist；2) 经 CLI 完成登录/复用登录态并拉起原生 daemon、Native API、核心（:8789）；
  * 3) 启动 Vite 控制台（:6100，/api 代理到同一核心）。
  * 仅 Ctrl+C/SIGTERM 显式优雅退出微信登录、清除本地登录态并停止全部服务；端口占用、构建失败或 Vite 异常不会停止已运行的微信会话与服务。
  * 不再启动独立的 8787 开发核心或使用仓库 ./data，登录态/数据统一在 CLI 的 XDG 目录。
@@ -136,7 +136,7 @@ async function main() {
     process.exit(result.code ?? 1);
   }
 
-  // 3) 复用/建立微信登录态，并由 CLI 拉起原生 daemon、sidecar 与核心（默认 8789 / XDG 数据目录）。
+  // 3) 复用/建立微信登录态，并由 CLI 拉起原生 daemon、Native API 与核心（默认 8789 / XDG 数据目录）。
   activeChild = spawn(process.execPath, [CLI_BIN, 'login', ...loginArgs], {
     cwd: ROOT,
     env: process.env,
@@ -189,17 +189,17 @@ async function main() {
   });
   viteChild.once('error', (error) => {
     console.error(`[dev] 启动 Vite 失败：${error.message}`);
-    void finish(1, { note: '原生会话、sidecar 与核心保持运行，未自动停止。' });
+    void finish(1, { note: '原生会话、Native API 与核心保持运行，未自动停止。' });
   });
   viteChild.once('close', (code, signal) => {
     if (finishing) return;
     viteChild = null; // Vite 已自然退出，无需再对其发信号/等待 close
     const exitCode = code ?? (signal ? signalExitCode(signal) : 1);
-    void finish(exitCode, { note: 'Vite 已退出；原生会话、sidecar 与核心保持运行，未自动停止。' });
+    void finish(exitCode, { note: 'Vite 已退出；原生会话、Native API 与核心保持运行，未自动停止。' });
   });
 }
 
 main().catch(async (error) => {
   console.error(`[dev] 启动失败：${error?.message || error}`);
-  await finish(1, { note: '原生会话、sidecar 与核心保持运行，未自动停止。' });
+  await finish(1, { note: '原生会话、Native API 与核心保持运行，未自动停止。' });
 });

@@ -12,11 +12,14 @@ if [ ! -s "$DATA_DIR/native-agent.token" ]; then
 fi
 chmod 600 "$DATA_DIR/native-agent.token"
 
-if [ ! -s "$DATA_DIR/local-sidecar.key" ]; then
-  node -e "process.stdout.write(require('node:crypto').randomBytes(24).toString('base64url')+'\n')" > "$DATA_DIR/local-sidecar.key"
+if [ ! -s "$DATA_DIR/local-native-api.key" ] && [ -s "$DATA_DIR/local-sidecar.key" ]; then
+  mv "$DATA_DIR/local-sidecar.key" "$DATA_DIR/local-native-api.key"
 fi
-chmod 600 "$DATA_DIR/local-sidecar.key"
-export WX_BRIDGE_LOCAL_SIDECAR_API_KEY="$(cat "$DATA_DIR/local-sidecar.key")"
+if [ ! -s "$DATA_DIR/local-native-api.key" ]; then
+  node -e "process.stdout.write(require('node:crypto').randomBytes(24).toString('base64url')+'\n')" > "$DATA_DIR/local-native-api.key"
+fi
+chmod 600 "$DATA_DIR/local-native-api.key"
+export WX_BRIDGE_LOCAL_NATIVE_API_KEY="$(cat "$DATA_DIR/local-native-api.key")"
 
 native_pid=""
 core_pid=""

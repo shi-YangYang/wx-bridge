@@ -1,7 +1,7 @@
 import { sleep } from './runtime.mjs';
 
-const ORDER = ['agent', 'sidecar', 'core'];
-const LABELS = { agent: '原生协议 daemon', sidecar: 'sidecar', core: '核心' };
+const ORDER = ['agent', 'nativeApi', 'core'];
+const LABELS = { agent: '原生协议 daemon', nativeApi: 'Native API', core: '核心' };
 
 /**
  * 前台自愈守护（wx-bridge serve）：定期探测三层服务，仅对失活的一层调用 ensure 重启；

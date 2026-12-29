@@ -164,12 +164,12 @@ export interface RecordedRequest {
   json: any;
 }
 
-/** 实现 Sidecar Protocol v1 的可编程假 sidecar，用于协议级自动化测试。 */
-export class FakeSidecar {
+/** 实现 Native API Protocol v1 的可编程假 Native API，用于协议级自动化测试。 */
+export class FakeNativeApi {
   port = 0;
   requests: RecordedRequest[] = [];
   connections: ServerResponse[] = [];
-  account: { wxid: string; nickname: string } = { wxid: 'wxid_sidecar_1', nickname: '侧车号' };
+  account: { wxid: string; nickname: string } = { wxid: 'wxid_native_api_1', nickname: 'Native API 号' };
   healthOk = true;
   capabilities: Record<string, unknown> = { contacts: true, contactLabels: true, friendRequests: true, friendRequestRemoteReject: false, friendRequestRemoteCancel: false, moments: true, groups: true, events: ['friend_request.updated', 'moment_feed.updated', 'moment_notice.committed'] };
   sendHandler: (body: any) => { status: number; body: unknown } = () => ({ status: 200, body: { ok: true, messageId: 'sc_msg_1' } });
@@ -196,12 +196,12 @@ export class FakeSidecar {
   };
   private server: ReturnType<typeof createServer> | null = null;
 
-  static async start(): Promise<FakeSidecar> {
-    const sidecar = new FakeSidecar();
-    sidecar.server = createServer((req, res) => void sidecar.handle(req, res));
-    await new Promise<void>((resolve) => sidecar.server!.listen(0, '127.0.0.1', () => resolve()));
-    sidecar.port = (sidecar.server.address() as AddressInfo).port;
-    return sidecar;
+  static async start(): Promise<FakeNativeApi> {
+    const nativeApi = new FakeNativeApi();
+    nativeApi.server = createServer((req, res) => void nativeApi.handle(req, res));
+    await new Promise<void>((resolve) => nativeApi.server!.listen(0, '127.0.0.1', () => resolve()));
+    nativeApi.port = (nativeApi.server.address() as AddressInfo).port;
+    return nativeApi;
   }
 
   get baseUrl(): string {

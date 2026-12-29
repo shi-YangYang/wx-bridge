@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  FakeSidecar,
+  FakeNativeApi,
   HOUR,
   MINUTE,
   createMockAccount,
@@ -789,31 +789,31 @@ test('wakeAccount 只唤醒风控暂停与离线重试任务，不唤醒其他�
   }
 });
 
-async function setupSidecarSendClock(ctx: TestApp) {
-  const sidecar = await FakeSidecar.start();
+async function setupNativeApiSendClock(ctx: TestApp) {
+  const nativeApi = await FakeNativeApi.start();
   const created = await ctx.api('POST', '/api/accounts', {
-    name: '调度时钟侧车',
-    adapter: 'sidecar',
-    adapterConfig: { baseUrl: sidecar.baseUrl, apiKey: 'sc-key' },
+    name: '调度时钟Native API',
+    adapter: 'native-api',
+    adapterConfig: { baseUrl: nativeApi.baseUrl, apiKey: 'sc-key' },
     profile: 'balanced',
     warmupStartedAt: null,
   });
   assert.equal(created.statusCode, 201, created.body);
   const accountId = created.json().account.id as string;
   await waitFor(async () => (await ctx.api('GET', `/api/accounts/${accountId}`)).json().account.status === 'online');
-  return { sidecar, accountId };
+  return { nativeApi, accountId };
 }
 
 test('同一 tick：首个任务失败但耗时推进时钟后，第二个回复任务按新时刻过期而不发送', async () => {
   const ctx = await createTestApp();
-  let sidecar: FakeSidecar | null = null;
+  let nativeApi: FakeNativeApi | null = null;
   try {
-    const setup = await setupSidecarSendClock(ctx);
-    sidecar = setup.sidecar;
+    const setup = await setupNativeApiSendClock(ctx);
+    nativeApi = setup.nativeApi;
     const { accountId } = setup;
     enableAutoReplyConversations(ctx, accountId, 'wxid_ttl_same_tick');
     await createRule(ctx, { name: '同 tick 回复', matchType: 'exact', pattern: 'ping', replyText: 'pong', cooldownSec: 0, maxPerDay: 0 });
-    sidecar.emit('message', {
+    nativeApi.emit('message', {
       conversationId: 'wxid_ttl_same_tick',
       conversationName: '小明',
       conversationType: 'private',
@@ -835,7 +835,7 @@ test('同一 tick：首个任务失败但耗时推进时钟后，第二个回复
     });
     ctx.clock.advance(replyJob.notBefore - ctx.clock.now());
     let sends = 0;
-    sidecar.sendHandler = () => {
+    nativeApi.sendHandler = () => {
       sends += 1;
       if (sends === 1) {
         ctx.clock.advance(301_000);
@@ -852,17 +852,17 @@ test('同一 tick：首个任务失败但耗时推进时钟后，第二个回复
     assert.equal(sends, 1, '第二个任务不能按 tick 开始时的旧时间发出');
   } finally {
     await ctx.close();
-    await sidecar?.close();
+    await nativeApi?.close();
   }
 });
 
 test('同一 tick：首个任务耗时推进到免打扰后，第二个任务延迟到次日 07:30', async () => {
   const ctx = await createTestApp();
-  let sidecar: FakeSidecar | null = null;
+  let nativeApi: FakeNativeApi | null = null;
   try {
     ctx.clock.set('2026-12-24T22:00:00+08:00');
-    const setup = await setupSidecarSendClock(ctx);
-    sidecar = setup.sidecar;
+    const setup = await setupNativeApiSendClock(ctx);
+    nativeApi = setup.nativeApi;
     const { accountId } = setup;
     const first = ctx.bridge.outbox.enqueue({
       accountId,
@@ -881,7 +881,7 @@ test('同一 tick：首个任务耗时推进到免打扰后，第二个任务延
       priority: 5,
     });
     let sends = 0;
-    sidecar.sendHandler = () => {
+    nativeApi.sendHandler = () => {
       sends += 1;
       if (sends === 1) {
         ctx.clock.advance(1.5 * HOUR);
@@ -899,7 +899,7 @@ test('同一 tick：首个任务耗时推进到免打扰后，第二个任务延
     assert.equal(sends, 1);
   } finally {
     await ctx.close();
-    await sidecar?.close();
+    await nativeApi?.close();
   }
 });
 

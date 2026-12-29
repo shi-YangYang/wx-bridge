@@ -61,7 +61,7 @@ test('消息去重：出站消息与自身回声乱序到达只保留一条，�
     assert.equal(phoneEcho.message.isSelf, true);
     assert.equal(phoneEcho.message.direction, 'out');
     assert.equal(ctx.bridge.messages.latestInboundAt(account.id, 'filehelper'), null);
-    // 即使 sidecar/旧事件没有给出 isSelf，只要发送者 ID 等于当前账号 wxid，就规范为账号发出。
+    // 即使 Native API/旧事件没有给出 isSelf，只要发送者 ID 等于当前账号 wxid，就规范为账号发出。
     (ctx.bridge as any).db.prepare('UPDATE accounts SET wxid = ? WHERE id = ?').run(wxid, account.id);
     const phoneWithoutFlag = ctx.bridge.messages.ingest(account.id, {
       conversationId: 'filehelper', conversationType: 'private', senderId: wxid, senderName: '手机端',

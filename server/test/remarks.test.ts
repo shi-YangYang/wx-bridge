@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { FakeSidecar, createTestApp, waitFor } from './helpers.js';
+import { FakeNativeApi, createTestApp, waitFor } from './helpers.js';
 
-async function register(ctx: Awaited<ReturnType<typeof createTestApp>>, sidecar: FakeSidecar) {
+async function register(ctx: Awaited<ReturnType<typeof createTestApp>>, nativeApi: FakeNativeApi) {
   const created = await ctx.api('POST', '/api/accounts', {
     name: '备注测试号',
-    adapter: 'sidecar',
-    adapterConfig: { baseUrl: sidecar.baseUrl, apiKey: 'sc-key' },
+    adapter: 'native-api',
+    adapterConfig: { baseUrl: nativeApi.baseUrl, apiKey: 'sc-key' },
     profile: 'balanced',
     warmupStartedAt: null,
   });
@@ -17,10 +17,10 @@ async function register(ctx: Awaited<ReturnType<typeof createTestApp>>, sidecar:
 }
 
 test('备注名优先：朋友圈/点赞/评论/互动/群成员/好友申请统一覆盖真实昵称，并保留分页游标透传', async () => {
-  const sidecar = await FakeSidecar.start();
+  const nativeApi = await FakeNativeApi.start();
   const ctx = await createTestApp();
   try {
-    const accountId = await register(ctx, sidecar);
+    const accountId = await register(ctx, nativeApi);
     // 先写入一条使用真实昵称的旧消息，验证联系人目录同步后会回写会话名与发送者名
     ctx.bridge.messages.ingest(accountId, {
       externalId: 'legacy-raw-name',
@@ -36,7 +36,7 @@ test('备注名优先：朋友圈/点赞/评论/互动/群成员/好友申请统
     } as any);
 
     const calls: Array<{ path: string; body: any }> = [];
-    sidecar.protocolHandler = (_method, pathName, body) => {
+    nativeApi.protocolHandler = (_method, pathName, body) => {
       calls.push({ path: pathName, body });
       if (pathName === '/contacts' && body.action === 'list') {
         return { status: 200, body: { ok: true, action: 'list', result: { items: [
@@ -102,16 +102,16 @@ test('备注名优先：朋友圈/点赞/评论/互动/群成员/好友申请统
     assert.equal(requests.json().items[0].displayName, '家人丙');
   } finally {
     await ctx.close();
-    await sidecar.close();
+    await nativeApi.close();
   }
 });
 
 test('联系人备注自动同步：上线后无需打开社交页即可同步目录，无备注时保留真实显示名', async () => {
-  const sidecar = await FakeSidecar.start();
+  const nativeApi = await FakeNativeApi.start();
   const ctx = await createTestApp();
   try {
     let remarkValue = '自动同步备注';
-    sidecar.protocolHandler = (_method, pathName, body) => {
+    nativeApi.protocolHandler = (_method, pathName, body) => {
       if (pathName === '/contacts' && body.action === 'list') {
         return { status: 200, body: { ok: true, action: 'list', result: { items: [
           { id: 'wxid_auto_remark', displayName: '真实昵称', nickname: '真实昵称', remark: remarkValue },
@@ -120,7 +120,7 @@ test('联系人备注自动同步：上线后无需打开社交页即可同步�
       }
       return { status: 404, body: { ok: false, error: { code: 'unsupported', message: 'not found' } } };
     };
-    const accountId = await register(ctx, sidecar);
+    const accountId = await register(ctx, nativeApi);
     await waitFor(() => ctx.bridge.messages.remarkDirectory(accountId).get('wxid_auto_remark') === '自动同步备注');
     assert.equal(ctx.bridge.messages.remarkDirectory(accountId).get('wxid_auto_plain'), undefined);
 
@@ -145,6 +145,6 @@ test('联系人备注自动同步：上线后无需打开社交页即可同步�
     }
   } finally {
     await ctx.close();
-    await sidecar.close();
+    await nativeApi.close();
   }
 });

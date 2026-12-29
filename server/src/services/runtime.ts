@@ -23,7 +23,7 @@ import type { OutboxService } from './outbox.js';
 import type { RuleService } from './rules.js';
 import type { WebhookService } from './webhooks.js';
 
-const sidecarConfigSchema = z.object({
+const nativeApiConfigSchema = z.object({
   baseUrl: z.string().refine((value) => {
     try {
       const url = new URL(value);
@@ -41,7 +41,7 @@ export function normalizeAdapterConfig(adapter: AdapterType, raw: unknown, confi
     if (!config.enableMock) throw forbidden('mock_disabled', '当前环境已禁用模拟适配器');
     return {};
   }
-  const parsed = sidecarConfigSchema.parse(raw ?? {});
+  const parsed = nativeApiConfigSchema.parse(raw ?? {});
   return {
     baseUrl: parsed.baseUrl.replace(/\/+$/, ''),
     ...(parsed.apiKey ? { apiKey: parsed.apiKey } : {}),
@@ -245,7 +245,7 @@ export class AccountRuntime {
   }
 
   /**
-   * 从 sidecar 社交联系人接口刷新备注目录：按 nextCursor 分页拉全，全部页成功结束后
+   * 从 Native API 社交联系人接口刷新备注目录：按 nextCursor 分页拉全，全部页成功结束后
    * 以完整快照调用 MessageService.syncDirectoryContacts({ complete: true }) 清理本地残留。
    * 去重/节流；联系人变更事件、/api/contacts/sync 由调用方传 force=true 强制刷新。
    */
@@ -267,14 +267,14 @@ export class AccountRuntime {
       let cursor: string | undefined;
       let complete = false;
       let partialCoverage = false;
-      // 防御异常 sidecar：最多 500 页；游标重复/超页数上限时不算完整快照（不清理本地缓存）；nextCursor 为空即最后一页。
+      // 防御异常 Native API：最多 500 页；游标重复/超页数上限时不算完整快照（不清理本地缓存）；nextCursor 为空即最后一页。
       for (let page = 0; page < 500; page += 1) {
         const response = await adapter.socialRequest(account, {
           path: '/contacts',
           body: { action: 'list', payload: { limit: 200, ...(cursor ? { cursor } : {}) } },
           timeoutMs: 30_000,
         });
-        // socialRequest 返回 sidecar 信封 { ok, action, result }，联系人数组位于 result.items，分页游标在 nextCursor。
+        // socialRequest 返回 Native API 信封 { ok, action, result }，联系人数组位于 result.items，分页游标在 nextCursor。
         const result = response.result && typeof response.result === 'object' && !Array.isArray(response.result)
           ? response.result as Record<string, unknown>
           : response;

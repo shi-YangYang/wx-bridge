@@ -12,7 +12,7 @@ import {
   type RiskSignal,
   type RiskSignalType,
   type SendResult,
-  type SidecarConfig,
+  type NativeApiConfig,
   type OutboxKind,
 } from '../domain/types.js';
 import type { DownloadedAvatar, DownloadedMedia, GroupMemberSummary, MessagingAdapter, StickerSummary } from './types.js';
@@ -92,7 +92,7 @@ function toInbound(payload: unknown): InboundMessage | null {
   };
 }
 
-interface SidecarConn {
+interface NativeApiConn {
   accountId: string;
   baseUrl: string;
   apiKey?: string;
@@ -106,7 +106,7 @@ interface SidecarConn {
   capabilities?: Record<string, unknown>;
 }
 
-/** 社交扩展端点保留 sidecar/daemon 的原始错误码，供核心做幂等/结果未知语义处理。 */
+/** 社交扩展端点保留 Native API/daemon 的原始错误码，供核心做幂等/结果未知语义处理。 */
 export class ProtocolCapabilityError extends Error {
   constructor(
     readonly code: string,
@@ -124,13 +124,13 @@ const SOCIAL_REQUEST_PATHS = new Set([
 ]);
 
 /**
- * Sidecar Protocol v1 客户端（核心主动连接 sidecar）：
+ * Native API Protocol v1 客户端（核心主动连接 Native API）：
  *   GET /health、GET /events (SSE)、POST /messages。
  * 断线自动重连（1s 起指数退避至 5s）；断开期间账号离线。
  */
-export class SidecarAdapter implements MessagingAdapter {
-  readonly type = 'sidecar' as const;
-  private readonly conns = new Map<string, SidecarConn>();
+export class NativeApiAdapter implements MessagingAdapter {
+  readonly type = 'native-api' as const;
+  private readonly conns = new Map<string, NativeApiConn>();
 
   constructor(
     private readonly config: AppConfig,
@@ -139,12 +139,12 @@ export class SidecarAdapter implements MessagingAdapter {
 
   start(account: Account, handlers: AdapterHandlers): void {
     this.teardown(account.id, false);
-    const cfg = account.adapterConfig as Partial<SidecarConfig>;
+    const cfg = account.adapterConfig as Partial<NativeApiConfig>;
     if (!cfg.baseUrl) {
       void Promise.resolve(handlers.onStatus(account.id, false)).catch(() => undefined);
       return;
     }
-    const conn: SidecarConn = {
+    const conn: NativeApiConn = {
       accountId: account.id,
       baseUrl: cfg.baseUrl.replace(/\/+$/, ''),
       apiKey: cfg.apiKey,
@@ -154,7 +154,7 @@ export class SidecarAdapter implements MessagingAdapter {
     };
     this.conns.set(account.id, conn);
     conn.task = this.run(conn).catch((error) => {
-      this.logger.error({ err: error, accountId: account.id }, 'sidecar connection loop crashed');
+      this.logger.error({ err: error, accountId: account.id }, 'Native API connection loop crashed');
     });
   }
 
@@ -191,14 +191,14 @@ export class SidecarAdapter implements MessagingAdapter {
     conn.wake?.();
   }
 
-  private headers(conn: SidecarConn, extra: Record<string, string>): Record<string, string> {
+  private headers(conn: NativeApiConn, extra: Record<string, string>): Record<string, string> {
     return {
       ...(conn.apiKey ? { authorization: `Bearer ${conn.apiKey}` } : {}),
       ...extra,
     };
   }
 
-  private async run(conn: SidecarConn): Promise<void> {
+  private async run(conn: NativeApiConn): Promise<void> {
     let backoff = 1000;
     while (!conn.stopped) {
       let reached = false;
@@ -208,7 +208,7 @@ export class SidecarAdapter implements MessagingAdapter {
         });
       } catch (error) {
         if (!conn.stopped) {
-          this.logger.debug({ accountId: conn.accountId, err: (error as Error).message }, 'sidecar connection interrupted');
+          this.logger.debug({ accountId: conn.accountId, err: (error as Error).message }, 'Native API connection interrupted');
         }
       }
       if (conn.stopped) break;
@@ -234,7 +234,7 @@ export class SidecarAdapter implements MessagingAdapter {
     }
   }
 
-  private async connectOnce(conn: SidecarConn, onConnected: () => void): Promise<void> {
+  private async connectOnce(conn: NativeApiConn, onConnected: () => void): Promise<void> {
     const healthResponse = await fetch(`${conn.baseUrl}/health`, {
       headers: this.headers(conn, { accept: 'application/json' }),
       signal: AbortSignal.timeout(5000),
@@ -286,7 +286,7 @@ export class SidecarAdapter implements MessagingAdapter {
     }
   }
 
-  private async dispatch(conn: SidecarConn, event: SseEvent): Promise<void> {
+  private async dispatch(conn: NativeApiConn, event: SseEvent): Promise<void> {
     let payload: unknown;
     try {
       payload = JSON.parse(event.data);
@@ -327,7 +327,7 @@ export class SidecarAdapter implements MessagingAdapter {
     options?: { kind?: OutboxKind; mediaPath?: string | null; requestId?: string; meta?: Record<string, unknown> },
   ): Promise<SendResult> {
     const conn = this.conns.get(account.id);
-    if (!conn || !conn.connected) throw new AdapterSendError('offline', 'sidecar 未连接');
+    if (!conn || !conn.connected) throw new AdapterSendError('offline', 'Native API 未连接');
     const sticker = options?.meta?.sticker && typeof options.meta.sticker === 'object'
       ? options.meta.sticker as { id?: unknown; pack?: unknown }
       : null;
@@ -355,14 +355,14 @@ export class SidecarAdapter implements MessagingAdapter {
             ...(Array.isArray(sendOptions.mentions) ? { mentions: sendOptions.mentions.filter((item): item is string => typeof item === 'string') } : {}),
             ...(sendOptions.mentionAll === true ? { mentionAll: true } : {}),
           } : {}),
-          // 同一条 outbox 任务在重试时复用 requestId；sidecar 将其作为 wx --idempotency-key，
+          // 同一条 outbox 任务在重试时复用 requestId；Native API 将其作为 wx --idempotency-key，
           // 避免“已送达但响应超时”后重试造成重复外发。
           requestId: options?.requestId ?? newId('req'),
         }),
         signal: AbortSignal.timeout(options?.kind && options.kind !== 'text' ? 45_000 : 15_000),
       });
     } catch (error) {
-      throw new AdapterSendError('transient', `sidecar 请求失败：${(error as Error).message}`);
+      throw new AdapterSendError('transient', `Native API 请求失败：${(error as Error).message}`);
     }
     let body: Record<string, unknown> | null = null;
     try {
@@ -374,7 +374,7 @@ export class SidecarAdapter implements MessagingAdapter {
       return { messageId: typeof body.messageId === 'string' ? body.messageId : undefined };
     }
     const errorBody = (body?.error ?? {}) as { code?: string; message?: string };
-    const message = typeof errorBody.message === 'string' ? errorBody.message : `sidecar 返回 HTTP ${response.status}`;
+    const message = typeof errorBody.message === 'string' ? errorBody.message : `Native API 返回 HTTP ${response.status}`;
     if (errorBody.code === 'risk' || errorBody.code === 'transient' || errorBody.code === 'invalid' || errorBody.code === 'offline' || errorBody.code === 'unsupported') {
       throw new AdapterSendError(errorBody.code, message);
     }
@@ -382,13 +382,13 @@ export class SidecarAdapter implements MessagingAdapter {
     throw new AdapterSendError(response.status >= 500 ? 'transient' : 'invalid', message);
   }
 
-  /** 从 sidecar 下载消息附件（Base64 响应），只负责传输，大小/落盘由调用方校验。 */
+  /** 从 Native API 下载消息附件（Base64 响应），只负责传输，大小/落盘由调用方校验。 */
   async fetchMedia(
     account: Account,
     request: { conversationId: string; messageId: string; maxBytes?: number },
   ): Promise<DownloadedMedia> {
     const conn = this.conns.get(account.id);
-    if (!conn || !conn.connected) throw new AdapterSendError('offline', 'sidecar 未连接');
+    if (!conn || !conn.connected) throw new AdapterSendError('offline', 'Native API 未连接');
     let response: Response;
     try {
       response = await fetch(`${conn.baseUrl}/media`, {
@@ -398,7 +398,7 @@ export class SidecarAdapter implements MessagingAdapter {
         signal: AbortSignal.timeout(45_000),
       });
     } catch (error) {
-      throw new AdapterSendError('transient', `sidecar 媒体请求失败：${(error as Error).message}`);
+      throw new AdapterSendError('transient', `Native API 媒体请求失败：${(error as Error).message}`);
     }
     let body: Record<string, unknown> | null = null;
     try {
@@ -410,7 +410,7 @@ export class SidecarAdapter implements MessagingAdapter {
     if (response.ok && body && body.ok === true) {
       const media = body.media as { contentBase64?: unknown; contentType?: unknown; filename?: unknown; sha256?: unknown } | undefined;
       if (!media || typeof media.contentBase64 !== 'string') {
-        throw new AdapterSendError('transient', 'sidecar 媒体响应缺少 contentBase64');
+        throw new AdapterSendError('transient', 'Native API 媒体响应缺少 contentBase64');
       }
       const bytes = Buffer.from(media.contentBase64, 'base64');
       const maxBytes = request.maxBytes ?? 25 * 1024 * 1024;
@@ -424,7 +424,7 @@ export class SidecarAdapter implements MessagingAdapter {
         sha256: typeof media.sha256 === 'string' ? media.sha256 : createHash('sha256').update(bytes).digest('hex'),
       };
     }
-    const message = typeof errorBody.message === 'string' ? errorBody.message : `sidecar 返回 HTTP ${response.status}`;
+    const message = typeof errorBody.message === 'string' ? errorBody.message : `Native API 返回 HTTP ${response.status}`;
     if (errorBody.code === 'risk' || errorBody.code === 'transient' || errorBody.code === 'invalid' || errorBody.code === 'offline' || errorBody.code === 'unsupported') {
       throw new AdapterSendError(errorBody.code, message);
     }
@@ -436,7 +436,7 @@ export class SidecarAdapter implements MessagingAdapter {
     request: { kind: 'self' | 'contact' | 'group'; target?: string },
   ): Promise<DownloadedAvatar> {
     const conn = this.conns.get(account.id);
-    if (!conn || !conn.connected) throw new AdapterSendError('offline', 'sidecar 未连接');
+    if (!conn || !conn.connected) throw new AdapterSendError('offline', 'Native API 未连接');
     let response: Response;
     try {
       response = await fetch(`${conn.baseUrl}/avatar`, {
@@ -446,7 +446,7 @@ export class SidecarAdapter implements MessagingAdapter {
         signal: AbortSignal.timeout(30_000),
       });
     } catch (error) {
-      throw new AdapterSendError('transient', `sidecar 头像请求失败：${(error as Error).message}`);
+      throw new AdapterSendError('transient', `Native API 头像请求失败：${(error as Error).message}`);
     }
     let body: Record<string, unknown> | null = null;
     try {
@@ -456,14 +456,14 @@ export class SidecarAdapter implements MessagingAdapter {
     }
     if (!response.ok || body?.ok !== true) {
       const errorBody = (body?.error ?? {}) as { code?: string; message?: string };
-      throw new AdapterSendError(errorBody.code === 'invalid' ? 'invalid' : 'transient', errorBody.message || 'sidecar 头像获取失败');
+      throw new AdapterSendError(errorBody.code === 'invalid' ? 'invalid' : 'transient', errorBody.message || 'Native API 头像获取失败');
     }
     const avatar = (body.avatar ?? {}) as { contentBase64?: unknown; contentType?: unknown; size?: unknown };
     if (typeof avatar.contentBase64 !== 'string' || !avatar.contentBase64) {
-      throw new AdapterSendError('invalid', 'sidecar 返回的头像数据不完整');
+      throw new AdapterSendError('invalid', 'Native API 返回的头像数据不完整');
     }
     const bytes = Buffer.from(avatar.contentBase64, 'base64');
-    if (bytes.length === 0) throw new AdapterSendError('invalid', 'sidecar 返回空头像');
+    if (bytes.length === 0) throw new AdapterSendError('invalid', 'Native API 返回空头像');
     return {
       bytes,
       contentType: typeof avatar.contentType === 'string' && avatar.contentType ? avatar.contentType.split(';')[0].trim() : 'image/png',
@@ -478,7 +478,7 @@ export class SidecarAdapter implements MessagingAdapter {
     timeoutMs: number,
   ): Promise<Record<string, unknown>> {
     const conn = this.conns.get(account.id);
-    if (!conn || !conn.connected) throw new ProtocolCapabilityError('offline', 'sidecar 未连接', 503);
+    if (!conn || !conn.connected) throw new ProtocolCapabilityError('offline', 'Native API 未连接', 503);
     let response: Response;
     try {
       response = await fetch(`${conn.baseUrl}${path}`, {
@@ -490,7 +490,7 @@ export class SidecarAdapter implements MessagingAdapter {
     } catch (error) {
       const name = (error as Error).name;
       const isTimeout = name === 'TimeoutError' || name === 'AbortError';
-      throw new ProtocolCapabilityError(isTimeout ? 'timeout' : 'transient', `sidecar 协议请求失败：${(error as Error).message}`, 503);
+      throw new ProtocolCapabilityError(isTimeout ? 'timeout' : 'transient', `Native API 协议请求失败：${(error as Error).message}`, 503);
     }
     let body: Record<string, unknown> | null = null;
     try {
@@ -501,7 +501,7 @@ export class SidecarAdapter implements MessagingAdapter {
     if (response.ok && body && body.ok === true) return body;
     const errorBody = (body?.error ?? {}) as { code?: string; message?: string };
     const rawCode = typeof errorBody.code === 'string' && errorBody.code.trim() ? errorBody.code.trim() : '';
-    const message = typeof errorBody.message === 'string' ? errorBody.message : `sidecar 返回 HTTP ${response.status}`;
+    const message = typeof errorBody.message === 'string' ? errorBody.message : `Native API 返回 HTTP ${response.status}`;
     const fallbackCode = response.status >= 500 ? 'transient' : 'invalid';
     throw new ProtocolCapabilityError(rawCode || fallbackCode, message, response.status);
   }
@@ -558,10 +558,10 @@ export class SidecarAdapter implements MessagingAdapter {
     const body = await this.protocolJson(account, '/stickers/preview', { id: stickerId }, 40_000);
     const preview = (body.preview ?? {}) as { contentBase64?: unknown; contentType?: unknown; size?: unknown };
     if (typeof preview.contentBase64 !== 'string' || !preview.contentBase64) {
-      throw new AdapterSendError('invalid', 'sidecar 返回的表情预览数据不完整');
+      throw new AdapterSendError('invalid', 'Native API 返回的表情预览数据不完整');
     }
     const bytes = Buffer.from(preview.contentBase64, 'base64');
-    if (bytes.length === 0) throw new AdapterSendError('invalid', 'sidecar 返回空表情预览');
+    if (bytes.length === 0) throw new AdapterSendError('invalid', 'Native API 返回空表情预览');
     return {
       bytes,
       contentType: typeof preview.contentType === 'string' && preview.contentType ? preview.contentType : 'image/png',
@@ -613,7 +613,7 @@ export class SidecarAdapter implements MessagingAdapter {
     };
   }
 
-  private sleep(conn: SidecarConn, ms: number): Promise<void> {
+  private sleep(conn: NativeApiConn, ms: number): Promise<void> {
     if (conn.reconnectRequested) return Promise.resolve();
     return new Promise((resolve) => {
       const wake = () => {
@@ -630,7 +630,7 @@ export class SidecarAdapter implements MessagingAdapter {
     try {
       await fn();
     } catch (error) {
-      this.logger.warn({ err: (error as Error).message }, 'sidecar handler failed');
+      this.logger.warn({ err: (error as Error).message }, 'Native API handler failed');
     }
   }
 }

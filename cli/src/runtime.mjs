@@ -263,10 +263,10 @@ export async function pingAgent(config) {
   }
 }
 
-export async function sidecarHealth(config) {
-  const key = readSecret(config.sidecar.apiKeyFile);
+export async function nativeApiHealth(config) {
+  const key = readSecret(config.nativeApi.apiKeyFile);
   try {
-    const { status, json } = await httpJson(`${config.sidecar.url}/health`, { token: key, timeoutMs: 4000 });
+    const { status, json } = await httpJson(`${config.nativeApi.url}/health`, { token: key, timeoutMs: 4000 });
     return { ok: status === 200 && json?.ok === true, json };
   } catch (error) {
     return { ok: false, error: error.message, json: error.body ?? null };

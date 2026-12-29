@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""wx-bridge 原生内核 sidecar 单元测试（不需要真实微信账号/daemon）。
+"""wx-bridge 原生内核 Native API 单元测试（不需要真实微信账号/daemon）。
 
-运行：cd sidecars/native_core && python3 -m unittest -v test_sidecar.py
+运行：cd native-api && python3 -m unittest -v test_native_api.py
 """
 
 import base64
@@ -16,7 +16,7 @@ import unittest
 import urllib.error
 import urllib.request
 
-import native_core_sidecar as sc
+import native_api as na
 import native_protocol as np
 import social
 
@@ -240,7 +240,7 @@ class FakeDriver:
 
     def send(self, conversation_id, content="", request_id="", kind="text", media_path="", sticker_id="", sticker_pack="", options=None):
         if self.fail:
-            raise sc.SidecarSendError(self.fail[0], self.fail[1])
+            raise na.NativeApiSendError(self.fail[0], self.fail[1])
         self.sent.append((conversation_id, content, request_id, kind, media_path))
         self.last_send = {"sticker_id": sticker_id, "sticker_pack": sticker_pack, "options": options or {}}
         return {"messageId": "wxmsg_1"}
@@ -265,7 +265,7 @@ class FakeDriver:
 
     def fetch_media(self, conversation_id, message_id, max_bytes=25 * 1024 * 1024):
         if self.fail:
-            raise sc.SidecarSendError(self.fail[0], self.fail[1])
+            raise na.NativeApiSendError(self.fail[0], self.fail[1])
         self.media_calls.append((conversation_id, message_id, max_bytes))
         data = b"\x89PNG\r\n\x1a\n-downloaded"
         return {
@@ -281,18 +281,18 @@ class ConversionTest(unittest.TestCase):
     def test_own_sender_identity_marks_message_as_self_even_if_direction_lags(self):
         phone = {"id": "m-phone-1", "threadId": "room@chatroom", "senderId": "wxid_bot", "direction": "incoming",
                  "type": 1, "body": "手机发出", "createdAt": 1798279485}
-        event = sc.convert_message(phone, "小桥", "测试群", "小桥", own_wxid="wxid_bot")
+        event = na.convert_message(phone, "小桥", "测试群", "小桥", own_wxid="wxid_bot")
         self.assertTrue(event["isSelf"])
         self.assertEqual(event["senderId"], "wxid_bot")
         peer = dict(phone, senderId="wxid_friend")
-        self.assertFalse(sc.convert_message(peer, "小桥", "测试群", "群友", own_wxid="wxid_bot")["isSelf"])
-        self.assertFalse(sc.convert_message(peer, "小桥", "测试群", "群友")["isSelf"])
+        self.assertFalse(na.convert_message(peer, "小桥", "测试群", "群友", own_wxid="wxid_bot")["isSelf"])
+        self.assertFalse(na.convert_message(peer, "小桥", "测试群", "群友")["isSelf"])
 
     def test_parse_json_output_ignores_trailing_receipt(self):
-        payload = sc.parse_json_output('{"id": "m1", "state": "accepted"}\nSubmission receipt: /tmp/x\n')
+        payload = na.parse_json_output('{"id": "m1", "state": "accepted"}\nSubmission receipt: /tmp/x\n')
         self.assertEqual(payload["id"], "m1")
         with self.assertRaises(ValueError):
-            sc.parse_json_output("not json")
+            na.parse_json_output("not json")
 
     def test_convert_private_outgoing_message(self):
         message = {
@@ -305,7 +305,7 @@ class ConversionTest(unittest.TestCase):
             "body": "测试消息",
             "createdAt": "2026-12-25T03:12:02.784524+00:00",
         }
-        event = sc.convert_message(message, conversation_name="文件传输助手", sender_name="文件传输助手")
+        event = na.convert_message(message, conversation_name="文件传输助手", sender_name="文件传输助手")
         self.assertEqual(event["externalId"], "msg_1")
         self.assertEqual(event["conversationId"], "filehelper")
         self.assertEqual(event["conversationType"], "private")
@@ -328,30 +328,30 @@ class ConversionTest(unittest.TestCase):
             "mentions": {"self": True},
             "createdAt": "2026-12-25T03:12:02+00:00",
         }
-        event = sc.convert_message(dict(base, body="欢迎"), account_nickname="小桥", conversation_name="测试群", sender_name="群友")
+        event = na.convert_message(dict(base, body="欢迎"), account_nickname="小桥", conversation_name="测试群", sender_name="群友")
         self.assertEqual(event["conversationType"], "group")
         self.assertEqual(event["content"], "@小桥 欢迎")
         self.assertFalse(event["isSelf"])
         self.assertEqual(event["senderName"], "群友")
-        already = sc.convert_message(dict(base, body="@小桥 欢迎"), account_nickname="小桥")
+        already = na.convert_message(dict(base, body="@小桥 欢迎"), account_nickname="小桥")
         self.assertEqual(already["content"], "@小桥 欢迎")
-        not_self = sc.convert_message(dict(base, body="欢迎", mentions={"self": False}), account_nickname="小桥")
+        not_self = na.convert_message(dict(base, body="欢迎", mentions={"self": False}), account_nickname="小桥")
         self.assertEqual(not_self["content"], "欢迎")
 
     def test_message_kind_mapping_and_fallback(self):
-        self.assertEqual(sc.MESSAGE_TYPE_KIND.get(3), "image")
-        self.assertEqual(sc.MESSAGE_TYPE_KIND.get(34), "voice")
-        self.assertEqual(sc.MESSAGE_TYPE_KIND.get(49), "file")
-        event = sc.convert_message({"id": "m3", "threadId": "wxid_x", "direction": "incoming", "type": 9999, "body": ""})
+        self.assertEqual(na.MESSAGE_TYPE_KIND.get(3), "image")
+        self.assertEqual(na.MESSAGE_TYPE_KIND.get(34), "voice")
+        self.assertEqual(na.MESSAGE_TYPE_KIND.get(49), "file")
+        event = na.convert_message({"id": "m3", "threadId": "wxid_x", "direction": "incoming", "type": 9999, "body": ""})
         self.assertEqual(event["kind"], "other")
         self.assertEqual(event["content"], "")
         self.assertFalse(event["isSelf"])
-        sticker = sc.convert_message({"id": "m47", "threadId": "filehelper", "direction": "incoming", "type": 47, "body": None})
+        sticker = na.convert_message({"id": "m47", "threadId": "filehelper", "direction": "incoming", "type": 47, "body": None})
         self.assertEqual(sticker["kind"], "sticker")
         self.assertEqual(sticker["content"], "[表情]")
 
     def test_quote_file_and_chat_history_conversion(self):
-        quote = sc.convert_message({
+        quote = na.convert_message({
             "id": "q1", "threadId": "room@chatroom", "senderId": "wxid_a", "direction": "incoming",
             "type": 49, "appMessageType": 57, "body": "我也觉得",
             "quote": {"senderName": "阿明", "embeddedImage": True, "embeddedText": None, "state": "embedded", "type": 3},
@@ -361,14 +361,14 @@ class ConversionTest(unittest.TestCase):
         self.assertEqual(quote["meta"]["quote"]["senderName"], "阿明")
         self.assertEqual(quote["meta"]["quote"]["text"], "[图片]")
 
-        file_event = sc.convert_message({
+        file_event = na.convert_message({
             "id": "f1", "threadId": "filehelper", "senderId": "filehelper", "direction": "incoming",
             "type": 49, "appMessageType": 6, "body": None,
         })
         self.assertEqual(file_event["kind"], "file")
         self.assertEqual(file_event["content"], "[文件]")
 
-        history = sc.convert_message({
+        history = na.convert_message({
             "id": "h1", "threadId": "room@chatroom", "senderId": "wxid_a", "direction": "incoming",
             "type": 49, "appMessageType": 19, "body": None,
             "chatHistory": {
@@ -387,20 +387,20 @@ class ConversionTest(unittest.TestCase):
         self.assertEqual(history["meta"]["chatHistory"]["items"][1]["text"], "[图片]")
         self.assertEqual(history["meta"]["chatHistory"]["items"][2]["text"], "资料.pdf")
 
-        notice = sc.convert_message({
+        notice = na.convert_message({
             "id": "sys1", "threadId": "wxid_friend", "senderId": "system", "direction": "incoming",
             "type": 10000, "body": "你已添加了阿明，以上是打招呼的消息。", "createdAt": "2026-12-25T10:45:00.000Z",
         })
         self.assertEqual(notice["kind"], "system")
         self.assertEqual(notice["content"], "你已添加了阿明，以上是打招呼的消息。")
-        recall = sc.convert_message({
+        recall = na.convert_message({
             "id": "sys2", "threadId": "room@chatroom", "senderId": "system", "direction": "incoming",
             "type": 10000, "body": None, "recall": {"replacementText": "阿明撤回了一条消息"},
         })
         self.assertEqual(recall["kind"], "system")
         self.assertEqual(recall["content"], "阿明撤回了一条消息")
 
-        link = sc.convert_message({
+        link = na.convert_message({
             "id": "link1", "threadId": "room@chatroom", "senderId": "wxid_a", "direction": "incoming",
             "type": 49, "appMessageType": 5,
             "body": "[Link] 京东上线新功能\nhttps://mp.weixin.qq.com/s?a=1",
@@ -410,7 +410,7 @@ class ConversionTest(unittest.TestCase):
         self.assertEqual(link["content"], "[链接] 京东上线新功能")
         self.assertEqual(link["meta"]["link"], {"title": "京东上线新功能", "url": "https://mp.weixin.qq.com/s?a=1", "sourceName": "来源示例"})
 
-        recalled = sc.convert_message({
+        recalled = na.convert_message({
             "id": "photo1", "threadId": "room@chatroom", "senderId": "wxid_a", "direction": "incoming",
             "type": 10000, "body": "[Message recalled]",
             "recall": {"observedAt": "2026-12-26T04:30:02+00:00", "replacementText": "\"阿明\" 撤回了一条消息"},
@@ -421,13 +421,13 @@ class ConversionTest(unittest.TestCase):
         self.assertEqual(recalled["meta"]["recall"]["source"], "wx")
 
     def test_classify_error(self):
-        self.assertEqual(sc.classify_error("rate_limited", "操作频繁"), "risk")
-        self.assertEqual(sc.classify_error("", "请完成验证"), "risk")
-        self.assertEqual(sc.classify_error("not_authenticated", "请先登录"), "offline")
-        self.assertEqual(sc.classify_error("session_expired", ""), "offline")
-        self.assertEqual(sc.classify_error("not_found", "chat not found"), "invalid")
-        self.assertEqual(sc.classify_error("unsupported", ""), "unsupported")
-        self.assertEqual(sc.classify_error("unknown", "内部错误"), "transient")
+        self.assertEqual(na.classify_error("rate_limited", "操作频繁"), "risk")
+        self.assertEqual(na.classify_error("", "请完成验证"), "risk")
+        self.assertEqual(na.classify_error("not_authenticated", "请先登录"), "offline")
+        self.assertEqual(na.classify_error("session_expired", ""), "offline")
+        self.assertEqual(na.classify_error("not_found", "chat not found"), "invalid")
+        self.assertEqual(na.classify_error("unsupported", ""), "unsupported")
+        self.assertEqual(na.classify_error("unknown", "内部错误"), "transient")
 
 
 class DriverCliTest(unittest.TestCase):
@@ -445,8 +445,8 @@ class DriverCliTest(unittest.TestCase):
         os.environ.pop("FAKE_WX_WATCH_EVENTS", None)
         os.environ.pop("FAKE_WX_RESULT", None)
         os.environ.pop("FAKE_WX_EXIT", None)
-        self.hub = sc.EventHub()
-        self.driver = sc.NativeCoreDriver(
+        self.hub = na.EventHub()
+        self.driver = na.NativeCoreDriver(
             self.hub,
             wx_bin=self.wx,
             server_url="http://127.0.0.1:18990",
@@ -514,7 +514,7 @@ class DriverCliTest(unittest.TestCase):
                 os.unlink(path)
 
     def test_send_error_is_classified_and_not_retried(self):
-        with self.assertRaises(sc.SidecarSendError) as ctx:
+        with self.assertRaises(na.NativeApiSendError) as ctx:
             self.driver.send("filehelper", "FAIL_RISK")
         self.assertEqual(ctx.exception.code, "risk")
         sends = [c for c in self.calls() if "send" in c]
@@ -563,16 +563,16 @@ class DriverCliTest(unittest.TestCase):
 
     def test_cli_stderr_error_json_is_parsed_and_normalized(self):
         os.environ["FAKE_WX_ERROR_STDERR"] = "1"
-        with self.assertRaises(sc.CliFailure) as ctx:
+        with self.assertRaises(na.CliFailure) as ctx:
             self.driver._run_json(["moments", "article", "m1"])
         self.assertEqual(ctx.exception.code, "article_link_required")
         self.assertEqual(ctx.exception.message, "article_link_required")
         self.assertNotIn("{", ctx.exception.message)
-        self.assertEqual(sc._normalize_cli_error("unknown", json.dumps({"error": {"code": "article_link_required", "message": json.dumps({"error": {"code": "article_link_required", "message": "daemon request failed (409 Conflict): article_link_required"}})}})), ("article_link_required", "article_link_required"))
-        self.assertEqual(sc._normalize_cli_error("article_link_required", "daemon request failed (409 Conflict): " + json.dumps({"error": {"code": "article_link_required", "message": "article_link_required"}})), ("article_link_required", "article_link_required"))
-        self.assertEqual(sc._normalize_cli_error("unknown", json.dumps({"error": {"code": "article_link_required"}})), ("article_link_required", "article_link_required"))
+        self.assertEqual(na._normalize_cli_error("unknown", json.dumps({"error": {"code": "article_link_required", "message": json.dumps({"error": {"code": "article_link_required", "message": "daemon request failed (409 Conflict): article_link_required"}})}})), ("article_link_required", "article_link_required"))
+        self.assertEqual(na._normalize_cli_error("article_link_required", "daemon request failed (409 Conflict): " + json.dumps({"error": {"code": "article_link_required", "message": "article_link_required"}})), ("article_link_required", "article_link_required"))
+        self.assertEqual(na._normalize_cli_error("unknown", json.dumps({"error": {"code": "article_link_required"}})), ("article_link_required", "article_link_required"))
         os.environ["FAKE_WX_ERROR_STDERR"] = "2"
-        with self.assertRaises(sc.CliFailure) as no_message:
+        with self.assertRaises(na.CliFailure) as no_message:
             self.driver._run_json(["moments", "article", "m1"])
         self.assertEqual(no_message.exception.code, "article_link_required")
         self.assertEqual(no_message.exception.message, "article_link_required")
@@ -590,7 +590,7 @@ class DriverCliTest(unittest.TestCase):
             with self.subTest(exit_code=exit_code, state=payload.get("state"), operation_id=operation_id):
                 os.environ["FAKE_WX_EXIT"] = exit_code
                 os.environ["FAKE_WX_RESULT"] = json.dumps(payload)
-                with self.assertRaises(sc.CliFailure) as ctx:
+                with self.assertRaises(na.CliFailure) as ctx:
                     self.driver._run_json(["messages", "send", "filehelper", "--text", "x"])
                 self.assertEqual(ctx.exception.code, "outcome_unknown")
                 self.assertIn("operationId", ctx.exception.message)
@@ -599,11 +599,11 @@ class DriverCliTest(unittest.TestCase):
         # 普通非零退出且没有未知状态时仍归为 unknown，避免把普通失败误判为结果未知。
         os.environ["FAKE_WX_EXIT"] = "1"
         os.environ["FAKE_WX_RESULT"] = json.dumps({"id": "op-plain-failure", "state": "failed"})
-        with self.assertRaises(sc.CliFailure) as plain:
+        with self.assertRaises(na.CliFailure) as plain:
             self.driver._run_json(["messages", "send", "filehelper", "--text", "x"])
         self.assertEqual(plain.exception.code, "unknown")
 
-    def test_watch_loop_fetches_message_and_publishes_sidecar_event(self):
+    def test_watch_loop_fetches_message_and_publishes_native_api_event(self):
         os.environ["FAKE_WX_MESSAGES"] = json.dumps({
             "msg-1": {
                 "id": "msg-1", "threadId": "filehelper", "senderId": "filehelper", "direction": "incoming",
@@ -710,8 +710,8 @@ class WatchCursorTest(unittest.TestCase):
         os.environ["FAKE_WX_LOG"] = self.log
         for key in ("FAKE_WX_MESSAGE", "FAKE_WX_MESSAGES", "FAKE_WX_WATCH_EVENTS", "FAKE_WX_RESULT", "FAKE_WX_EXIT", "FAKE_WX_ERROR_STDERR"):
             os.environ.pop(key, None)
-        self.hub = sc.EventHub()
-        self.driver = sc.NativeCoreDriver(
+        self.hub = na.EventHub()
+        self.driver = na.NativeCoreDriver(
             self.hub,
             wx_bin=self.wx,
             server_url="http://127.0.0.1:18990",
@@ -861,9 +861,9 @@ class WatchCursorTest(unittest.TestCase):
 
 class HttpAppTest(unittest.TestCase):
     def setUp(self):
-        self.hub = sc.EventHub()
+        self.hub = na.EventHub()
         self.driver = FakeDriver(self.hub)
-        self.app = sc.SidecarApp(self.driver, api_key="test-key", host="127.0.0.1", port=0)
+        self.app = na.NativeApiApp(self.driver, api_key="test-key", host="127.0.0.1", port=0)
         self.app.start_background()
         self.base = "http://127.0.0.1:{}".format(self.app.port)
 
@@ -993,12 +993,12 @@ class SocialProtocolTest(unittest.TestCase):
         self.log = os.path.join(self.tmp.name, "wx.log")
         self.old_log = os.environ.get("FAKE_WX_LOG")
         os.environ["FAKE_WX_LOG"] = self.log
-        self.hub = sc.EventHub()
-        self.driver = sc.NativeCoreDriver(
+        self.hub = na.EventHub()
+        self.driver = na.NativeCoreDriver(
             self.hub, wx_bin=self.wx, server_url="http://127.0.0.1:18990",
             token_file="/tmp/not-a-real-token-file", account="wxbridge", command_timeout=5.0,
         )
-        self.app = sc.SidecarApp(self.driver, api_key="test-key", host="127.0.0.1", port=0)
+        self.app = na.NativeApiApp(self.driver, api_key="test-key", host="127.0.0.1", port=0)
         self.app.start_background()
         self.base = "http://127.0.0.1:{}".format(self.app.port)
 
@@ -1154,10 +1154,10 @@ class NativeProtocolExtensionTest(unittest.TestCase):
         d.calls.clear()
         np.execute_native(d, "me", "qr", {"style": "colorful"})
         self.assertEqual(d.calls[-1][0], ["me", "qr-code", "--style=colorful"])
-        with self.assertRaises(sc.SocialActionError) as ctx:
+        with self.assertRaises(na.SocialActionError) as ctx:
             np.execute_native(d, "me", "set", {"clearSignature": True, "signature": "x"})
         self.assertEqual(ctx.exception.code, "invalid")
-        with self.assertRaises(sc.SocialActionError):
+        with self.assertRaises(na.SocialActionError):
             np.execute_native(d, "me", "set", {"unknown": 1})
 
     def test_favorites_actions_and_validation(self):
@@ -1188,12 +1188,12 @@ class NativeProtocolExtensionTest(unittest.TestCase):
         self.assertEqual(media["media"]["contentType"], "image/png")
         self.assertTrue(base64.b64decode(media["media"]["contentBase64"]).startswith(b"\x89PNG"))
         for args in ({"text": "   "}, {"text": "x" * 4001}):
-            with self.assertRaises(sc.SocialActionError):
+            with self.assertRaises(na.SocialActionError):
                 np.execute_native(d, "favorites", "add-text", args)
-        with self.assertRaises(sc.SocialActionError):
+        with self.assertRaises(na.SocialActionError):
             np.execute_native(d, "favorites", "media", {"id": "fav-1", "quality": "huge"})
         for bad in ({"id": "-bad"}, {"id": "fav-1", "starred": "yes"}, {"id": "fav-1", "addTags": []}, {"limit": 0}):
-            with self.assertRaises(sc.SocialActionError):
+            with self.assertRaises(na.SocialActionError):
                 np.execute_native(d, "favorites", "list" if "limit" in bad else ("star" if "starred" in bad else ("set-tags" if "addTags" in bad else "remove")), bad)
 
     def test_messages_tools_and_validation(self):
@@ -1223,7 +1223,7 @@ class NativeProtocolExtensionTest(unittest.TestCase):
             ("reminder-remove", {"id": "bad id"}),
             ("delete-everything", {"id": "msg-1"}),
         ):
-            with self.assertRaises(sc.SocialActionError) as ctx:
+            with self.assertRaises(na.SocialActionError) as ctx:
                 np.execute_native(d, "messages", action, body)
             self.assertIn(ctx.exception.code, ("invalid", "unsupported"))
 
@@ -1245,7 +1245,7 @@ class NativeProtocolExtensionTest(unittest.TestCase):
             ("account-operations", "delete", {"id": "op"}),
             ("native-unknown", "list", {}),
         ):
-            with self.assertRaises(sc.SocialActionError) as ctx:
+            with self.assertRaises(na.SocialActionError) as ctx:
                 np.execute_native(d, domain, action, body)
             self.assertIn(ctx.exception.code, ("invalid", "unsupported"))
         caps = np.capabilities()

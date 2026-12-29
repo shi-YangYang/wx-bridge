@@ -1272,7 +1272,7 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
     return parts;
   }
 
-  /** 将非图片入站附件（file/voice/video）经 sidecar /media 下载并保存到 Agent 工作目录 inbox/。 */
+  /** 将非图片入站附件（file/voice/video）经 Native API /media 下载并保存到 Agent 工作目录 inbox/。 */
   private async saveMediaAttachment(
     account: Account,
     message: Message,

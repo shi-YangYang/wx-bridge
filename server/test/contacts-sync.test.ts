@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { FakeSidecar, createTestApp, waitFor } from './helpers.js';
+import { FakeNativeApi, createTestApp, waitFor } from './helpers.js';
 
-async function register(ctx: Awaited<ReturnType<typeof createTestApp>>, sidecar: FakeSidecar): Promise<string> {
+async function register(ctx: Awaited<ReturnType<typeof createTestApp>>, nativeApi: FakeNativeApi): Promise<string> {
   const created = await ctx.api('POST', '/api/accounts', {
     name: '联系人同步测试号',
-    adapter: 'sidecar',
-    adapterConfig: { baseUrl: sidecar.baseUrl, apiKey: 'sc-key' },
+    adapter: 'native-api',
+    adapterConfig: { baseUrl: nativeApi.baseUrl, apiKey: 'sc-key' },
     profile: 'balanced',
     warmupStartedAt: null,
   });
@@ -17,7 +17,7 @@ async function register(ctx: Awaited<ReturnType<typeof createTestApp>>, sidecar:
 }
 
 test('联系人目录同步：完整分页后按权威快照删除远端已移除联系人、更新备注；部分快照不误删', async () => {
-  const sidecar = await FakeSidecar.start();
+  const nativeApi = await FakeNativeApi.start();
   const ctx = await createTestApp();
   try {
     let directory: Array<Record<string, unknown>> = [
@@ -27,7 +27,7 @@ test('联系人目录同步：完整分页后按权威快照删除远端已移�
     ];
     const listCalls: any[] = [];
     let partialCoverage = false;
-    sidecar.protocolHandler = (_method, pathName, body) => {
+    nativeApi.protocolHandler = (_method, pathName, body) => {
       if (pathName === '/contacts' && body.action === 'list') {
         listCalls.push(body);
         const limit = Number(body.payload?.limit ?? 50);
@@ -53,7 +53,7 @@ test('联系人目录同步：完整分页后按权威快照删除远端已移�
       }
       return { status: 404, body: { ok: false, error: { code: 'unsupported', message: 'not found' } } };
     };
-    const accountId = await register(ctx, sidecar);
+    const accountId = await register(ctx, nativeApi);
     await waitFor(() => ctx.bridge.messages.listContacts(accountId).length === 3);
     assert.deepEqual(
       ctx.bridge.messages.listContacts(accountId).map((contact) => contact.id).sort(),
@@ -114,12 +114,12 @@ test('联系人目录同步：完整分页后按权威快照删除远端已移�
     );
   } finally {
     await ctx.close();
-    await sidecar.close();
+    await nativeApi.close();
   }
 });
 
 test('联系人目录同步：分页拉全超过 500 条，不再被单页/500 条截断', async () => {
-  const sidecar = await FakeSidecar.start();
+  const nativeApi = await FakeNativeApi.start();
   const ctx = await createTestApp();
   try {
     const total = 620;
@@ -129,7 +129,7 @@ test('联系人目录同步：分页拉全超过 500 条，不再被单页/500 �
       remark: index % 7 === 0 ? `备注${index}` : '',
     }));
     let calls = 0;
-    sidecar.protocolHandler = (_method, pathName, body) => {
+    nativeApi.protocolHandler = (_method, pathName, body) => {
       if (pathName === '/contacts' && body.action === 'list') {
         calls += 1;
         const offset = Number(body.payload?.cursor ?? 0);
@@ -139,7 +139,7 @@ test('联系人目录同步：分页拉全超过 500 条，不再被单页/500 �
       }
       return { status: 404, body: { ok: false, error: { code: 'unsupported', message: 'not found' } } };
     };
-    const accountId = await register(ctx, sidecar);
+    const accountId = await register(ctx, nativeApi);
     await waitFor(() => ctx.bridge.messages.listContacts(accountId).length === total, 8000);
     assert.equal(calls, 4);
     const stored = ctx.bridge.messages.listContacts(accountId);
@@ -148,12 +148,12 @@ test('联系人目录同步：分页拉全超过 500 条，不再被单页/500 �
     assert.equal(stored.find((contact) => contact.id === 'wxid_bulk_0006')?.remark, null);
   } finally {
     await ctx.close();
-    await sidecar.close();
+    await nativeApi.close();
   }
 });
 
 test('联系人 sync：原生同步完成后分页刷新本地目录并清理远端已删除联系人', async () => {
-  const sidecar = await FakeSidecar.start();
+  const nativeApi = await FakeNativeApi.start();
   const ctx = await createTestApp();
   try {
     let directory = [
@@ -161,7 +161,7 @@ test('联系人 sync：原生同步完成后分页刷新本地目录并清理远
       { id: 'wxid_sync_b', nickname: '同步乙', remark: '' },
     ];
     const actions: string[] = [];
-    sidecar.protocolHandler = (_method, pathName, body) => {
+    nativeApi.protocolHandler = (_method, pathName, body) => {
       if (pathName !== '/contacts') return { status: 404, body: { ok: false, error: { code: 'unsupported', message: 'not found' } } };
       actions.push(String(body.action));
       if (body.action === 'sync') {
@@ -183,8 +183,8 @@ test('联系人 sync：原生同步完成后分页刷新本地目录并清理远
       return { status: 404, body: { ok: false, error: { code: 'unsupported', message: 'not found' } } };
     };
     // 第二页根据游标返回其余联系人（重新注册 handler 的简单分页实现）。
-    const firstHandler = sidecar.protocolHandler;
-    sidecar.protocolHandler = (method, pathName, body) => {
+    const firstHandler = nativeApi.protocolHandler;
+    nativeApi.protocolHandler = (method, pathName, body) => {
       if (pathName === '/contacts' && body.action === 'list' && body.payload?.cursor === 'page-2') {
         actions.push('list');
         return {
@@ -194,7 +194,7 @@ test('联系人 sync：原生同步完成后分页刷新本地目录并清理远
       }
       return firstHandler(method, pathName, body);
     };
-    const accountId = await register(ctx, sidecar);
+    const accountId = await register(ctx, nativeApi);
     await waitFor(() => ctx.bridge.messages.listContacts(accountId).length === 2);
     assert.deepEqual(ctx.bridge.messages.listContacts(accountId).map((item) => item.id).sort(), ['wxid_sync_a', 'wxid_sync_b']);
 
@@ -211,6 +211,6 @@ test('联系人 sync：原生同步完成后分页刷新本地目录并清理远
     assert.equal(after.find((item) => item.id === 'wxid_sync_a')?.remark, '新备注甲');
   } finally {
     await ctx.close();
-    await sidecar.close();
+    await nativeApi.close();
   }
 });

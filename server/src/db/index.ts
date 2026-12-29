@@ -13,14 +13,25 @@ export function migrate(db: Db): void {
   }
   while (version < MIGRATIONS.length) {
     const sql = MIGRATIONS[version];
-    db.exec('BEGIN IMMEDIATE');
+    // v21（下标 20）重建 accounts 表以更新适配器 CHECK 约束；SQLite 需要在事务外临时关闭外键，
+    // 防止 DROP TABLE accounts 触发子表 ON DELETE CASCADE。完成后在 finally 恢复原状态。
+    const rebuildAccounts = version === 20;
+    const fkRow = rebuildAccounts
+      ? db.prepare('PRAGMA foreign_keys').get() as { foreign_keys?: number } | undefined
+      : undefined;
+    if (rebuildAccounts) db.exec('PRAGMA foreign_keys = OFF');
     try {
-      db.exec(sql);
-      db.exec(`PRAGMA user_version = ${version + 1}`);
-      db.exec('COMMIT');
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.exec(sql);
+        db.exec(`PRAGMA user_version = ${version + 1}`);
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    } finally {
+      if (rebuildAccounts) db.exec(`PRAGMA foreign_keys = ${fkRow?.foreign_keys ? 'ON' : 'OFF'}`);
     }
     version += 1;
   }

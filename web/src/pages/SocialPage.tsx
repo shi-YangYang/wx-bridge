@@ -224,7 +224,7 @@ function SocialContent({ accountId, section }: { accountId: string; section: Soc
   const caps = capabilitiesQuery.data?.capabilities;
   if (capabilitiesQuery.isLoading) return <LoadingBlock rows={4} />;
   if (capabilitiesQuery.isError) return <ErrorState error={capabilitiesQuery.error} onRetry={() => void capabilitiesQuery.refetch()} />;
-  const adapterSupported = caps?.adapter === 'sidecar';
+  const adapterSupported = caps?.adapter === 'native-api';
   const connected = caps?.connected === true;
   const sectionEnabled = section === 'requests'
     ? Boolean(caps?.friendRequests)
@@ -244,7 +244,7 @@ function SocialContent({ accountId, section }: { accountId: string; section: Soc
   };
   return (
     <div className="wb-social-page">
-      {!adapterSupported ? <div className="wb-state"><BeEmpty description="当前账号适配器不支持该功能（仅 sidecar）" /></div> : !connected ? (
+      {!adapterSupported ? <div className="wb-state"><BeEmpty description="当前账号适配器不支持该功能（仅 Native API）" /></div> : !connected ? (
         <div className="wb-state"><BeEmpty description="账号当前离线，请先扫码登录" /></div>
       ) : !sectionEnabled ? <div className="wb-state"><BeEmpty description="当前微信内核暂不支持该功能" /></div> : (
         <>

@@ -232,7 +232,7 @@ function linkInfoFromMessage(meta: Record<string, unknown>, kind: string, conten
     const fallback = content.replace(/^\[(?:链接|Link)\]\s*/i, '').trim();
     return fallback ? { title: fallback, url: '', description: '', sourceName: '' } : null;
   }
-  // 历史消息兼容：旧 sidecar 把分享卡片放在 kind=other 的 `[Link] 标题\nURL` 文本里。
+  // 历史消息兼容：旧 Native API 把分享卡片放在 kind=other 的 `[Link] 标题\nURL` 文本里。
   if (kind === 'other') return legacyLinkInfo(content);
   return null;
 }
@@ -932,7 +932,7 @@ function MessagesContent({ accountId, accountName, accountEnabled }: { accountId
                       const recall = recalledInfo(meta);
                       const recallNeedsAttachment = ['image', 'file', 'voice', 'video', 'sticker'].includes(item.kind) || (item.kind === 'other' && trimmed === '');
                       const recallNote = recallNeedsAttachment && !item.mediaPath ? '原附件未能归档' : '原文已保存在本地归档';
-                      // 历史数据兼容：旧侧车曾把引用回复标为 file（content 为正文），显示为普通文本而非文件卡片。
+                      // 历史数据兼容：旧 Native API 曾把引用回复标为 file（content 为正文），显示为普通文本而非文件卡片。
                       const legacyQuoteText = item.kind === 'file' && trimmed !== '' && !trimmed.startsWith('[文件]') && !item.mediaPath;
                       const isFile = item.kind === 'file' && !legacyQuoteText;
                       const isHistory = item.kind === 'chat_history';

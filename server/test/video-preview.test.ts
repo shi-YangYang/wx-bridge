@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { FakeSidecar, createTestApp, waitFor } from './helpers.js';
+import { FakeNativeApi, createTestApp, waitFor } from './helpers.js';
 
-test('视频消息预览：支持 sidecar 入站下载、出站媒体文件与 HTTP Range 分段', async () => {
-  const sidecar = await FakeSidecar.start();
+test('视频消息预览：支持 Native API 入站下载、出站媒体文件与 HTTP Range 分段', async () => {
+  const nativeApi = await FakeNativeApi.start();
   const videoBytes = Buffer.from('fake-mp4-video-payload-0123456789');
-  sidecar.mediaHandler = () => ({
+  nativeApi.mediaHandler = () => ({
     status: 200,
     body: {
       ok: true,
@@ -23,12 +23,12 @@ test('视频消息预览：支持 sidecar 入站下载、出站媒体文件与 H
   const ctx = await createTestApp();
   try {
     const created = await ctx.api('POST', '/api/accounts', {
-      name: '视频账号', adapter: 'sidecar', adapterConfig: { baseUrl: `${sidecar.baseUrl}/`, apiKey: 'sc-secret-key' }, profile: 'balanced', warmupStartedAt: null,
+      name: '视频账号', adapter: 'native-api', adapterConfig: { baseUrl: `${nativeApi.baseUrl}/`, apiKey: 'sc-secret-key' }, profile: 'balanced', warmupStartedAt: null,
     });
     assert.equal(created.statusCode, 201, created.body);
     const accountId = created.json().account.id as string;
     await waitFor(async () => (await ctx.api('GET', `/api/accounts/${accountId}`)).json().account.status === 'online');
-    sidecar.emit('message', {
+    nativeApi.emit('message', {
       conversationId: 'wxid_video_in', conversationName: '视频好友', conversationType: 'private',
       senderId: 'wxid_video_in', senderName: '视频好友', kind: 'video', content: '', externalId: 'sc_video_1',
     });
@@ -69,6 +69,6 @@ test('视频消息预览：支持 sidecar 入站下载、出站媒体文件与 H
     assert.deepEqual(outResponse.rawPayload, videoBytes.subarray(5));
   } finally {
     await ctx.close();
-    await sidecar.close();
+    await nativeApi.close();
   }
 });

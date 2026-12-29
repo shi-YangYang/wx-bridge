@@ -2,28 +2,28 @@ import assert from 'node:assert/strict';
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { FakeSidecar, createTestApp, waitFor } from './helpers.js';
+import { FakeNativeApi, createTestApp, waitFor } from './helpers.js';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x73, 0x6f, 0x63, 0x69, 0x61, 0x6c]);
 
 async function setup() {
-  const sidecar = await FakeSidecar.start();
+  const nativeApi = await FakeNativeApi.start();
   const ctx = await createTestApp();
   const created = await ctx.api('POST', '/api/accounts', {
-    name: '社交侧车',
-    adapter: 'sidecar',
-    adapterConfig: { baseUrl: sidecar.baseUrl, apiKey: 'sc-key' },
+    name: '社交Native API',
+    adapter: 'native-api',
+    adapterConfig: { baseUrl: nativeApi.baseUrl, apiKey: 'sc-key' },
     profile: 'balanced',
     warmupStartedAt: null,
   });
   assert.equal(created.statusCode, 201, created.body);
   const accountId = created.json().account.id as string;
   await waitFor(async () => (await ctx.api('GET', `/api/accounts/${accountId}`)).json().account.status === 'online');
-  return { sidecar, ctx, accountId };
+  return { nativeApi, ctx, accountId };
 }
 
 test('社交扩展：能力声明、联系人/标签读取与设置调用映射', async () => {
-  const { sidecar, ctx, accountId } = await setup();
+  const { nativeApi, ctx, accountId } = await setup();
   try {
     const capabilities = await ctx.api('GET', `/api/social/capabilities?accountId=${accountId}`);
     assert.equal(capabilities.statusCode, 200, capabilities.body);
@@ -31,7 +31,7 @@ test('社交扩展：能力声明、联系人/标签读取与设置调用映射'
     assert.equal(capabilities.json().capabilities.moments, true);
 
     const calls: Array<{ path: string; body: any }> = [];
-    sidecar.protocolHandler = (method, pathName, body) => {
+    nativeApi.protocolHandler = (method, pathName, body) => {
       calls.push({ path: pathName, body });
       if (pathName === '/contacts' && body.action === 'list') {
         return { status: 200, body: { ok: true, action: 'list', result: { items: [{ id: 'wxid_a', displayName: '联系人', remark: '', labels: [] }], nextCursor: null } } };
@@ -75,17 +75,17 @@ test('社交扩展：能力声明、联系人/标签读取与设置调用映射'
     assert.equal((await ctx.api('GET', `/api/contacts?accountId=${accountId}`)).json().items.length, 1);
     assert.equal((await ctx.api('GET', '/api/social/actions?accountId=missing')).statusCode, 404);
   } finally {
-    await sidecar.close();
+    await nativeApi.close();
     await ctx.close();
   }
 });
 
 test('好友申请：同意透传版本/隐私/幂等；拒绝与取消明确为本地清理并本地过滤', async () => {
-  const { sidecar, ctx, accountId } = await setup();
+  const { nativeApi, ctx, accountId } = await setup();
   try {
     const calls: Array<{ path: string; body: any }> = [];
     let listCalls = 0;
-    sidecar.protocolHandler = (_method, pathName, body) => {
+    nativeApi.protocolHandler = (_method, pathName, body) => {
       calls.push({ path: pathName, body });
       if (pathName === '/friend-requests' && body.action === 'list') {
         listCalls += 1;
@@ -140,7 +140,7 @@ test('好友申请：同意透传版本/隐私/幂等；拒绝与取消明确为
     });
     assert.equal(changedOptional.statusCode, 409, changedOptional.body);
     assert.equal(changedOptional.json().error.code, 'idempotency_conflict');
-    assert.equal(calls.length, countBeforeReplay, '幂等冲突不能再次调用 sidecar');
+    assert.equal(calls.length, countBeforeReplay, '幂等冲突不能再次调用 Native API');
 
     const reject = await ctx.api('POST', '/api/friend-requests/req_in/reject', { accountId, expectedVersion: 'v1' });
     assert.equal(reject.statusCode, 200, reject.body);
@@ -174,16 +174,16 @@ test('好友申请：同意透传版本/隐私/幂等；拒绝与取消明确为
     assert.equal(sendCall?.body.payload.idempotencyKey, 'send-key-1');
     assert.equal(listCalls >= 1, true);
   } finally {
-    await sidecar.close();
+    await nativeApi.close();
     await ctx.close();
   }
 });
 
 test('好友拒绝：补丁原生内核真实远端提交成功持久化 remote_applied，超时标 unknown 且同幂等键不重发', async () => {
-  const { sidecar, ctx, accountId } = await setup();
+  const { nativeApi, ctx, accountId } = await setup();
   try {
     let rejectCalls = 0;
-    sidecar.protocolHandler = (_method, pathName, body) => {
+    nativeApi.protocolHandler = (_method, pathName, body) => {
       if (pathName !== '/friend-requests') return { status: 404, body: { ok: false, error: { code: 'unsupported', message: 'not found' } } };
       if (body.action === 'list') {
         return { status: 200, body: { ok: true, action: 'list', result: { items: [
@@ -231,18 +231,18 @@ test('好友拒绝：补丁原生内核真实远端提交成功持久化 remote_
     assert.equal(list.json().items.some((item: any) => item.id === 'req-remote'), false);
     assert.equal(list.json().items.some((item: any) => item.id === 'req-timeout'), true);
   } finally {
-    await sidecar.close();
+    await nativeApi.close();
     await ctx.close();
   }
 });
 
 test('朋友圈：发布/评论幂等审计、结果未知不盲重试、媒体与文章代理、下载与通知', async () => {
-  const { sidecar, ctx, accountId } = await setup();
+  const { nativeApi, ctx, accountId } = await setup();
   try {
     const calls: Array<{ path: string; body: any }> = [];
     let failPost = false;
     const media = { media: { contentBase64: PNG.toString('base64'), contentType: 'image/png', size: PNG.length, filename: 'moment.png' } };
-    sidecar.protocolHandler = (_method, pathName, body) => {
+    nativeApi.protocolHandler = (_method, pathName, body) => {
       calls.push({ path: pathName, body });
       if (pathName !== '/moments') return { status: 404, body: { ok: false, error: { code: 'unsupported', message: 'not found' } } };
       if (body.action === 'post') {
@@ -318,17 +318,17 @@ test('朋友圈：发布/评论幂等审计、结果未知不盲重试、媒体�
     assert.equal(dry.statusCode, 200, dry.body);
     assert.deepEqual(dry.json().items, []);
   } finally {
-    await sidecar.close();
+    await nativeApi.close();
     await ctx.close();
   }
 });
 
 test('群组：建群、成员/管理员/公告/置顶/二维码/退群全动作路由', async () => {
-  const { sidecar, ctx, accountId } = await setup();
+  const { nativeApi, ctx, accountId } = await setup();
   try {
     const calls: Array<{ path: string; body: any }> = [];
     const media = { media: { contentBase64: PNG.toString('base64'), contentType: 'image/png', size: PNG.length, filename: 'qr.png' } };
-    sidecar.protocolHandler = (_method, pathName, body) => {
+    nativeApi.protocolHandler = (_method, pathName, body) => {
       calls.push({ path: pathName, body });
       if (pathName === '/groups' && body.action === 'qr-code') {
         return { status: 200, body: { ok: true, action: 'qr-code', result: media } };
@@ -391,7 +391,7 @@ test('群组：建群、成员/管理员/公告/置顶/二维码/退群全动作
     const invalidCreate = await ctx.api('POST', '/api/groups', { accountId, members: ['only_one'] });
     assert.equal(invalidCreate.statusCode, 422);
   } finally {
-    await sidecar.close();
+    await nativeApi.close();
     await ctx.close();
   }
 });

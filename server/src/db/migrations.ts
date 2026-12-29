@@ -583,4 +583,38 @@ export const MIGRATIONS: string[] = [
   DROP TABLE rule_once;
   ALTER TABLE rule_once_v20 RENAME TO rule_once;
   `,
+  `
+  -- v21：Native API 统一命名；账号适配器类型从历史 sidecar 迁移为 native-api，并重建 CHECK 约束。
+  -- 本迁移由 migrate() 临时关闭外键执行，子表外键引用仍指向 accounts，数据不会被级联删除。
+  CREATE TABLE accounts_v21 (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    adapter TEXT NOT NULL CHECK (adapter IN ('mock', 'native-api')),
+    adapter_config TEXT NOT NULL DEFAULT '{}',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'offline' CHECK (status IN ('online', 'offline', 'paused', 'risk_paused')),
+    wxid TEXT,
+    nickname TEXT,
+    profile TEXT NOT NULL DEFAULT 'cautious' CHECK (profile IN ('cautious', 'balanced', 'custom')),
+    limits_json TEXT,
+    warmup_started_at INTEGER,
+    risk_strikes INTEGER NOT NULL DEFAULT 0,
+    risk_reason TEXT,
+    risk_until INTEGER,
+    last_risk_at INTEGER,
+    pace_until INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    adapter_online INTEGER NOT NULL DEFAULT 0
+  );
+  INSERT INTO accounts_v21 (id, name, adapter, adapter_config, enabled, status, wxid, nickname, profile,
+                            limits_json, warmup_started_at, risk_strikes, risk_reason, risk_until,
+                            last_risk_at, pace_until, created_at, updated_at, adapter_online)
+  SELECT id, name, CASE WHEN adapter = 'sidecar' THEN 'native-api' ELSE adapter END, adapter_config,
+         enabled, status, wxid, nickname, profile, limits_json, warmup_started_at, risk_strikes,
+         risk_reason, risk_until, last_risk_at, pace_until, created_at, updated_at, adapter_online
+  FROM accounts;
+  DROP TABLE accounts;
+  ALTER TABLE accounts_v21 RENAME TO accounts;
+  `,
 ];
