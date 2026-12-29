@@ -65,6 +65,8 @@ interface LoginJob {
   state: LoginState;
   cancelled: boolean;
   qrDir?: string;
+  sidecarStarted?: boolean;
+  previousAutoStart?: boolean;
 }
 
 const idleState = (message = ''): LoginState => ({ status: 'idle', message, authenticated: false, qrReady: false });
@@ -167,6 +169,7 @@ export class LocalLoginService {
       writeFileSync(this.registryFile, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
     } catch (error) {
       this.logger.warn({ err: error instanceof Error ? error.message : String(error) }, 'failed to save local account registry');
+      throw error;
     }
   }
 
@@ -279,7 +282,17 @@ export class LocalLoginService {
       createdAt: Date.now(),
       autoStart: false,
     });
-    this.saveRegistry();
+    try {
+      this.saveRegistry();
+    } catch (error) {
+      this.registry.delete(accountId);
+      try {
+        rmSync(prepared.keyFile, { force: true });
+      } catch {
+        // 保留原始持久化错误
+      }
+      throw error;
+    }
   }
 
   async removeAccount(accountId: string): Promise<void> {
@@ -304,7 +317,12 @@ export class LocalLoginService {
     }
     this.sidecars.delete(entry.alias);
     this.registry.delete(accountId);
-    this.saveRegistry();
+    try {
+      this.saveRegistry();
+    } catch (error) {
+      this.registry.set(accountId, entry);
+      throw error;
+    }
     for (const file of [entry.keyFile, entry.cursorFile]) {
       try {
         rmSync(file, { force: true });
@@ -361,7 +379,7 @@ export class LocalLoginService {
         `微信登录尚未确认退出，账号未删除${detail ? `：${detail}` : ''}`,
       );
     }
-    const forget = await this.runWx(['auth', 'forget', '--yes', ...accountArgs], 12_000);
+    const forget = await this.runWx(['auth', 'forget', '--yes', ...accountArgs, '--wait', '8'], 15_000);
     let forgetState: string | null = null;
     try {
       const parsed = JSON.parse(forget.stdout.trim()) as { state?: string };
@@ -429,7 +447,9 @@ export class LocalLoginService {
   async start(accountId: string | undefined, options: { forceQr?: boolean } = {}): Promise<LocalLoginSnapshot> {
     const { account, job } = this.resolveJob(accountId);
     if (!account.enabled) throw unprocessable('account_disabled', '账号已停用，请先启用后再扫码登录');
-    if (job?.child) return this.snapshot(account.id);
+    if (job && (job.child || job.state.status === 'starting' || job.state.status === 'waiting')) {
+      return this.snapshot(account.id);
+    }
     if (this.registry.has(account.id)) return this.startManaged(account.id, options);
     if (this.primaryAvailable && normalizeUrl(account.adapterConfig.baseUrl) === normalizeUrl(this.config.localSidecarUrl)) {
       return this.startPrimary(account.id, options);
@@ -508,7 +528,7 @@ export class LocalLoginService {
       this.logger.warn({ err: error instanceof Error ? error.message : String(error) }, 'failed to prepare wx account slot');
       return this.snapshotOf(job);
     }
-    if (job.cancelled) return this.snapshotOf(job);
+    if (job.cancelled || this.jobs.get(accountId) !== job) return this.snapshot(accountId);
     const args = [
       '--json', 'auth', 'login', '--strategy', 'qr',
       ...(options.forceQr === false ? [] : ['--force-qr']),
@@ -681,7 +701,11 @@ export class LocalLoginService {
       job.state = { ...job.state, status: 'failed', message: '账号已停用，登录后未启动本地服务，请先启用账号', authenticated: false, qrReady: false, finishedAt: Date.now() };
       return;
     }
+    const existingSidecar = this.sidecars.get(entry.alias);
+    const hadSidecar = Boolean(existingSidecar && existingSidecar.exitCode === null);
+    job.previousAutoStart = entry.autoStart;
     const child = this.startManagedSidecar(entry);
+    job.sidecarStarted = !hadSidecar && Boolean(child);
     if (!child) {
       job.state = { ...job.state, status: 'failed', message: '微信登录成功，但本地服务启动失败，请重试', authenticated: false, qrReady: false, finishedAt: Date.now() };
       return;
@@ -689,8 +713,17 @@ export class LocalLoginService {
     const healthy = await this.waitSidecarHealthy(job, entry);
     if (job.cancelled) return;
     if (healthy) {
-      entry.autoStart = true;
-      this.saveRegistry();
+      const previousAutoStart = entry.autoStart;
+      try {
+        entry.autoStart = true;
+        this.saveRegistry();
+      } catch (error) {
+        entry.autoStart = previousAutoStart;
+        job.state = { ...job.state, status: 'failed', message: '微信已登录，但保存本机账号配置失败，请重试', authenticated: false, qrReady: false, finishedAt: Date.now() };
+        this.logger.warn({ err: error instanceof Error ? error.message : String(error) }, 'failed to persist managed account activation');
+        await this.stopManagedSidecar(job.accountId);
+        return;
+      }
       // 登出或禁用后适配器可能已被移除；sidecar 就绪后重建连接，避免出现“登录成功但账号仍离线”。
       if (this.hooks.restartAdapter) this.hooks.restartAdapter(job.accountId);
       else this.hooks.reconnectAdapter?.(job.accountId);
@@ -801,6 +834,9 @@ export class LocalLoginService {
       return this.snapshotOf(undefined);
     }
     if (!job) return this.snapshotOf(undefined);
+    if (job.state.status === 'success' || job.state.status === 'failed' || job.state.status === 'cancelled') {
+      return this.snapshotOf(job);
+    }
     job.cancelled = true;
     const child = job.child;
     job.state = { ...job.state, status: 'cancelled', message: '已取消登录', authenticated: false, qrReady: false, finishedAt: Date.now() };
@@ -830,6 +866,19 @@ export class LocalLoginService {
         if (child.exitCode !== null) finish();
       });
       if (job.child === child) job.child = null;
+    }
+    if (job.sidecarStarted) {
+      await this.stopManagedSidecar(accountId ?? job.accountId);
+      const entry = this.registry.get(job.accountId);
+      if (entry && job.previousAutoStart !== undefined && entry.autoStart !== job.previousAutoStart) {
+        entry.autoStart = job.previousAutoStart;
+        try {
+          this.saveRegistry();
+        } catch {
+          // 取消登录时尽量回滚持久状态，保留取消结果
+        }
+      }
+      job.sidecarStarted = false;
     }
     return this.snapshotOf(job);
   }

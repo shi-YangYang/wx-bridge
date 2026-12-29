@@ -284,14 +284,16 @@ async fn auth(
         AuthCommand::Forget {
             yes: _,
             idempotency_key,
+            wait,
         } => {
-            r.request(
+            let op = r.request(
                 Method::POST,
                 &r.path("forget-credentials")?,
                 Some(json!({"confirm":true})),
                 Some(&idempotency_key.unwrap_or_else(|| uuid::Uuid::new_v4().to_string())),
             )
-            .await?
+            .await?;
+            wait_operation(r, op, wait).await?
         }
     })
 }

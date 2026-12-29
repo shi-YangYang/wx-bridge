@@ -821,6 +821,9 @@ enum AuthCommand {
         /// Reuse this key when retrying so the daemon applies the request only once.
         #[arg(long)]
         idempotency_key: Option<String>,
+        /// Seconds to wait for completion; the work keeps running after the wait ends.
+        #[arg(long, default_value_t = 30)]
+        wait: u64,
     },
 }
 #[derive(Subcommand)]
