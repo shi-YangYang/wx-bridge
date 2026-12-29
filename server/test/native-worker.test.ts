@@ -601,3 +601,43 @@ test('Worker 模式适配器：send/media/avatar/stickers/chatAction/groupMember
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('升级兼容：旧账号保留 baseUrl/apiKey 时仍优先使用核心托管 Worker', async () => {
+  const dir = makeTempDir('wxbridge-worker-legacy-');
+  const tokenFile = path.join(dir, 'agent.token');
+  writeFileSync(tokenFile, 'fake-agent-token\n');
+  const env = writeFakeNativeWorker(dir);
+  const ctx = await createTestApp({
+    overrides: {
+      localNativeApiUrl: 'http://127.0.0.1:19991',
+      localNativeApiKey: 'old-key',
+      localNativeApiScript: undefined,
+      localNativeWorkerScript: env.script,
+      localNativeAccount: 'legacyWorker',
+      localNativeCursorFile: path.join(dir, 'legacy.cursor'),
+      localWxBin: process.execPath,
+      localAgentUrl: 'http://127.0.0.1:19990',
+      localAgentTokenFile: tokenFile,
+      localPython: process.execPath,
+      localCliEntry: process.execPath,
+    },
+  });
+  try {
+    const created = await ctx.api('POST', '/api/accounts', {
+      name: '旧 HTTP 配置升级号',
+      adapter: 'native-api',
+      adapterConfig: { baseUrl: 'http://127.0.0.1:19991', apiKey: 'old-key', autoStart: true },
+    });
+    assert.equal(created.statusCode, 201, created.body);
+    const accountId = created.json().account.id as string;
+    await waitFor(async () => {
+      const account = (await ctx.api('GET', `/api/accounts/${accountId}`)).json().account;
+      return account.status === 'online' && account.connected === true;
+    }, 5000);
+    const start = env.readLog('legacyWorker').filter((item) => item.event === 'start');
+    assert.equal(start.length, 1, '旧 baseUrl 账号应由核心拉起 Worker');
+  } finally {
+    await ctx.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

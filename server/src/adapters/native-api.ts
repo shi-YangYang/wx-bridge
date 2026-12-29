@@ -252,16 +252,18 @@ export class NativeApiAdapter implements MessagingAdapter {
       if (this.closing) return;
       await this.teardownAccount(account.id, false);
       const cfg = account.adapterConfig as Partial<NativeApiConfig>;
+      // 本机托管账号升级前可能仍保留旧独立 HTTP Native API 的 baseUrl/apiKey；
+      // 只要注册表能解析出 Worker 绑定，就必须优先走核心托管 Worker，而不是连接已废弃端口。
+      const target = this.resolveWorkerTarget(account);
+      if (target) {
+        this.startWorker(account.id, target, handlers);
+        return;
+      }
       if (cfg.baseUrl) {
         this.startHttp(account, cfg.baseUrl, cfg.apiKey, handlers);
         return;
       }
-      const target = this.resolveWorkerTarget(account);
-      if (!target) {
-        await this.safe(() => handlers.onStatus(account.id, false));
-        return;
-      }
-      this.startWorker(account.id, target, handlers);
+      await this.safe(() => handlers.onStatus(account.id, false));
     });
   }
 
