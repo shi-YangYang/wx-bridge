@@ -26,9 +26,11 @@ export function isUnknownWriteError(error: unknown): boolean {
     ? error.details as Record<string, unknown>
     : null;
   if (details?.outcomeUnknown === true || details?.status === 'unknown') return true;
+  // 同键请求仍由服务端处理时，必须保留同一幂等键等待终态。
+  if (details?.status === 'pending') return true;
   const code = error.code.toLowerCase();
   if (error.status === 0) return true;
-  if (['timeout', 'transient', 'unknown', 'outcome_unknown', 'network_error'].includes(code)) return true;
+  if (['timeout', 'transient', 'unknown', 'outcome_unknown', 'network_error', 'action_in_progress'].includes(code)) return true;
   if (code.endsWith('_uncertain') || code.endsWith('_unknown') || code.endsWith('_timeout')) return true;
   return error.status >= 500 && code !== 'offline';
 }
@@ -38,6 +40,76 @@ interface AttemptRecord {
   signature: string;
 }
 
+const ATTEMPTS_STORAGE_KEY = 'wx-bridge.write-guard.attempts.v1';
+const UNKNOWN_STORAGE_KEY = 'wx-bridge.write-guard.unknowns.v1';
+
+function loadAttempts(): Map<string, AttemptRecord> {
+  const result = new Map<string, AttemptRecord>();
+  try {
+    const raw = window.sessionStorage.getItem(ATTEMPTS_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) as unknown : null;
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (!item || typeof item !== 'object') continue;
+        const record = item as Partial<AttemptRecord>;
+        const scope = (item as { scope?: unknown }).scope;
+        if (typeof scope !== 'string' || !scope || typeof record.key !== 'string' || typeof record.signature !== 'string') continue;
+        result.set(scope, { key: record.key, signature: record.signature });
+      }
+    }
+  } catch {
+    // 存储不可用时退回内存态
+  }
+  return result;
+}
+
+function saveAttempts(records: Map<string, AttemptRecord>): void {
+  try {
+    window.sessionStorage.setItem(
+      ATTEMPTS_STORAGE_KEY,
+      JSON.stringify([...records.entries()].map(([scope, record]) => ({ scope, ...record }))),
+    );
+  } catch {
+    // 存储不可用时仍保留内存态
+  }
+}
+
+function loadUnknowns(): Map<string, UnknownWriteNotice> {
+  const result = new Map<string, UnknownWriteNotice>();
+  try {
+    const raw = window.sessionStorage.getItem(UNKNOWN_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) as unknown : null;
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (!item || typeof item !== 'object') continue;
+        const record = item as Partial<UnknownWriteNotice>;
+        if (typeof record.scope !== 'string' || typeof record.key !== 'string' || typeof record.error !== 'string') continue;
+        // 刷新/核对状态不跨刷新保留：重新打开页面必须重新核对远端状态。
+        result.set(record.scope, {
+          scope: record.scope,
+          key: record.key,
+          error: record.error,
+          refreshing: false,
+          refreshed: false,
+        });
+      }
+    }
+  } catch {
+    // 存储不可用时退回内存态
+  }
+  return result;
+}
+
+function saveUnknowns(records: Map<string, UnknownWriteNotice>): void {
+  try {
+    const persisted = [...records.values()].map(({ scope, key, error }) => ({ scope, key, error }));
+    if (persisted.length === 0) window.sessionStorage.removeItem(UNKNOWN_STORAGE_KEY);
+    else window.sessionStorage.setItem(UNKNOWN_STORAGE_KEY, JSON.stringify(persisted));
+  } catch {
+    // 存储不可用时仍保留内存态
+  }
+}
+
 /**
  * 为同一逻辑写操作维护稳定幂等键与未知结果状态。
  * - 同一 scope + signature 重试复用同一幂等键；
@@ -45,16 +117,21 @@ interface AttemptRecord {
  * - 成功后清除该操作记录，下一次逻辑操作使用新键。
  */
 export function useWriteGuard() {
-  const attemptsRef = useRef(new Map<string, AttemptRecord>());
-  const unknownRef = useRef(new Map<string, UnknownWriteNotice>());
+  // 页面内跳转或刷新后仍保留同一操作的幂等键与未结案状态；标签页关闭即清除。
+  const [initialStore] = useState(() => ({ attempts: loadAttempts(), unknowns: loadUnknowns() }));
+  const attemptsRef = useRef(initialStore.attempts);
+  const unknownRef = useRef(initialStore.unknowns);
   const pendingRef = useRef(new Set<string>());
-  const [unknowns, setUnknowns] = useState<Record<string, UnknownWriteNotice>>({});
+  const [unknowns, setUnknowns] = useState<Record<string, UnknownWriteNotice>>(() => (
+    Object.fromEntries(initialStore.unknowns.entries())
+  ));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [pending, setPending] = useState<Record<string, boolean>>({});
 
   const updateUnknown = useCallback((scope: string, notice: UnknownWriteNotice | null) => {
     if (notice) unknownRef.current.set(scope, notice);
     else unknownRef.current.delete(scope);
+    saveUnknowns(unknownRef.current);
     setUnknowns((previous) => {
       const next = { ...previous };
       if (notice) next[scope] = notice;
@@ -98,12 +175,14 @@ export function useWriteGuard() {
     if (!attempt || attempt.signature !== signature) {
       attempt = { key: newWriteKey(), signature };
       attemptsRef.current.set(scope, attempt);
+      saveAttempts(attemptsRef.current);
     }
     clearError(scope);
     setScopePending(scope, true);
     try {
       const value = await execute(attempt.key);
       attemptsRef.current.delete(scope);
+      saveAttempts(attemptsRef.current);
       return { ok: true, value, key: attempt.key };
     } catch (error) {
       const message = errorMessage(error);
@@ -118,6 +197,10 @@ export function useWriteGuard() {
         };
         updateUnknown(scope, notice);
       } else {
+        // 已明确失败（未提交或可确认未生效）时，下一次重试应开启新的幂等键；
+        // 服务端会拒绝复用与失败记录相同的键（409 failed），保留旧键会让重试永远失败。
+        attemptsRef.current.delete(scope);
+        saveAttempts(attemptsRef.current);
         setErrors((previous) => ({ ...previous, [scope]: message }));
       }
       return { ok: false, error: message, unknown };
@@ -145,6 +228,7 @@ export function useWriteGuard() {
     if (!current?.refreshed) return false;
     updateUnknown(scope, null);
     attemptsRef.current.delete(scope);
+    saveAttempts(attemptsRef.current);
     clearError(scope);
     return true;
   }, [clearError, updateUnknown]);
