@@ -113,7 +113,7 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
       queryClient.setQueryData<AgentToolsResponse>(['agent', 'tools'], (previous) => (
         previous ? { ...previous, autoReply: next.autoReply } : previous
       ));
-      toast.success(next.autoReply ? '新会话默认自动回复已开启' : '新会话默认自动回复已关闭');
+      toast.success(next.autoReply ? '全局默认自动回复已开启' : '全局默认自动回复已关闭');
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
@@ -217,8 +217,8 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
 
           <BePanel className="wb-reply-default-card">
             <div className="wb-reply-default-copy">
-              <strong>新会话默认自动回复</strong>
-              <span>只影响「跟随全局」的会话；单独开启或关闭的会话不受影响。</span>
+              <strong>全局默认自动回复</strong>
+              <span>只影响「跟随全局」的会话；新会话首次出现时仍默认关闭，可在下方单独开启。</span>
             </div>
             <BeRow className="wb-reply-default-control" align="center" gap={10}>
               <span className={`wb-reply-global-state ${listQuery.data?.globalAutoReply ? 'on' : ''}`}>
@@ -228,7 +228,7 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
                 checked={Boolean(listQuery.data?.globalAutoReply)}
                 loading={globalMutation.isPending}
                 disabled={globalMutation.isPending}
-                aria-label="新会话默认自动回复"
+                aria-label="全局默认自动回复"
                 onChange={(checked) => globalMutation.mutate(checked)}
               />
             </BeRow>
