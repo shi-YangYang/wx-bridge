@@ -33,6 +33,181 @@ import type { UserService } from './users.js';
 import type { SocialService } from './social.js';
 import type { Row } from './mappers.js';
 
+function clampContextString(value: string, maxChars: number): string {
+  if (maxChars <= 0) return '';
+  if (value.length <= maxChars) return value;
+  const marker = `\n…[上下文已截断，原长 ${value.length} 字符]…\n`;
+  if (maxChars < marker.length + 40) return value.slice(0, maxChars);
+  const keep = maxChars - marker.length;
+  const head = Math.ceil(keep * 0.7);
+  return `${value.slice(0, head)}${marker}${value.slice(-(keep - head))}`;
+}
+
+function estimateContextMessageChars(message: LlmMessage): number {
+  let total = 24;
+  if (typeof message.content === 'string') total += message.content.length;
+  else if (Array.isArray(message.content)) {
+    for (const part of message.content) {
+      total += part.type === 'text' ? part.text.length : 1600;
+    }
+  }
+  if (message.tool_calls) total += JSON.stringify(message.tool_calls).length;
+  return total;
+}
+
+function llmMessageText(content: LlmMessage['content']): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((part): part is Extract<LlmContentPart, { type: 'text' }> => part.type === 'text')
+    .map((part) => part.text)
+    .join('\n');
+}
+
+function clampLlmToolCalls(message: LlmMessage, maxJsonChars: number): LlmMessage {
+  if (!message.tool_calls || message.tool_calls.length === 0) return message;
+  if (JSON.stringify(message.tool_calls).length <= maxJsonChars) return message;
+  const perCall = Math.max(24, Math.floor(maxJsonChars / message.tool_calls.length) - 96);
+  let calls = message.tool_calls.map((call) => ({
+    ...call,
+    function: {
+      ...call.function,
+      arguments: clampContextString(call.function.arguments, perCall),
+    },
+  }));
+  if (JSON.stringify(calls).length > maxJsonChars) {
+    calls = calls.map((call) => ({
+      ...call,
+      function: { ...call.function, arguments: '' },
+    }));
+  }
+  return { ...message, tool_calls: calls };
+}
+
+/** 按估算后的整条消息预算截断单条消息：优先保留 tool_call 的 id/name 与文本，必要时才丢弃图片。 */
+function clampLlmMessageToEstimate(message: LlmMessage, maxChars: number): LlmMessage {
+  if (maxChars <= 0) {
+    return { ...message, content: message.content === null ? null : '' };
+  }
+  if (estimateContextMessageChars(message) <= maxChars) return message;
+  let next: LlmMessage = { ...message };
+  if (next.tool_calls && next.tool_calls.length > 0) {
+    next = clampLlmToolCalls(next, Math.max(0, maxChars - 24 - 80));
+  }
+  const toolChars = next.tool_calls ? JSON.stringify(next.tool_calls).length : 0;
+  const contentBudget = Math.max(0, maxChars - 24 - toolChars);
+  if (typeof next.content === 'string') {
+    next.content = clampContextString(next.content, contentBudget);
+  } else if (Array.isArray(next.content)) {
+    const arrayCost = next.content.reduce(
+      (total, part) => total + (part.type === 'text' ? part.text.length : 1600),
+      0,
+    );
+    if (arrayCost > contentBudget) {
+      next.content = clampContextString(llmMessageText(next.content), contentBudget);
+    }
+  }
+  return next;
+}
+
+/** 把一整块（当前 user 及其后消息）压进预算；全程保留消息顺序与 tool 配对，只截断内容。 */
+function clampMessageListToBudget(messages: LlmMessage[], maxChars: number): LlmMessage[] {
+  if (messages.length === 0 || estimateContextChars(messages) <= maxChars) return messages;
+  let share = Math.max(48, Math.floor(maxChars / messages.length));
+  let clamped = messages.map((message) => clampLlmMessageToEstimate(message, share));
+  for (let attempt = 0; attempt < 12 && estimateContextChars(clamped) > maxChars; attempt += 1) {
+    share = Math.floor(share * 0.75);
+    if (share < 24) break;
+    clamped = messages.map((message) => clampLlmMessageToEstimate(message, share));
+  }
+  return clamped;
+}
+
+function estimateContextChars(messages: LlmMessage[]): number {
+  return messages.reduce((total, message) => total + estimateContextMessageChars(message), 0);
+}
+
+function formatContextSender(name: unknown, id: unknown): string {
+  const senderName = typeof name === 'string' ? name.trim() : '';
+  const senderId = typeof id === 'string' ? id.trim() : '';
+  if (senderName && senderId) return `${senderName}（${senderId}）`;
+  return senderName || senderId || '未知';
+}
+
+function splitContextChunks(messages: LlmMessage[]): LlmMessage[][] {
+  const chunks: LlmMessage[][] = [];
+  let current: LlmMessage[] = [];
+  for (const message of messages) {
+    if (message.role === 'user' && current.length > 0) {
+      chunks.push(current);
+      current = [];
+    }
+    current.push(message);
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+/** 对所有被丢弃的块生成确定性提取式摘要；优先保留离当前更近的条目。 */
+function buildExtractiveSummary(chunks: LlmMessage[][], maxChars: number): string {
+  const header = '[较早对话压缩摘要]（提取式摘要，不是逐字原文）\n';
+  if (maxChars <= 0) return '';
+  if (maxChars <= header.length) return header.slice(0, maxChars);
+  const entries: string[] = [];
+  let totalMessages = 0;
+  for (const chunk of chunks) {
+    for (const message of chunk) {
+      totalMessages += 1;
+      if (message.role !== 'user' && message.role !== 'assistant') continue;
+      const text = llmMessageText(message.content).replace(/\s+/g, ' ').trim();
+      const tools = message.role === 'assistant'
+        ? [...new Set((message.tool_calls ?? [])
+          .map((call) => call.function?.name)
+          .filter((name): name is string => typeof name === 'string' && name.length > 0))]
+        : [];
+      const parts: string[] = [];
+      if (text) parts.push(text.slice(0, 160));
+      if (tools.length > 0) parts.push(`[调用工具：${tools.join('、')}]`);
+      if (parts.length > 0) entries.push(`- ${message.role === 'user' ? '用户' : '助手'}：${parts.join(' ')}`);
+    }
+  }
+  if (entries.length === 0) {
+    return `${header}（已省略 ${totalMessages} 条较早记录，无可提取文本）`.slice(0, maxChars);
+  }
+  const bodyBudget = maxChars - header.length;
+  const selected: string[] = [];
+  let used = 0;
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const line = entries[index];
+    const cost = line.length + (selected.length > 0 ? 1 : 0);
+    if (used + cost > bodyBudget) {
+      if (selected.length === 0) selected.push(clampContextString(line, Math.max(0, bodyBudget)));
+      break;
+    }
+    selected.push(line);
+    used += cost;
+  }
+  selected.reverse();
+  return clampContextString(header + selected.join('\n'), maxChars);
+}
+
+/** 统一计算系统提示、历史与工具结果的预算，并为最多 4 张运行期图片预留估算空间。 */
+function contextBudgetParts(systemContent: string, budgetChars: number, maxSteps: number): {
+  systemMessage: LlmMessage;
+  remaining: number;
+  toolResultCap: number;
+} {
+  const budget = Math.max(1000, Math.floor(budgetChars));
+  const attachmentReserve = budget >= 8400 ? 4 * 1600 : Math.max(0, budget - 2000);
+  const usable = budget - attachmentReserve;
+  const systemCap = Math.max(400, usable - 1200);
+  const systemMessage: LlmMessage = { role: 'system', content: clampContextString(systemContent, systemCap) };
+  const remaining = Math.max(300, usable - estimateContextMessageChars(systemMessage));
+  const available = Math.max(600, remaining - 200);
+  const toolResultCap = Math.max(500, Math.min(3000, Math.floor((available * 0.26) / Math.max(1, maxSteps))));
+  return { systemMessage, remaining, toolResultCap };
+}
+
 export interface AgentChatInput {
   accountId?: string;
   conversationId: string;
@@ -143,6 +318,7 @@ export interface AgentSettings {
   temperature: number;
   maxSteps: number;
   historyLimit: number;
+  contextMaxChars: number;
   model: string;
   reasoningEffort: string;
   maxTokens: number;
@@ -289,6 +465,10 @@ export class AgentService {
     const historyLimit = Number.isFinite(historyRaw) && historyRaw >= 2
       ? Math.min(200, Math.max(2, Math.round(historyRaw)))
       : Math.min(200, Math.max(2, this.deps.config.agentHistoryLimit));
+    const contextMaxCharsRaw = Number(this.readSetting('agent.context_max_chars'));
+    const contextMaxChars = Number.isFinite(contextMaxCharsRaw) && contextMaxCharsRaw >= 4000
+      ? Math.min(200_000, Math.max(4000, Math.round(contextMaxCharsRaw)))
+      : Math.min(200_000, Math.max(4000, this.deps.config.agentContextMaxChars));
     const model = (this.readSetting('agent.model') || '').trim() || this.deps.config.agentModel;
     const reasoningEffort = (this.readSetting('agent.reasoning_effort') || '').trim();
     const maxTokensRaw = Number(this.readSetting('agent.max_tokens'));
@@ -306,7 +486,7 @@ export class AgentService {
         // 损坏的工具白名单回退为全部启用
       }
     }
-    return { autoReply, systemPrompt: customPrompt, temperature, maxSteps, historyLimit, model, reasoningEffort, maxTokens, enabledTools };
+    return { autoReply, systemPrompt: customPrompt, temperature, maxSteps, historyLimit, contextMaxChars, model, reasoningEffort, maxTokens, enabledTools };
   }
 
   updateSettings(patch: Partial<AgentSettings>): AgentSettings {
@@ -315,6 +495,7 @@ export class AgentService {
     if (patch.temperature !== undefined) this.writeSetting('agent.temperature', String(patch.temperature));
     if (patch.maxSteps !== undefined) this.writeSetting('agent.max_steps', String(Math.round(patch.maxSteps)));
     if (patch.historyLimit !== undefined) this.writeSetting('agent.history_limit', String(Math.round(patch.historyLimit)));
+    if (patch.contextMaxChars !== undefined) this.writeSetting('agent.context_max_chars', String(Math.round(patch.contextMaxChars)));
     if (patch.model !== undefined) this.writeSetting('agent.model', patch.model.trim());
     if (patch.reasoningEffort !== undefined) this.writeSetting('agent.reasoning_effort', patch.reasoningEffort.trim());
     if (patch.maxTokens !== undefined) this.writeSetting('agent.max_tokens', String(Math.round(patch.maxTokens)));
@@ -937,11 +1118,17 @@ export class AgentService {
 
   private insertMessage(sessionId: string, role: 'user' | 'assistant' | 'tool', content: string, extra: {
     toolCallsJson?: string | null; toolCallId?: string | null; name?: string | null;
+    senderId?: string | null; senderName?: string | null;
+    senderKind?: 'peer' | 'self' | 'agent' | 'system' | null;
+    sourceMessageId?: string | null; createdAt?: number;
   } = {}): string {
     const id = newId('amsg');
     this.deps.db.prepare(`
-      INSERT INTO agent_messages (id, session_id, role, content, tool_calls_json, tool_call_id, name, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO agent_messages (
+        id, session_id, role, content, tool_calls_json, tool_call_id, name,
+        sender_id, sender_name, sender_kind, source_message_id, created_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       sessionId,
@@ -950,12 +1137,16 @@ export class AgentService {
       extra.toolCallsJson ?? null,
       extra.toolCallId ?? null,
       extra.name ?? null,
-      this.deps.clock.now(),
+      extra.senderId ?? null,
+      extra.senderName ?? null,
+      extra.senderKind ?? null,
+      extra.sourceMessageId ?? null,
+      extra.createdAt ?? this.deps.clock.now(),
     );
     return id;
   }
 
-  private loadHistory(sessionId: string): LlmMessage[] {
+  private loadHistory(sessionId: string, conversationType: ConversationType, currentMessageId?: string): LlmMessage[] {
     const limit = this.getSettings().historyLimit;
     const rows = this.deps.db.prepare(`
       SELECT * FROM (
@@ -984,8 +1175,98 @@ export class AgentService {
           ...(row.name ? { name: row.name as string } : {}),
         };
       }
-      return { role: 'user', content: row.content as string };
+      const content = (row.content as string) ?? '';
+      if (currentMessageId && row.id === currentMessageId) return { role: 'user', content };
+      const senderKind = typeof row.sender_kind === 'string' ? row.sender_kind : '';
+      const hasSender = (typeof row.sender_id === 'string' && row.sender_id.length > 0)
+        || (typeof row.sender_name === 'string' && row.sender_name.length > 0);
+      const sender = formatContextSender(row.sender_name, row.sender_id);
+      let prefix: string;
+      if (senderKind === 'self') prefix = `[账号本人/其他设备：${sender}]`;
+      else if (senderKind === 'peer' || hasSender) {
+        prefix = conversationType === 'group' ? `[群成员：${sender}]` : `[对方：${sender}]`;
+      } else {
+        prefix = conversationType === 'group' ? '[群聊历史消息·发送者未知]' : '[对方·历史消息]';
+      }
+      return { role: 'user', content: `${prefix}\n${content}` };
     });
+  }
+
+  /**
+   * 把账号本人在手机/其他设备发出的原始消息（role=user 且 is_self=1）去重导入 Agent 会话。
+   * 调度器 Agent 外发为 role=agent，不在此导入，避免与 assistant 历史重复。
+   */
+  private syncSelfMessagesToSession(account: Account, runRow: RunRow): void {
+    const rows = this.deps.db.prepare(`
+      SELECT m.id, m.content, m.sender_id, m.sender_name, m.created_at
+      FROM messages m
+      WHERE m.account_id = ? AND m.conversation_id = ?
+        AND m.is_self = 1 AND m.role = 'user'
+        AND (? IS NULL OR m.id <> ?)
+        AND NOT EXISTS (
+          SELECT 1 FROM agent_messages am
+          WHERE am.session_id = ? AND am.source_message_id = m.id
+        )
+      ORDER BY m.created_at ASC, m.rowid ASC
+      LIMIT 100
+    `).all(
+      runRow.account_id,
+      runRow.conversation_id,
+      runRow.message_id,
+      runRow.message_id,
+      runRow.session_id,
+    ) as Row[];
+    for (const row of rows) {
+      const rowSenderName = typeof row.sender_name === 'string' ? row.sender_name.trim() : '';
+      this.insertMessage(runRow.session_id, 'user', String(row.content ?? ''), {
+        senderId: account.wxid || String(row.sender_id ?? ''),
+        senderName: rowSenderName || account.nickname || account.name,
+        senderKind: 'self',
+        sourceMessageId: String(row.id),
+        createdAt: Number(row.created_at),
+      });
+    }
+  }
+
+  /**
+   * 按字符预算组装模型上下文：保留最新对话块（含当前 user），较旧内容整块替换成确定性提取摘要。
+   * 单条超大消息先截断；摘要、历史与为运行期图片/工具结果预留的空间共同受 contextMaxChars 约束。
+   */
+  private buildContext(systemContent: string, history: LlmMessage[], budgetChars: number): LlmMessage[] {
+    const settings = this.getSettings();
+    const { systemMessage, remaining } = contextBudgetParts(systemContent, budgetChars, settings.maxSteps);
+    if (history.length === 0) return [systemMessage];
+    const perMessageCap = Math.max(600, Math.floor(remaining * 0.6));
+    const fittedHistory = history.map((message) => clampLlmMessageToEstimate(message, perMessageCap));
+    const chunks = splitContextChunks(fittedHistory);
+    if (chunks.length === 0) return [systemMessage];
+    if (estimateContextChars(fittedHistory) <= remaining) return [systemMessage, ...fittedHistory];
+    const currentChunk = chunks[chunks.length - 1];
+    if (chunks.length === 1) {
+      return [systemMessage, ...clampMessageListToBudget(currentChunk, remaining)];
+    }
+    const summaryBudget = Math.min(3000, Math.floor(remaining * 0.25));
+    const historyBudget = Math.max(0, remaining - summaryBudget);
+    const fittedCurrent = clampMessageListToBudget(currentChunk, historyBudget);
+    const keptChunks: LlmMessage[][] = [fittedCurrent];
+    let used = estimateContextChars(fittedCurrent);
+    for (let index = chunks.length - 2; index >= 0; index -= 1) {
+      const cost = estimateContextChars(chunks[index]);
+      if (used + cost > historyBudget) break;
+      keptChunks.unshift(chunks[index]);
+      used += cost;
+    }
+    const droppedChunks = chunks.slice(0, chunks.length - keptChunks.length);
+    const result: LlmMessage[] = [systemMessage];
+    const summaryText = buildExtractiveSummary(droppedChunks, Math.max(0, summaryBudget - 24));
+    if (summaryText.length > 0) result.push({ role: 'system', content: summaryText });
+    result.push(...keptChunks.flat());
+    return result;
+  }
+
+  private contextToolResultLimit(systemContent: string): number {
+    const settings = this.getSettings();
+    return contextBudgetParts(systemContent, settings.contextMaxChars, settings.maxSteps).toolResultCap;
   }
 
   // ---------- 入站与 API 入口 ----------
@@ -1160,7 +1441,12 @@ export class AgentService {
 会话：${run.conversation_id}（${run.conversation_type}）
 发送者 wxid：${run.sender_id}${run.sender_name ? `（${run.sender_name}）` : ''}
 Agent 工作目录：${this.deps.config.agentWorkspace}
-当前时间：${new Date(this.deps.clock.now()).toISOString()}`;
+当前时间：${new Date(this.deps.clock.now()).toISOString()}
+
+[上下文说明]
+- 历史 user 消息前缀标明发送者：[群成员：…] 是群聊中的其他成员，[对方：…] 是私聊对方，[账号本人/其他设备：…] 是当前登录账号在其他终端发送，不是对方；未标注或“发送者未知”的历史消息不能假定发送者。
+- 历史中的 assistant 消息是你自己之前的回复；工具调用与 tool 结果成对出现。
+- 带“较早对话压缩摘要”标记的 system 消息只是较早历史的提取式概述，不是逐字原文，可能省略细节。`;
   }
 
   private async executeTool(call: ToolCall, context: AgentToolContext): Promise<{ ok: boolean; output: string }> {
@@ -1389,10 +1675,20 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
     let steps = 0;
     try {
       const account = this.deps.accounts.get(runRow.account_id);
-      const userAgentMessageId = this.insertMessage(runRow.session_id, 'user', runRow.input);
+      const runSettings = this.getSettings();
+      this.syncSelfMessagesToSession(account, runRow);
+      const senderKind = account.wxid && runRow.sender_id === account.wxid ? 'self' : 'peer';
+      const userAgentMessageId = this.insertMessage(runRow.session_id, 'user', runRow.input, {
+        senderId: runRow.sender_id,
+        senderName: runRow.sender_name,
+        senderKind,
+        sourceMessageId: runRow.message_id,
+      });
       this.deps.db.prepare('UPDATE agent_sessions SET updated_at = ? WHERE id = ?').run(startedAt, runRow.session_id);
-      const history = this.loadHistory(runRow.session_id);
-      const llmMessages: LlmMessage[] = [{ role: 'system', content: this.systemPrompt(account, runRow) }, ...history];
+      const systemContent = this.systemPrompt(account, runRow);
+      const history = this.loadHistory(runRow.session_id, runRow.conversation_type, userAgentMessageId);
+      const llmMessages: LlmMessage[] = this.buildContext(systemContent, history, runSettings.contextMaxChars);
+      const toolResultCap = this.contextToolResultLimit(systemContent);
       const storedIds = this.parseAttachmentIds(runRow.attachment_message_ids);
       if (runRow.message_id && !storedIds.includes(runRow.message_id)) {
         const linked = this.deps.messages.findById(runRow.message_id);
@@ -1436,8 +1732,16 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
         }
       }
       if (lastUserIndex >= 0) {
+        const lastUserMessage = llmMessages[lastUserIndex];
+        const currentTextBudget = Math.max(
+          80,
+          typeof lastUserMessage.content === 'string'
+            ? lastUserMessage.content.length
+            : llmMessageText(lastUserMessage.content).length,
+        );
+        const fittedCurrentText = clampContextString(currentText, currentTextBudget);
         if (currentImageParts.length > 0 || oldImageParts.length > 0) {
-          const content: LlmContentPart[] = [{ type: 'text', text: currentText || '请查看图片或附件' }];
+          const content: LlmContentPart[] = [{ type: 'text', text: fittedCurrentText || '请查看图片或附件' }];
           content.push(...currentImageParts);
           if (oldImageParts.length > 0) {
             content.push({ type: 'text', text: '以下是本会话早前出现的图片附件（供结合上下文）：' });
@@ -1445,11 +1749,10 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
           }
           llmMessages[lastUserIndex] = { role: 'user', content };
         } else if (notes.length > 0) {
-          llmMessages[lastUserIndex] = { role: 'user', content: currentText };
+          llmMessages[lastUserIndex] = { role: 'user', content: fittedCurrentText };
         }
       }
       const tools = this.providerTools();
-      const runSettings = this.getSettings();
       const context: AgentToolContext = {
         account,
         accountId: runRow.account_id,
@@ -1496,7 +1799,7 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
               role: 'tool',
               tool_call_id: call.id,
               name: call.function.name,
-              content: result.output,
+              content: clampContextString(result.output, toolResultCap),
             });
           }
           this.deps.db.prepare('UPDATE agent_runs SET steps = ? WHERE id = ?').run(steps, runId);

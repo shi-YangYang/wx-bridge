@@ -186,6 +186,7 @@ export interface AgentSettingsResponse {
   temperature: number;
   maxSteps: number;
   historyLimit: number;
+  contextMaxChars: number;
   model: string;
   reasoningEffort: string;
   maxTokens: number;

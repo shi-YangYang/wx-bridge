@@ -161,6 +161,7 @@ export const agentSettingsSchema = z.object({
   temperature: z.number().min(0, 'temperature 范围为 0–2').max(2, 'temperature 范围为 0–2').optional(),
   maxSteps: z.number().int('最大步数必须是整数').min(1, '最大步数范围为 1–12').max(12, '最大步数范围为 1–12').optional(),
   historyLimit: z.number().int('历史条数必须是整数').min(2, '历史条数范围为 2–200').max(200, '历史条数范围为 2–200').optional(),
+  contextMaxChars: z.number().int('上下文容量必须是整数').min(4000, '上下文容量范围为 4000–200000').max(200000, '上下文容量范围为 4000–200000').optional(),
   model: z.string().trim().max(200, '模型 ID 不能超过 200 个字符').optional(),
   reasoningEffort: z.string().trim().max(32, '思考强度名称不能超过 32 个字符').optional(),
   maxTokens: z.number().int('最大输出 token 必须是整数').min(0, '最大输出 token 范围为 0–32768').max(32768, '最大输出 token 范围为 0–32768').optional(),

@@ -20,6 +20,7 @@ interface SettingsForm {
   temperature: number;
   maxSteps: number;
   historyLimit: number;
+  contextMaxChars: number;
   maxTokens: number;
   enabledTools: string[];
 }
@@ -29,6 +30,7 @@ const DEFAULT_FORM: SettingsForm = {
   temperature: 0.7,
   maxSteps: 6,
   historyLimit: 30,
+  contextMaxChars: 20000,
   maxTokens: 0,
   enabledTools: [],
 };
@@ -39,6 +41,7 @@ function toForm(settings: AgentSettingsResponse): SettingsForm {
     temperature: settings.temperature,
     maxSteps: settings.maxSteps,
     historyLimit: settings.historyLimit,
+    contextMaxChars: settings.contextMaxChars ?? 20000,
     maxTokens: settings.maxTokens ?? 0,
     enabledTools: settings.enabledTools ?? [],
   };
@@ -91,6 +94,7 @@ function AgentSettingsContent() {
       form.temperature !== savedForm.temperature ||
       form.maxSteps !== savedForm.maxSteps ||
       form.historyLimit !== savedForm.historyLimit ||
+      form.contextMaxChars !== savedForm.contextMaxChars ||
       form.maxTokens !== savedForm.maxTokens ||
       !sameTools(form.enabledTools, savedForm.enabledTools)
     ),
@@ -177,6 +181,7 @@ function AgentSettingsContent() {
       temperature: form.temperature,
       maxSteps: Math.round(form.maxSteps),
       historyLimit: Math.round(form.historyLimit),
+      contextMaxChars: Math.round(form.contextMaxChars),
       maxTokens: Math.max(0, Math.round(form.maxTokens)),
       enabledTools: form.enabledTools,
     });
@@ -331,6 +336,20 @@ function AgentSettingsContent() {
                         style={{ width: '100%' }}
                       />
                       <BeText as="span" className="wb-form-hint">2–200，每次读取最近记录的上限</BeText>
+                    </BeStack>
+                    <BeStack className="wb-agent-param-item" gap={6}>
+                      <BeText as="label" strong>上下文容量上限（字符）</BeText>
+                      <BeInputNumber
+                        value={form.contextMaxChars}
+                        min={4000}
+                        max={200000}
+                        step={1000}
+                        precision={0}
+                        disabled={settingsMutation.isPending}
+                        onChange={(value) => { if (typeof value === 'number') setForm((current) => ({ ...current, contextMaxChars: value })); }}
+                        style={{ width: '100%' }}
+                      />
+                      <BeText as="span" className="wb-form-hint">4000–200000，超出预算的早期历史会压缩为摘要并截断超长内容</BeText>
                     </BeStack>
                     <BeStack className="wb-agent-param-item" gap={6}>
                       <BeText as="label" strong>最大输出 Token</BeText>

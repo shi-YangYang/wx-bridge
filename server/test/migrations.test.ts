@@ -277,3 +277,47 @@ test('迁移 v20→v21：sidecar 适配器迁移为 native-api，保留关联数
     db.close();
   }
 });
+
+test('迁移 v21→v22：agent_messages 增加发送者与来源消息列，旧记录保留且可去重索引', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec('PRAGMA foreign_keys = ON');
+    for (const sql of MIGRATIONS.slice(0, MIGRATIONS.length - 1)) db.exec(sql);
+    db.exec(`PRAGMA user_version = ${MIGRATIONS.length - 1}`);
+    db.prepare('INSERT INTO accounts (id, name, adapter, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .run('acc_ctx', '上下文迁移', 'mock', 1000, 1000);
+    db.prepare(`
+      INSERT INTO agent_sessions (id, account_id, conversation_id, conversation_type, created_at, updated_at)
+      VALUES ('asess_ctx', 'acc_ctx', 'wxid_peer', 'private', 1000, 1000)
+    `).run();
+    db.prepare(`
+      INSERT INTO agent_messages (id, session_id, role, content, created_at)
+      VALUES ('am_old', 'asess_ctx', 'user', '旧历史消息', 1000)
+    `).run();
+
+    migrate(db);
+    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, MIGRATIONS.length);
+    const columns = (db.prepare('PRAGMA table_info(agent_messages)').all() as Array<{ name: string }>).map((column) => column.name);
+    for (const column of ['sender_id', 'sender_name', 'sender_kind', 'source_message_id']) {
+      assert.ok(columns.includes(column), `missing agent_messages.${column}`);
+    }
+    const indexes = (db.prepare('PRAGMA index_list(agent_messages)').all() as Array<{ name: string }>).map((index) => index.name);
+    assert.ok(indexes.includes('idx_agent_messages_source'));
+    const old = db.prepare("SELECT id, content, sender_id, sender_kind, source_message_id FROM agent_messages WHERE id = 'am_old'").get() as Record<string, unknown>;
+    assert.equal(old.content, '旧历史消息');
+    assert.equal(old.sender_id, null);
+    assert.equal(old.sender_kind, null);
+    assert.equal(old.source_message_id, null);
+
+    db.prepare(`
+      INSERT INTO agent_messages (id, session_id, role, content, sender_id, sender_name, sender_kind, source_message_id, created_at)
+      VALUES ('am_new', 'asess_ctx', 'user', '手机端消息', 'wxid_self', '本人', 'self', 'msg_phone', 1001)
+    `).run();
+    const inserted = db.prepare("SELECT sender_kind, source_message_id FROM agent_messages WHERE id = 'am_new'").get() as { sender_kind: string; source_message_id: string };
+    assert.equal(inserted.sender_kind, 'self');
+    assert.equal(inserted.source_message_id, 'msg_phone');
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  } finally {
+    db.close();
+  }
+});

@@ -43,6 +43,8 @@ export interface AppConfig {
   agentTools: string[];
   agentAllowedWxids: string[];
   agentHistoryLimit: number;
+  /** Agent 单次请求上下文容量上限（字符数估算，包含系统提示与摘要）。 */
+  agentContextMaxChars: number;
   agentSystemPrompt?: string;
   mediaDir: string;
   mediaMaxBytes: number;
@@ -215,6 +217,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     agentTools: list(env.WX_BRIDGE_AGENT_TOOLS),
     agentAllowedWxids: list(env.WX_BRIDGE_AGENT_ALLOWED_WXIDS),
     agentHistoryLimit: positiveInt(env.WX_BRIDGE_AGENT_HISTORY_LIMIT, 30, 'WX_BRIDGE_AGENT_HISTORY_LIMIT'),
+    agentContextMaxChars: positiveInt(env.WX_BRIDGE_AGENT_CONTEXT_MAX_CHARS, 20000, 'WX_BRIDGE_AGENT_CONTEXT_MAX_CHARS'),
     agentSystemPrompt: env.WX_BRIDGE_AGENT_SYSTEM_PROMPT?.trim() || undefined,
     mediaDir,
     mediaMaxBytes: positiveInt(env.WX_BRIDGE_MEDIA_MAX_BYTES, 25 * 1024 * 1024, 'WX_BRIDGE_MEDIA_MAX_BYTES'),

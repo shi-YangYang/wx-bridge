@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
+import type { LlmMessage } from '../src/agent/types.js';
 import { createMockAccount, createTestApp, enableAutoReplyConversations, waitFor } from './helpers.js';
 
 test('Agent 服务端运行时：入站触发 mock LLM，工具调用、会话持久化、规则/命令优先级与群聊默认接入', async () => {
@@ -756,5 +757,312 @@ test('Agent 投递失败：账号暂停导致最终回复未入队时运行标�
     assert.equal(duplicate.statusCode, 409);
   } finally {
     await ctx.close();
+  }
+});
+
+test('Agent 上下文身份：群聊历史 user 前缀区分成员，当前消息保持原文', async () => {
+  const requests: any[] = [];
+  const server = createServer((request, response) => {
+    let raw = '';
+    request.on('data', (chunk) => { raw += chunk; });
+    request.on('end', () => {
+      requests.push(JSON.parse(raw || '{}'));
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({
+        choices: [{ message: { role: 'assistant', content: `reply-${requests.length}` } }],
+      }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as AddressInfo).port;
+  const ctx = await createTestApp({
+    overrides: {
+      agentEnabled: true,
+      agentProvider: 'openai',
+      agentBaseUrl: `http://127.0.0.1:${port}`,
+      agentApiKey: 'ctx-identity-key',
+      agentModel: 'test-model',
+      agentMaxRetries: 0,
+    },
+  });
+  try {
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    enableAutoReplyConversations(ctx, account.id, 'room_ctx_identity@chatroom');
+    const send = async (senderId: string, senderName: string, content: string, externalId: string) => {
+      const response = await ctx.api('POST', `/api/dev/accounts/${account.id}/inbound`, {
+        conversationId: 'room_ctx_identity@chatroom',
+        conversationType: 'group',
+        conversationName: '上下文群',
+        senderId,
+        senderName,
+        kind: 'text',
+        content,
+        externalId,
+      });
+      assert.equal(response.statusCode, 200, response.body);
+      await ctx.bridge.agent.waitForIdle();
+    };
+    await send('wxid_member_a', '成员甲', '第一句', 'ctx-group-1');
+    await send('wxid_member_b', '成员乙', '第二句', 'ctx-group-2');
+    assert.equal(requests.length, 2);
+    const secondMessages = requests[1].messages as any[];
+    const oldUser = secondMessages.find(
+      (message: any) => message.role === 'user' && typeof message.content === 'string' && message.content.includes('第一句'),
+    );
+    assert.ok(oldUser);
+    assert.equal(oldUser.content, '[群成员：成员甲（wxid_member_a）]\n第一句');
+    assert.ok(secondMessages.some((message: any) => message.role === 'assistant' && message.content === 'reply-1'));
+    const userMessages = secondMessages.filter((message: any) => message.role === 'user');
+    assert.equal(userMessages.at(-1).content, '第二句');
+    assert.match(secondMessages[0].content, /\[上下文说明\]/);
+  } finally {
+    await ctx.bridge.agent.waitForIdle();
+    await ctx.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Agent 上下文身份：本人手机消息按 self 导入且去重，Agent 外发不重复进入上下文', async () => {
+  const requests: any[] = [];
+  const server = createServer((request, response) => {
+    let raw = '';
+    request.on('data', (chunk) => { raw += chunk; });
+    request.on('end', () => {
+      requests.push(JSON.parse(raw || '{}'));
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({
+        choices: [{ message: { role: 'assistant', content: `reply-${requests.length}` } }],
+      }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as AddressInfo).port;
+  const ctx = await createTestApp({
+    overrides: {
+      agentEnabled: true,
+      agentProvider: 'openai',
+      agentBaseUrl: `http://127.0.0.1:${port}`,
+      agentApiKey: 'ctx-self-key',
+      agentModel: 'test-model',
+      agentMaxRetries: 0,
+    },
+  });
+  try {
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    const fullAccount = ctx.bridge.accounts.get(account.id);
+    assert.ok(fullAccount.wxid);
+    const selfMessage = ctx.bridge.messages.recordOutbound(fullAccount, {
+      conversationId: 'wxid_self_ctx',
+      conversationType: 'private',
+      content: '手机端本人消息',
+      kind: 'text',
+      role: 'user',
+    });
+    ctx.bridge.messages.recordOutbound(fullAccount, {
+      conversationId: 'wxid_self_ctx',
+      conversationType: 'private',
+      content: 'AGENT_OUTBOUND_EXCLUDED',
+      kind: 'text',
+      role: 'agent',
+    });
+    const first = await ctx.bridge.agent.chat({
+      accountId: account.id,
+      conversationId: 'wxid_self_ctx',
+      senderId: 'wxid_peer_ctx',
+      senderName: '对方',
+      text: '请回复',
+      deliver: false,
+    });
+    assert.equal(first.reply, 'reply-1');
+    const firstMessages = requests[0].messages as any[];
+    const imported = firstMessages.find(
+      (message: any) => message.role === 'user' && typeof message.content === 'string' && message.content.includes('手机端本人消息'),
+    );
+    assert.ok(imported);
+    assert.equal(
+      imported.content,
+      `[账号本人/其他设备：${fullAccount.nickname || fullAccount.name}（${fullAccount.wxid}）]\n手机端本人消息`,
+    );
+    assert.equal(JSON.stringify(firstMessages).includes('AGENT_OUTBOUND_EXCLUDED'), false);
+    assert.equal(firstMessages.filter((message: any) => message.role === 'user').at(-1).content, '请回复');
+    const syncedCount = () => (ctx.bridge.db.prepare(
+      'SELECT COUNT(*) AS c FROM agent_messages WHERE session_id = ? AND source_message_id = ?',
+    ).get(first.sessionId, selfMessage.id) as { c: number }).c;
+    assert.equal(syncedCount(), 1);
+    const synced = ctx.bridge.db.prepare(
+      'SELECT role, sender_id, sender_name, sender_kind, source_message_id FROM agent_messages WHERE session_id = ? AND source_message_id = ?',
+    ).get(first.sessionId, selfMessage.id) as Record<string, unknown>;
+    assert.equal(synced.role, 'user');
+    assert.equal(synced.sender_id, fullAccount.wxid);
+    assert.equal(synced.sender_kind, 'self');
+    assert.equal(synced.source_message_id, selfMessage.id);
+
+    const second = await ctx.bridge.agent.chat({
+      accountId: account.id,
+      conversationId: 'wxid_self_ctx',
+      senderId: 'wxid_peer_ctx',
+      senderName: '对方',
+      text: '第二轮',
+      deliver: false,
+    });
+    assert.equal(second.reply, 'reply-2');
+    assert.equal(syncedCount(), 1);
+    const secondMessages = requests[1].messages as any[];
+    assert.equal(secondMessages.filter(
+      (message: any) => message.role === 'user' && typeof message.content === 'string' && message.content.includes('手机端本人消息'),
+    ).length, 1);
+    assert.equal(JSON.stringify(secondMessages).includes('AGENT_OUTBOUND_EXCLUDED'), false);
+  } finally {
+    await ctx.bridge.agent.waitForIdle();
+    await ctx.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Agent 上下文容量：超预算时摘要旧历史、保留当前消息与工具配对并截断超长内容', async () => {
+  const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
+  try {
+    const internal = ctx.bridge.agent as unknown as {
+      buildContext: (system: string, history: LlmMessage[], budget: number) => LlmMessage[];
+    };
+    const history: LlmMessage[] = [
+      { role: 'user', content: `早期问题-ALPHA-${'旧'.repeat(1400)}` },
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [{
+          id: 'call_old',
+          type: 'function',
+          function: { name: 'wx_get_messages', arguments: JSON.stringify({ limit: 5, padding: 'x'.repeat(900) }) },
+        }],
+      },
+      { role: 'tool', tool_call_id: 'call_old', name: 'wx_get_messages', content: `早期工具结果-OLD-TOOL-${'y'.repeat(2000)}` },
+      { role: 'assistant', content: `早期回答-OLD-ANSWER-${'z'.repeat(800)}` },
+      { role: 'user', content: '最近问题-BETA' },
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [{
+          id: 'call_recent',
+          type: 'function',
+          function: { name: 'wx_remember', arguments: JSON.stringify({ key: 'k', content: 'v' }) },
+        }],
+      },
+      { role: 'tool', tool_call_id: 'call_recent', name: 'wx_remember', content: '最近工具结果-KEEP' },
+      { role: 'assistant', content: '最近回答-KEEP-ANSWER' },
+      { role: 'user', content: '当前问题-CURRENT' },
+    ];
+    const estimate = (messages: LlmMessage[]) => messages.reduce((total, message) => {
+      let size = 24;
+      if (typeof message.content === 'string') size += message.content.length;
+      else if (Array.isArray(message.content)) {
+        for (const part of message.content) size += part.type === 'text' ? part.text.length : 1600;
+      }
+      if (message.tool_calls) size += JSON.stringify(message.tool_calls).length;
+      return total + size;
+    }, 0);
+    const out = internal.buildContext('SYS_PROMPT_ONLY', history, 4000);
+    assert.ok(estimate(out) <= 4000, `context estimate ${estimate(out)} exceeds budget`);
+    assert.equal(out[0].role, 'system');
+    assert.equal(out[0].content, 'SYS_PROMPT_ONLY');
+    const summary = out.find(
+      (message) => message.role === 'system' && typeof message.content === 'string' && message.content.includes('[较早对话压缩摘要]'),
+    );
+    assert.ok(summary);
+    assert.match(String(summary?.content), /ALPHA/);
+    assert.match(String(summary?.content), /wx_get_messages/);
+    assert.equal(out.at(-1)?.role, 'user');
+    assert.equal(out.at(-1)?.content, '当前问题-CURRENT');
+    const assistantCallIds = new Set(out.flatMap((message) => message.tool_calls?.map((call) => call.id) ?? []));
+    const toolCallIds = out.filter((message) => message.role === 'tool').map((message) => message.tool_call_id);
+    for (const id of toolCallIds) assert.ok(assistantCallIds.has(id), `orphan tool result ${id}`);
+    assert.equal(toolCallIds.includes('call_recent'), true);
+    assert.equal(assistantCallIds.has('call_recent'), true);
+
+    const huge = internal.buildContext('SYS_PROMPT_ONLY', [
+      { role: 'user', content: `当前超长消息-HEAD-${'长'.repeat(10000)}-TAIL` },
+    ], 4000);
+    assert.equal(huge.at(-1)?.role, 'user');
+    assert.ok(String(huge.at(-1)?.content).includes('当前超长消息-HEAD-'));
+    assert.ok(String(huge.at(-1)?.content).includes('上下文已截断'));
+    assert.ok(estimate(huge) <= 4000);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('Agent 上下文容量：工具结果进入模型前按预算截断，落库仍保留完整审计文本', async () => {
+  const requests: any[] = [];
+  const server = createServer((request, response) => {
+    let raw = '';
+    request.on('data', (chunk) => { raw += chunk; });
+    request.on('end', () => {
+      const body = JSON.parse(raw || '{}');
+      requests.push(body);
+      response.writeHead(200, { 'content-type': 'application/json' });
+      if (requests.length === 1) {
+        response.end(JSON.stringify({
+          choices: [{
+            message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [{
+                id: 'call_long',
+                type: 'function',
+                function: { name: 'wx_remember', arguments: JSON.stringify({ key: 'big', content: 'big' }) },
+              }],
+            },
+          }],
+        }));
+      } else {
+        response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '长结果已处理' } }] }));
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as AddressInfo).port;
+  const ctx = await createTestApp({
+    overrides: {
+      agentEnabled: true,
+      agentProvider: 'openai',
+      agentBaseUrl: `http://127.0.0.1:${port}`,
+      agentApiKey: 'ctx-tool-budget-key',
+      agentModel: 'test-model',
+      agentMaxRetries: 0,
+    },
+  });
+  try {
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    const settings = await ctx.api('PUT', '/api/agent/settings', { contextMaxChars: 4000, maxSteps: 2 });
+    assert.equal(settings.statusCode, 200, settings.body);
+    assert.equal(settings.json().contextMaxChars, 4000);
+    const internal = ctx.bridge.agent as unknown as {
+      toolMap: Map<string, { execute: (...args: any[]) => Promise<string> }>;
+    };
+    const tool = internal.toolMap.get('wx_remember');
+    assert.ok(tool);
+    tool.execute = async () => `TOOL_LONG_HEAD_${'x'.repeat(6000)}_TOOL_LONG_TAIL`;
+    const result = await ctx.bridge.agent.chat({
+      accountId: account.id,
+      conversationId: 'wxid_tool_budget',
+      senderId: 'wxid_tool_budget',
+      text: '调用工具',
+      deliver: false,
+    });
+    assert.equal(result.reply, '长结果已处理');
+    assert.equal(requests.length, 2);
+    const toolMessage = requests[1].messages.at(-1);
+    assert.equal(toolMessage.role, 'tool');
+    assert.ok(toolMessage.content.length <= 500, `tool context length ${toolMessage.content.length}`);
+    assert.match(toolMessage.content, /上下文已截断/);
+    const stored = ctx.bridge.db.prepare(
+      "SELECT content FROM agent_messages WHERE session_id = ? AND role = 'tool'",
+    ).get(result.sessionId) as { content: string };
+    assert.ok(stored.content.length > toolMessage.content.length);
+    assert.ok(stored.content.includes('TOOL_LONG_HEAD_'));
+  } finally {
+    await ctx.bridge.agent.waitForIdle();
+    await ctx.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

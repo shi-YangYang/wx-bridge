@@ -617,4 +617,12 @@ export const MIGRATIONS: string[] = [
   DROP TABLE accounts;
   ALTER TABLE accounts_v21 RENAME TO accounts;
   `,
+  `
+  -- v22：Agent 历史消息记录发送者身份与来源消息，供上下文正确区分群成员/对方/账号本人；同时支持原始自身消息去重导入。
+  ALTER TABLE agent_messages ADD COLUMN sender_id TEXT;
+  ALTER TABLE agent_messages ADD COLUMN sender_name TEXT;
+  ALTER TABLE agent_messages ADD COLUMN sender_kind TEXT;
+  ALTER TABLE agent_messages ADD COLUMN source_message_id TEXT;
+  CREATE INDEX idx_agent_messages_source ON agent_messages(session_id, source_message_id);
+  `,
 ];
