@@ -46,6 +46,11 @@ body,
   min-height: 100%;
 }
 
+/* 保留纵向滚动条槽位，页面内容高度变化或滚动条显隐时不再引起横向抖动 */
+html {
+  scrollbar-gutter: stable;
+}
+
 body {
   margin: 0;
   background: var(--wb-bg);
@@ -6098,10 +6103,10 @@ body {
 .wb-live-dot { background: #94a3b8; }
 .wb-live-dot.on { background: #10b981; box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.16); }
 
-.wb-route-stage { min-width: 0; animation: wb-route-enter 0.32s var(--wb-ease) both; }
+.wb-route-stage { min-width: 0; animation: wb-route-enter 0.24s var(--wb-ease) both; }
 @keyframes wb-route-enter {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes wb-submenu-in {
   from { opacity: 0; transform: translateY(-6px); }
