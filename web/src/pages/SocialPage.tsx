@@ -112,7 +112,7 @@ function useContactRemarkLookup(accountId: string): Map<string, string> {
   }, [query.data]);
 }
 
-interface PromptState { title: string; label: string; initial?: string; placeholder?: string; multiline?: boolean; okText?: string; onOk: (value: string) => Promise<void> | void }
+interface PromptState { title: string; label: string; initial?: string; placeholder?: string; multiline?: boolean; okText?: string; onOk: (value: string) => Promise<boolean | void> | boolean | void }
 
 function PromptModal({ state, onClose }: { state: PromptState | null; onClose: () => void }) {
   const [value, setValue] = useState('');
@@ -124,8 +124,14 @@ function PromptModal({ state, onClose }: { state: PromptState | null; onClose: (
   }
   if (!state) return null;
   const submit = async () => {
+    if (busy) return;
     setBusy(true);
-    try { await state.onOk(value); onClose(); } finally { setBusy(false); }
+    try {
+      const result = await state.onOk(value);
+      if (result !== false) onClose();
+    } catch {
+      // 提交方负责展示错误；失败时保留输入，允许用户修改后重试
+    } finally { setBusy(false); }
   };
   return (
     <BeModal open title={state.title} okText={state.okText ?? '确定'} cancelText="取消" confirmLoading={busy}
@@ -222,6 +228,7 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
   const [sendTarget, setSendTarget] = useState<JsonRecord | null>(null);
   const [sendMessage, setSendMessage] = useState('');
   const [sendPrivacy, setSendPrivacy] = useState({ chatsOnly: false, hideMyPosts: false, hideTheirPosts: false });
+  const sendAttemptRef = useRef<{ key: string; recipientRef: string; message: string; privacy: string } | null>(null);
   const [searching, setSearching] = useState(false);
   const refresh = () => void queryClient.invalidateQueries({ queryKey: ['social', accountId] });
   const listQuery = useQuery({
@@ -257,12 +264,26 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
   const sendMutation = useMutation({
     mutationFn: async () => {
       if (!sendTarget?.recipientRef) throw new Error('缺少 recipientRef');
+      const message = sendMessage.trim();
+      const privacy = JSON.stringify(sendPrivacy);
+      const previous = sendAttemptRef.current;
+      const idempotencyKey = previous
+        && previous.recipientRef === String(sendTarget.recipientRef)
+        && previous.message === message
+        && previous.privacy === privacy
+        ? previous.key
+        : uniqId();
+      sendAttemptRef.current = { key: idempotencyKey, recipientRef: String(sendTarget.recipientRef), message, privacy };
       await api('/api/friend-requests/send', {
         method: 'POST',
-        body: { accountId, recipientRef: sendTarget.recipientRef, message: sendMessage.trim(), ...sendPrivacy, idempotencyKey: uniqId() },
+        body: { accountId, recipientRef: sendTarget.recipientRef, message, ...sendPrivacy, idempotencyKey },
       });
+      return idempotencyKey;
     },
-    onSuccess: () => { toast.success('申请已发送'); setSendTarget(null); setSendMessage(''); refresh(); },
+    onSuccess: (key) => {
+      if (sendAttemptRef.current?.key === key) sendAttemptRef.current = null;
+      toast.success('申请已发送'); setSendTarget(null); setSendMessage(''); refresh();
+    },
     onError: (e) => toast.error(err(e)),
   });
   const runSearch = async () => {
@@ -282,6 +303,7 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
     setSendTarget(item);
     setSendMessage('');
     setSendPrivacy({ chatsOnly: false, hideMyPosts: false, hideTheirPosts: false });
+    sendAttemptRef.current = null;
     setAddOpen(false);
   };
   const items: JsonRecord[] = listQuery.data?.items ?? [];
@@ -391,7 +413,13 @@ function FriendRequestsTab({ accountId, remoteReject }: { accountId: string; rem
         </div>
       </BeModal>
       <BeModal open={Boolean(sendTarget)} title="发送申请" okText="发送申请" cancelText="取消" confirmLoading={sendMutation.isPending}
-        okButtonProps={{ disabled: !sendMessage.trim() }} onCancel={() => setSendTarget(null)} onOk={() => sendMutation.mutate()} destroyOnHidden width={480}>
+        okButtonProps={{ disabled: !sendMessage.trim() }}
+        onCancel={() => {
+          if (sendMutation.isPending) return;
+          setSendTarget(null);
+          sendAttemptRef.current = null;
+        }}
+        onOk={() => sendMutation.mutate()} destroyOnHidden width={480}>
         <div className="wb-social-note">向 {sendTarget ? remarkLookup.get(String(sendTarget.id || sendTarget.username || '')) || personName(sendTarget) : '好友'} 发送申请</div>
         <div className="wb-form-field" style={{ margin: '12px 0' }}>
           <label>验证消息</label>
@@ -753,6 +781,7 @@ function MomentsTab({ accountId, accountWxid, authorId, authorNameHint, onClearA
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const loadingMoreRef = useRef(false);
+  const postAttemptRef = useRef<{ key: string; signature: string } | null>(null);
   const refresh = () => void queryClient.invalidateQueries({ queryKey: ['social', accountId] });
   const contactsQuery = useQuery({
     queryKey: ['social', accountId, 'contacts', ''],
@@ -826,6 +855,7 @@ function MomentsTab({ accountId, accountWxid, authorId, authorNameHint, onClearA
     setPostText(''); setPostLink(''); setPostArticle(''); setPostTitle('');
     setPostVisibility('public'); setPostAudience([]); setPostMentions([]);
     setPostImages([]); setPostVideo(null);
+    postAttemptRef.current = null;
   };
   const publish = async () => {
     if (!postText.trim() && postImages.length === 0 && !postVideo && !postLink.trim() && !postArticle.trim()) {
@@ -834,6 +864,20 @@ function MomentsTab({ accountId, accountWxid, authorId, authorNameHint, onClearA
     if ((postVisibility === 'include' || postVisibility === 'exclude') && postAudience.length === 0) {
       toast.warning(postVisibility === 'include' ? '请选择可以看到这条动态的好友' : '请选择不可以看到这条动态的好友'); return;
     }
+    const signature = JSON.stringify({
+      text: postText.trim(),
+      link: postLink.trim(),
+      article: postArticle.trim(),
+      title: postTitle.trim(),
+      visibility: postVisibility,
+      audience: postAudience,
+      mentions: postMentions,
+      images: postImages.map((file) => `${file.name}:${file.size}:${file.lastModified}`),
+      video: postVideo ? `${postVideo.name}:${postVideo.size}:${postVideo.lastModified}` : null,
+    });
+    const previous = postAttemptRef.current;
+    const idempotencyKey = previous && previous.signature === signature ? previous.key : uniqId();
+    postAttemptRef.current = { key: idempotencyKey, signature };
     setPublishing(true);
     try {
       const images: string[] = [];
@@ -853,10 +897,11 @@ function MomentsTab({ accountId, accountWxid, authorId, authorNameHint, onClearA
           visibleTo: postVisibility === 'include' ? postAudience : undefined,
           hiddenFrom: postVisibility === 'exclude' ? postAudience : undefined,
           mentions: postMentions.slice(0, 10),
-          idempotencyKey: uniqId(),
+          idempotencyKey,
         },
       });
       toast.success('朋友圈已发布');
+      postAttemptRef.current = null;
       setPostOpen(false); resetComposer(); refresh();
     } catch (e) { toast.error(err(e)); } finally { setPublishing(false); }
   };
@@ -1174,13 +1219,14 @@ function GroupsTab({ accountId }: { accountId: string }) {
   const admins = new Set<string>(Array.isArray(detail.administratorIds) ? detail.administratorIds.map(String) : []);
   const approvalOn = detail.joinApproval === true || detail.joinApproval === 'on';
   const savedToContacts = detail.savedToContacts === true;
-  const callGroup = async (suffix: string, method: 'POST' | 'PUT' | 'DELETE' = 'POST', body: JsonRecord = {}, success?: string) => {
-    if (!currentId) return;
+  const callGroup = async (suffix: string, method: 'POST' | 'PUT' | 'DELETE' = 'POST', body: JsonRecord = {}, success?: string): Promise<boolean> => {
+    if (!currentId) return false;
     try {
       await api(`/api/groups/${encodeURIComponent(currentId)}${suffix}`, { method, body: { accountId, ...body } });
       if (success) toast.success(success);
       refresh();
-    } catch (e) { toast.error(err(e)); }
+      return true;
+    } catch (e) { toast.error(err(e)); return false; }
   };
   const openCreateGroup = () => {
     createIdempotencyKeyRef.current = uniqId();
@@ -1318,8 +1364,8 @@ function GroupsTab({ accountId }: { accountId: string }) {
                         title: '添加群成员', label: '成员 wxid（多个用逗号或换行分隔）', placeholder: 'wxid_a, wxid_b', multiline: true, okText: '添加成员',
                         onOk: async (value) => {
                           const ids = value.split(/[\s,，]+/).map((x) => x.trim()).filter(Boolean);
-                          if (!ids.length) { toast.warning('请输入成员 wxid'); return; }
-                          await callGroup('/members', 'POST', { members: ids, idempotencyKey: uniqId() }, '成员已添加');
+                          if (!ids.length) { toast.warning('请输入成员 wxid'); return false; }
+                          return callGroup('/members', 'POST', { members: ids, idempotencyKey: uniqId() }, '成员已添加');
                         },
                       })}>添加成员</BeButton>
                     </div>
@@ -1352,8 +1398,8 @@ function GroupsTab({ accountId }: { accountId: string }) {
                       <BeButton size="small" icon={<PlusOutlined />} onClick={() => setPrompt({
                         title: '置顶一条消息', label: '消息 ID（可在消息页复制）', placeholder: '输入要置顶的消息 ID', okText: '置顶',
                         onOk: async (value) => {
-                          if (!value.trim()) { toast.warning('请输入消息 ID'); return; }
-                          await callGroup('/pins', 'POST', { messageId: value.trim() }, '消息已置顶');
+                          if (!value.trim()) { toast.warning('请输入消息 ID'); return false; }
+                          return callGroup('/pins', 'POST', { messageId: value.trim() }, '消息已置顶');
                         },
                       })}>添加置顶</BeButton>
                     </div>

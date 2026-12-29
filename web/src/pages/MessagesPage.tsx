@@ -313,6 +313,8 @@ function dayLabel(ts: number): string {
 
 const SYSTEM_NOTICE_PATTERN = /(你已添加了|以上是打招呼|你已通过|你已开启|你已关闭|撤回了一条消息|对方已(?:通过|开启|关闭|拒绝|撤回)|你已成功|当前版本暂不支持|此消息已撤回)/;
 
+const uniqId = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+
 function isSystemNoticeMessage(item: Message): boolean {
   const trimmed = item.content.trim();
   if (item.kind === 'system') return true;
@@ -334,7 +336,10 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
   const [selectedConversation, setSelectedConversation] = useState<string | null>(null);
   const [showMobileChat, setShowMobileChat] = useState(false);
   const [filter, setFilter] = useState('');
-  const [draft, setDraft] = useState('');
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const draft = selectedConversation ? drafts[selectedConversation] ?? '' : '';
+  const sendAttemptRef = useRef<{ key: string; conversationId: string; text: string } | null>(null);
+  const mediaAttemptRef = useRef<{ key: string; conversationId: string; caption: string; signature: string } | null>(null);
   const [stickerOpen, setStickerOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
@@ -457,10 +462,9 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
       .filter((item) => (
         item.conversationId === selectedConversation
         && (item.status === 'failed' || item.status === 'expired' || item.status === 'blocked')
-        && item.updatedAt > latestMessageAt
       ))
       .sort((a, b) => a.createdAt - b.createdAt),
-    [outboxQuery.data, selectedConversation, latestMessageAt],
+    [outboxQuery.data, selectedConversation],
   );
   const failedRun = useMemo(() => {
     if (isReplying || latestActivityAt === 0) return null;
@@ -484,10 +488,16 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
   }, [conversations, filter]);
 
   const sendMutation = useMutation({
-    mutationFn: (text: string) =>
-      api('/api/messages/send', { method: 'POST', body: { accountId, conversationId: selectedConversation, text } }),
-    onSuccess: () => {
-      setDraft('');
+    mutationFn: (variables: { conversationId: string; text: string; idempotencyKey: string }) =>
+      api('/api/messages/send', { method: 'POST', body: { accountId, ...variables } }),
+    onSuccess: (_data, variables) => {
+      if (sendAttemptRef.current?.key === variables.idempotencyKey) sendAttemptRef.current = null;
+      setDrafts((current) => {
+        if ((current[variables.conversationId] ?? '').trim() !== variables.text) return current;
+        const next = { ...current };
+        delete next[variables.conversationId];
+        return next;
+      });
       toast.success('已进入发送队列，系统会自动排队发送');
       void queryClient.invalidateQueries({ queryKey: ['outbox'] });
     },
@@ -518,7 +528,9 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
   });
 
   const mediaSendMutation = useMutation({
-    mutationFn: async ({ file, kind, caption, conversationId }: { file: File; kind: 'image' | 'file'; caption: string; conversationId: string }) => {
+    mutationFn: async ({ file, kind, caption, conversationId, idempotencyKey }: {
+      file: File; kind: 'image' | 'file'; caption: string; conversationId: string; idempotencyKey: string;
+    }) => {
       if (!file.size) throw new Error('不能发送空文件');
       const contentBase64 = await readFileAsDataUrl(file);
       const uploaded = await api<{ media: { mediaPath: string; name: string } }>('/api/media', {
@@ -533,12 +545,19 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
           kind,
           mediaPath: uploaded.media.mediaPath,
           fileName: uploaded.media.name,
+          idempotencyKey,
           ...(caption ? { text: caption } : {}),
         },
       });
     },
     onSuccess: (_data, variables) => {
-      setDraft((current) => (current.trim() === variables.caption ? '' : current));
+      if (mediaAttemptRef.current?.key === variables.idempotencyKey) mediaAttemptRef.current = null;
+      setDrafts((current) => {
+        if ((current[variables.conversationId] ?? '').trim() !== variables.caption) return current;
+        const next = { ...current };
+        delete next[variables.conversationId];
+        return next;
+      });
       stickToBottomRef.current = true;
       toast.success(variables.kind === 'image' ? '图片已进入发送队列' : '文件已进入发送队列');
       void queryClient.invalidateQueries({ queryKey: ['outbox'] });
@@ -551,14 +570,32 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
     const file = event.target.files?.[0] ?? null;
     event.target.value = '';
     if (!file || !selectedConversation || mediaSendMutation.isPending) return;
-    mediaSendMutation.mutate({ file, kind, caption: draft.trim(), conversationId: selectedConversation });
+    const caption = draft.trim();
+    const signature = `${kind}:${file.name}:${file.size}:${file.lastModified}`;
+    const previous = mediaAttemptRef.current;
+    const key = previous
+      && previous.conversationId === selectedConversation
+      && previous.caption === caption
+      && previous.signature === signature
+      ? previous.key
+      : uniqId();
+    mediaAttemptRef.current = { key, conversationId: selectedConversation, caption, signature };
+    mediaSendMutation.mutate({ file, kind, caption, conversationId: selectedConversation, idempotencyKey: key });
   };
 
   const submit = () => {
     const text = draft.trim();
-    if (!text || !selectedConversation || sendMutation.isPending || mediaSendMutation.isPending) return;
+    const conversationId = selectedConversation;
+    if (!text || !conversationId || sendMutation.isPending || mediaSendMutation.isPending) return;
     stickToBottomRef.current = true;
-    sendMutation.mutate(text);
+    const previous = sendAttemptRef.current;
+    const idempotencyKey = previous
+      && previous.conversationId === conversationId
+      && previous.text === text
+      ? previous.key
+      : uniqId();
+    sendAttemptRef.current = { key: idempotencyKey, conversationId, text };
+    sendMutation.mutate({ conversationId, text, idempotencyKey });
   };
 
   useEffect(() => {
@@ -895,7 +932,10 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                 <div className="wb-composer">
                   <ChatComposer
                     value={draft}
-                    onChange={setDraft}
+                    onChange={(value) => {
+                      if (!selectedConversation) return;
+                      setDrafts((current) => ({ ...current, [selectedConversation]: value }));
+                    }}
                     onSubmit={submit}
                     placeholder="输入要发送的消息…"
                     maxLength={4000}
