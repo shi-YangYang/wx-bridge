@@ -528,4 +528,59 @@ export const MIGRATIONS: string[] = [
   -- v18：持久化适配器最近上报的在线状态；暂停/风控期间仍需记录离线与会话失效事实。
   ALTER TABLE accounts ADD COLUMN adapter_online INTEGER NOT NULL DEFAULT 0;
   `,
+  `
+  -- v19：OneBot message_id 统一映射。消息与 outbox 发送动作共用同一数字空间，AUTOINCREMENT 持久单调递增。
+  CREATE TABLE onebot_messages (
+    onebot_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    source_type TEXT NOT NULL CHECK (source_type IN ('message', 'outbox')),
+    source_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE (source_type, source_id)
+  );
+  CREATE INDEX idx_onebot_messages_account ON onebot_messages(account_id);
+
+  -- 旧数据升级：历史消息沿用原 rowid 作为 message_id（保持原 get_msg/入站事件语义）；
+  -- 历史 outbox 排在全部历史消息之后分配，避免与 messages.rowid 数值碰撞。
+  INSERT INTO onebot_messages (onebot_id, account_id, source_type, source_id, created_at)
+  SELECT rowid, account_id, 'message', id, created_at FROM messages ORDER BY rowid;
+  INSERT INTO onebot_messages (onebot_id, account_id, source_type, source_id, created_at)
+  SELECT (SELECT COALESCE(MAX(rowid), 0) FROM messages) + rowid, account_id, 'outbox', id, created_at
+  FROM outbox ORDER BY rowid;
+  `,
+  `
+  -- v20：规则命中/一次性标记按账号隔离。
+  -- 注意 rules 是全局规则，本身没有 account_id；旧 rule_hits/rule_once 仅存 rule_id + conversation_id，
+  -- 无法直接归属单一账号，故按 messages 中同一 conversation_id 涉及的账号去重回填（多账号共享会话时
+  -- 复制到各相关账号，既保留迁移前的共享冷却/一次性状态，又在升级后完全隔离）；无可归属账号的孤儿行丢弃。
+  CREATE TABLE rule_hits_v20 (
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    rule_id TEXT NOT NULL REFERENCES rules(id) ON DELETE CASCADE,
+    conversation_id TEXT NOT NULL,
+    hit_at INTEGER NOT NULL
+  );
+  INSERT OR IGNORE INTO rule_hits_v20 (account_id, rule_id, conversation_id, hit_at)
+  SELECT DISTINCT m.account_id, h.rule_id, h.conversation_id, h.hit_at
+  FROM rule_hits h
+  JOIN messages m ON m.conversation_id = h.conversation_id;
+  DROP TABLE rule_hits;
+  ALTER TABLE rule_hits_v20 RENAME TO rule_hits;
+  CREATE INDEX idx_rule_hits_account_conv ON rule_hits(account_id, rule_id, conversation_id, hit_at);
+  CREATE INDEX idx_rule_hits_account_rule_time ON rule_hits(account_id, rule_id, hit_at);
+  CREATE INDEX idx_rule_hits_time ON rule_hits(hit_at);
+
+  CREATE TABLE rule_once_v20 (
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    rule_id TEXT NOT NULL REFERENCES rules(id) ON DELETE CASCADE,
+    conversation_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (account_id, rule_id, conversation_id)
+  );
+  INSERT OR IGNORE INTO rule_once_v20 (account_id, rule_id, conversation_id, created_at)
+  SELECT DISTINCT m.account_id, o.rule_id, o.conversation_id, o.created_at
+  FROM rule_once o
+  JOIN messages m ON m.conversation_id = o.conversation_id;
+  DROP TABLE rule_once;
+  ALTER TABLE rule_once_v20 RENAME TO rule_once;
+  `,
 ];

@@ -241,21 +241,24 @@ export class RuleService {
     return { matched: null, reply: null };
   }
 
-  private isThrottled(rule: Rule, conversationId: string, now: number): boolean {
+  private isThrottled(accountId: string, rule: Rule, conversationId: string, now: number): boolean {
     if (rule.cooldownSec > 0) {
-      const row = this.db.prepare('SELECT MAX(hit_at) AS latest FROM rule_hits WHERE rule_id = ? AND conversation_id = ?')
-        .get(rule.id, conversationId) as { latest: number | null } | undefined;
+      const row = this.db.prepare(
+        'SELECT MAX(hit_at) AS latest FROM rule_hits WHERE account_id = ? AND rule_id = ? AND conversation_id = ?',
+      ).get(accountId, rule.id, conversationId) as { latest: number | null } | undefined;
       if (row?.latest != null && now - row.latest < rule.cooldownSec * 1000) return true;
     }
     if (rule.oncePerConversation) {
       // 一次性标记独立存于 rule_once；rule_hits 的 35 天滚动清理不影响它
-      const row = this.db.prepare('SELECT 1 AS hit FROM rule_once WHERE rule_id = ? AND conversation_id = ? LIMIT 1')
-        .get(rule.id, conversationId);
+      const row = this.db.prepare(
+        'SELECT 1 AS hit FROM rule_once WHERE account_id = ? AND rule_id = ? AND conversation_id = ? LIMIT 1',
+      ).get(accountId, rule.id, conversationId);
       if (row) return true;
     }
     if (rule.maxPerDay > 0) {
-      const row = this.db.prepare('SELECT COUNT(*) AS c FROM rule_hits WHERE rule_id = ? AND hit_at > ?')
-        .get(rule.id, now - DAY_MS) as { c: number };
+      const row = this.db.prepare(
+        'SELECT COUNT(*) AS c FROM rule_hits WHERE account_id = ? AND rule_id = ? AND hit_at > ?',
+      ).get(accountId, rule.id, now - DAY_MS) as { c: number };
       if (row.c >= rule.maxPerDay) return true;
     }
     return false;
@@ -279,7 +282,7 @@ export class RuleService {
       if (!rule.enabled) continue;
       if (!scopeApplies(rule, message.conversationType, message.conversationId)) continue;
       if (!matchesText(rule, extracted.text)) continue;
-      if (this.isThrottled(rule, message.conversationId, now)) continue;
+      if (this.isThrottled(account.id, rule, message.conversationId, now)) continue;
 
       const nickname = message.senderName
         || this.accounts.contacts(account.id).find((contact) => contact.id === message.senderId)?.name
@@ -311,11 +314,13 @@ export class RuleService {
         throw error;
       }
 
-      this.db.prepare('INSERT INTO rule_hits (rule_id, conversation_id, hit_at) VALUES (?, ?, ?)').run(rule.id, message.conversationId, now);
+      this.db.prepare('INSERT INTO rule_hits (account_id, rule_id, conversation_id, hit_at) VALUES (?, ?, ?, ?)')
+        .run(account.id, rule.id, message.conversationId, now);
       if (rule.oncePerConversation) {
-        this.db.prepare('INSERT OR IGNORE INTO rule_once (rule_id, conversation_id, created_at) VALUES (?, ?, ?)')
-          .run(rule.id, message.conversationId, now);
+        this.db.prepare('INSERT OR IGNORE INTO rule_once (account_id, rule_id, conversation_id, created_at) VALUES (?, ?, ?, ?)')
+          .run(account.id, rule.id, message.conversationId, now);
       }
+      // 全局过期清理：rule_hits 的 35 天滚动窗口跨账号统一清理，不区分 account_id。
       this.db.prepare('DELETE FROM rule_hits WHERE hit_at < ?').run(now - 35 * DAY_MS);
       return;
     }

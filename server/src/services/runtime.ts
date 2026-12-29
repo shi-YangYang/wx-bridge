@@ -266,6 +266,7 @@ export class AccountRuntime {
       const seenCursors = new Set<string>();
       let cursor: string | undefined;
       let complete = false;
+      let partialCoverage = false;
       // 防御异常 sidecar：最多 500 页；游标重复/超页数上限时不算完整快照（不清理本地缓存）；nextCursor 为空即最后一页。
       for (let page = 0; page < 500; page += 1) {
         const response = await adapter.socialRequest(account, {
@@ -277,10 +278,19 @@ export class AccountRuntime {
         const result = response.result && typeof response.result === 'object' && !Array.isArray(response.result)
           ? response.result as Record<string, unknown>
           : response;
+        const coverage = result.coverage && typeof result.coverage === 'object' && !Array.isArray(result.coverage)
+          ? result.coverage as Record<string, unknown>
+          : null;
+        if (coverage?.partial === true) partialCoverage = true;
         const items = Array.isArray(result.items) ? result.items as Array<Record<string, unknown>> : [];
         for (const item of items) {
           const id = String(item.id ?? '').trim();
           if (!id) continue;
+          // NativePage 的 tombstone（已删除资源）不进入目录；完整快照清理会同步移除本地缓存。
+          if (item.deleted === true) {
+            mapped.delete(id);
+            continue;
+          }
           mapped.set(id, {
             id,
             name: String(item.nickname || item.displayName || item.name || item.remark || '').trim(),
@@ -291,7 +301,7 @@ export class AccountRuntime {
         const rawNext = result.nextCursor ?? result.next_cursor;
         const nextCursor = typeof rawNext === 'string' ? rawNext.trim() : '';
         if (!nextCursor) {
-          complete = true;
+          complete = !partialCoverage;
           break;
         }
         if (seenCursors.has(nextCursor)) break;

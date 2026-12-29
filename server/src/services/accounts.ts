@@ -327,15 +327,15 @@ export class AccountService {
   }
 
   /**
-   * 删除账号并清理该账号在全局命中表中的会话记录（rule_hits 按会话，不随账号级联）。
+   * 删除账号并清理本账号的规则命中状态（rule_hits/rule_once 已按 account_id 隔离，并随账号外键级联）。
    * 联系人、消息、发送队列、风控事件由外键 ON DELETE CASCADE 清理；规则本身是全局的，保留。
    */
   delete(id: string): void {
     const account = this.get(id);
     const now = this.clock.now();
-    // rule_hits / rule_once 按会话记录且不随账号级联：先清理该账号涉及的会话，避免新账号继承旧的冷却/一次性标记
-    this.db.prepare('DELETE FROM rule_hits WHERE conversation_id IN (SELECT DISTINCT conversation_id FROM messages WHERE account_id = ?)').run(account.id);
-    this.db.prepare('DELETE FROM rule_once WHERE conversation_id IN (SELECT DISTINCT conversation_id FROM messages WHERE account_id = ?)').run(account.id);
+    // 仅清理本账号的冷却/一次性状态，不能按 conversation_id 误清其他账号的同会话记录。
+    this.db.prepare('DELETE FROM rule_hits WHERE account_id = ?').run(account.id);
+    this.db.prepare('DELETE FROM rule_once WHERE account_id = ?').run(account.id);
     const result = this.db.prepare('DELETE FROM accounts WHERE id = ?').run(account.id);
     if (Number(result.changes) === 0) throw notFound('account_not_found', '账号不存在');
     this.events.emit('account', { deletedId: account.id, at: now });

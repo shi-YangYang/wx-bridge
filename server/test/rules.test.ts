@@ -216,3 +216,68 @@ test('规则引擎：群聊 @ 提及、非文本、自身回声、去重与暂�
     await ctx.close();
   }
 });
+
+test('规则命中/一次性状态按账号隔离：同规则同会话互不影响，删除账号只清本账号状态', async () => {
+  const ctx = await createTestApp();
+  try {
+    const a = await createMockAccount(ctx, { name: '一号', profile: 'balanced' });
+    const b = await createMockAccount(ctx, { name: '二号', profile: 'balanced' });
+    enableAutoReplyConversations(ctx, a.id, 'wxid_shared');
+    enableAutoReplyConversations(ctx, b.id, 'wxid_shared');
+    const once = await createRule(ctx, {
+      name: '一次性', matchType: 'exact', pattern: '欢迎', replyText: '欢迎 {{nickname}}',
+      priority: 5, cooldownSec: 0, maxPerDay: 0, oncePerConversation: true,
+    });
+    const cooldown = await createRule(ctx, {
+      name: '冷却', matchType: 'exact', pattern: '在吗', replyText: '在的',
+      priority: 10, cooldownSec: 300, maxPerDay: 0,
+    });
+    await createRule(ctx, { name: '兜底', matchType: 'any', replyText: '兜底', priority: 200, cooldownSec: 0, maxPerDay: 0 });
+    const queued = async (accountId: string) =>
+      (await listOutbox(ctx, `accountId=${accountId}&status=pending`)).items.filter((i: any) => i.source === 'rule');
+    const db = (ctx.bridge as any).db as {
+      prepare(sql: string): { all(...args: unknown[]): any[]; get(...args: unknown[]): any };
+    };
+    const count = (sql: string, ...args: unknown[]) => Number(db.prepare(sql).get(...args).c);
+
+    // 两个账号在同一个 conversationId 上各自命中一次性规则（互不共享 rule_once）
+    await inbound(ctx, a.id, { conversationId: 'wxid_shared', senderId: 'wxid_shared', senderName: '甲', content: '欢迎' });
+    await inbound(ctx, b.id, { conversationId: 'wxid_shared', senderId: 'wxid_shared', senderName: '甲', content: '欢迎' });
+    assert.equal((await queued(a.id)).filter((i: any) => i.meta.ruleId === once.id).length, 1);
+    assert.equal((await queued(b.id)).filter((i: any) => i.meta.ruleId === once.id).length, 1);
+    assert.equal(count('SELECT COUNT(*) AS c FROM rule_once WHERE account_id = ? AND rule_id = ? AND conversation_id = ?', a.id, once.id, 'wxid_shared'), 1);
+    assert.equal(count('SELECT COUNT(*) AS c FROM rule_once WHERE account_id = ? AND rule_id = ? AND conversation_id = ?', b.id, once.id, 'wxid_shared'), 1);
+
+    // 同一账号再次触发已命中过的一次性规则 → 回退兜底；另一账号不受影响
+    await inbound(ctx, a.id, { conversationId: 'wxid_shared', senderId: 'wxid_shared', senderName: '甲', content: '欢迎' });
+    assert.equal((await queued(a.id)).filter((i: any) => i.content === '欢迎 甲').length, 1);
+    await inbound(ctx, b.id, { conversationId: 'wxid_shared', senderId: 'wxid_shared', senderName: '甲', content: '欢迎' });
+    assert.equal((await queued(b.id)).filter((i: any) => i.content === '欢迎 甲').length, 1);
+
+    // 冷却按账号记账：A 命中后，B 在同一会话仍然可以命中；A 自己再次命中被冷却挡回兜底
+    await inbound(ctx, a.id, { conversationId: 'wxid_shared', senderId: 'wxid_shared', senderName: '甲', content: '在吗' });
+    await inbound(ctx, b.id, { conversationId: 'wxid_shared', senderId: 'wxid_shared', senderName: '甲', content: '在吗' });
+    await inbound(ctx, a.id, { conversationId: 'wxid_shared', senderId: 'wxid_shared', senderName: '甲', content: '在吗' });
+    assert.equal((await queued(a.id)).filter((i: any) => i.content === '在的').length, 1);
+    assert.equal((await queued(b.id)).filter((i: any) => i.content === '在的').length, 1);
+    assert.equal(count('SELECT COUNT(*) AS c FROM rule_hits WHERE account_id = ? AND rule_id = ?', a.id, cooldown.id), 1);
+    assert.equal(count('SELECT COUNT(*) AS c FROM rule_hits WHERE account_id = ? AND rule_id = ?', b.id, cooldown.id), 1);
+
+    // 删除账号 A：只清 A 的规则状态，B 的一次性命中与冷却仍保留且生效
+    assert.equal((await ctx.api('DELETE', `/api/accounts/${a.id}`)).statusCode, 200);
+    assert.equal(count('SELECT COUNT(*) AS c FROM rule_hits WHERE account_id = ?', a.id), 0);
+    assert.equal(count('SELECT COUNT(*) AS c FROM rule_once WHERE account_id = ?', a.id), 0);
+    assert.equal(count('SELECT COUNT(*) AS c FROM rule_hits WHERE account_id = ? AND rule_id = ?', b.id, cooldown.id), 1);
+    assert.equal(count('SELECT COUNT(*) AS c FROM rule_once WHERE account_id = ? AND rule_id = ?', b.id, once.id), 1);
+
+    await inbound(ctx, b.id, { conversationId: 'wxid_shared', senderId: 'wxid_shared', senderName: '甲', content: '欢迎' });
+    await inbound(ctx, b.id, { conversationId: 'wxid_shared', senderId: 'wxid_shared', senderName: '甲', content: '在吗' });
+    const bItems = await queued(b.id);
+    assert.equal(bItems.filter((i: any) => i.content === '欢迎 甲').length, 1);
+    assert.equal(bItems.filter((i: any) => i.content === '在的').length, 1);
+    // B 的兜底：首次欢迎(1) + 第二次欢迎(2) + 第二次在吗(3)
+    assert.equal(bItems.filter((i: any) => i.content === '兜底').length, 3);
+  } finally {
+    await ctx.close();
+  }
+});

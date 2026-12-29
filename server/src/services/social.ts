@@ -219,14 +219,23 @@ export class SocialService {
     const isRead = READ_ACTIONS[domain]?.has(action) === true;
     if (!isRead) {
       const written = await this.performWrite(account, domain, action, payload, providedKey);
-      if (domain === 'contacts' && (action === 'set' || action === 'remove' || action === 'sync')) {
-        void this.refreshContactsCache(account).catch((error) => this.logger.debug({ err: error, accountId: account.id }, 'contacts cache refresh failed after write'));
+      if (domain === 'contacts' && (action === 'set' || action === 'remove')) {
+        try {
+          await this.refreshContactsCache(account);
+        } catch (error) {
+          // 写操作已经完成，目录刷新失败不能把它误报为写入失败；标记缓存仍旧后返回。
+          this.logger.warn({ err: error, accountId: account.id }, 'contacts cache refresh failed after write');
+          return { ...written, cacheRefreshFailed: true };
+        }
       }
       return written;
     }
     try {
       const rawResult = await this.call(account, domain, action, payload);
-      if (domain === 'contacts' && (action === 'list' || action === 'find' || action === 'get' || action === 'sync')) {
+      if (domain === 'contacts' && action === 'sync') {
+        // 原生 sync 只返回操作状态，不含目录；完成后分页拉全并做权威快照替换。
+        await this.refreshContactsCache(account);
+      } else if (domain === 'contacts' && (action === 'list' || action === 'find' || action === 'get' || action === 'refresh')) {
         this.cacheContactsResult(account.id, rawResult);
       }
       const result = this.applyRemarks(account.id, domain, action, rawResult);
@@ -242,6 +251,7 @@ export class SocialService {
   private cacheContactsResult(accountId: string, result: Record<string, unknown>): void {
     const raw = Array.isArray(result.items) ? result.items as Array<Record<string, unknown>> : (result.id ? [result] : []);
     const contacts = raw.map((item) => {
+      if (item.deleted === true) return null;
       const id = String(item.id ?? '').trim();
       return {
         id,
@@ -249,13 +259,56 @@ export class SocialService {
         remark: typeof item.remark === 'string' ? item.remark : null,
         kind: item.kind === 'group' || id.endsWith('@chatroom') ? 'group' : 'private',
       };
-    }).filter((item) => item.id);
+    }).filter((item): item is { id: string; name: string; remark: string | null; kind: 'group' | 'private' } => Boolean(item?.id));
     if (contacts.length > 0) this.messages.syncDirectoryContacts(accountId, contacts);
   }
 
   private async refreshContactsCache(account: Account): Promise<void> {
-    const result = await this.call(account, 'contacts', 'list', { limit: 200 });
-    this.cacheContactsResult(account.id, result);
+    const mapped = new Map<string, {
+      id: string; name: string; remark: string | null; kind: 'group' | 'private';
+    }>();
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    let complete = false;
+    let partialCoverage = false;
+    // 与运行时目录同步一致：全部页成功才做权威清理；重复游标或超过 500 页视为不完整，仅 upsert。
+    for (let page = 0; page < 500; page += 1) {
+      const result = await this.call(account, 'contacts', 'list', {
+        limit: 200,
+        ...(cursor ? { cursor } : {}),
+      });
+      const coverage = result.coverage && typeof result.coverage === 'object' && !Array.isArray(result.coverage)
+        ? result.coverage as Record<string, unknown>
+        : null;
+      if (coverage?.partial === true) partialCoverage = true;
+      const items = Array.isArray(result.items) ? result.items as Array<Record<string, unknown>> : [];
+      for (const item of items) {
+        const id = String(item.id ?? '').trim();
+        if (!id) continue;
+        if (item.deleted === true) {
+          mapped.delete(id);
+          continue;
+        }
+        mapped.set(id, {
+          id,
+          name: String(item.nickname || item.displayName || item.name || item.remark || '').trim(),
+          remark: typeof item.remark === 'string' ? item.remark : null,
+          kind: item.kind === 'group' || id.endsWith('@chatroom') ? 'group' : 'private',
+        });
+      }
+      const rawNext = result.nextCursor ?? result.next_cursor;
+      const nextCursor = typeof rawNext === 'string' ? rawNext.trim() : '';
+      if (!nextCursor) {
+        complete = !partialCoverage;
+        break;
+      }
+      if (seenCursors.has(nextCursor)) break;
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
+    if (complete || mapped.size > 0) {
+      this.messages.syncDirectoryContacts(account.id, [...mapped.values()], { complete });
+    }
   }
 
   /**

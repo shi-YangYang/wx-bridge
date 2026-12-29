@@ -144,7 +144,7 @@ export class SendScheduler {
     try {
       await adapter.send(account, job.conversationId, job.content, { kind: job.kind, mediaPath: job.mediaPath, requestId: job.id, meta: job.meta });
       const sentAt = this.clock.now();
-      this.outbox.transaction(() => {
+      const sentMessage = this.outbox.transaction(() => {
         const message = this.messages.recordOutbound(account, {
           conversationId: job.conversationId,
           conversationType,
@@ -155,9 +155,13 @@ export class SendScheduler {
           timestamp: sentAt,
           // 由 Agent 运行（最终回答或工具主动外发）产生的消息在本地 SQLite 单独标记 role=agent。
           role: job.meta?.agent && typeof job.meta.agent === 'object' ? 'agent' : 'user',
+          // 事务提交前不能广播：回滚会留下与数据库不一致的幽灵消息事件。
+          emitEvent: false,
         });
         this.outbox.markSent(job.id, sentAt, message.id, outcome.isReply);
+        return message;
       });
+      this.events.emit('message', { message: sentMessage, action: 'created' });
       // 近期发生过风控时逐级放慢节奏（最多 4 倍），连续 7 天无风控后自然恢复原节奏。
       const recentRisk = account.lastRiskAt !== null && sentAt - account.lastRiskAt < limits.pause.resetAfterMs;
       const safetyMultiplier = recentRisk ? 1 + Math.min(3, Math.max(0, account.riskStrikes) * 0.5) : 1;

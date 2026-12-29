@@ -117,8 +117,11 @@ export class OneBotService {
   constructor(private readonly deps: OneBotServiceDeps) {
     this.unsubscribe = deps.events.subscribe((event) => {
       if (event.type !== 'message') return;
-      const message = (event.data as { message?: Message } | null)?.message;
+      const data = (event.data as { message?: Message; action?: unknown } | null) ?? null;
+      const message = data?.message;
       if (!message || message.direction !== 'in' || message.isSelf) return;
+      // 媒体归档、撤回、元数据更新等内部写入也会发出 message 事件；仅广播首次创建（旧事件缺省按 created）。
+      if (data?.action !== undefined && data.action !== 'created') return;
       const account = this.deps.accounts.find(message.accountId);
       if (!account) return;
       try {
@@ -193,15 +196,30 @@ export class OneBotService {
     return this.entityId(account.id, 'user', account.wxid ?? `account:${account.id}`);
   }
 
-  private messageRowId(messageId: string): number {
-    const row = this.deps.db.prepare('SELECT rowid AS seq FROM messages WHERE id = ?').get(messageId) as { seq: number } | undefined;
-    return Number(row?.seq ?? 0);
+  /**
+   * 分配/读取 OneBot message_id：messages 与 outbox 共用一个持久数字空间（onebot_messages，AUTOINCREMENT），
+   * 不再把两张表的 rowid 直接当 message_id，避免数值碰巧相同时 get_msg 串消息。
+   */
+  private oneBotMessageId(accountId: string, sourceType: 'message' | 'outbox', sourceId: string): number {
+    const find = () => this.deps.db.prepare(
+      'SELECT onebot_id FROM onebot_messages WHERE source_type = ? AND source_id = ?',
+    ).get(sourceType, sourceId) as { onebot_id: number } | undefined;
+    const existing = find();
+    if (existing) return Number(existing.onebot_id);
+    this.deps.db.prepare(
+      'INSERT OR IGNORE INTO onebot_messages (account_id, source_type, source_id, created_at) VALUES (?, ?, ?, ?)',
+    ).run(accountId, sourceType, sourceId, this.deps.clock.now());
+    const inserted = find();
+    if (!inserted) throw new OneBotActionError(104, '消息不存在', 'message_not_found');
+    return Number(inserted.onebot_id);
   }
 
-  private outboxRowId(outboxId: string): number {
-    const row = this.deps.db.prepare('SELECT rowid AS seq FROM outbox WHERE id = ?').get(outboxId) as { seq: number } | undefined;
-    if (!row) throw new OneBotActionError(104, '发送记录不存在', 'outbox_not_found');
-    return Number(row.seq);
+  private messageOneBotId(accountId: string, messageId: string): number {
+    return this.oneBotMessageId(accountId, 'message', messageId);
+  }
+
+  private outboxOneBotId(accountId: string, outboxId: string): number {
+    return this.oneBotMessageId(accountId, 'outbox', outboxId);
   }
 
   private resolveAccount(required = true): Account | null {
@@ -248,7 +266,7 @@ export class OneBotService {
     return segments.length > 0 ? segments : [{ type: 'text', data: { text: message.content } }];
   }
 
-  private buildMessageEvent(account: Account, message: Message): JsonObject {
+  private buildMessageEvent(account: Account, message: Message, messageIdOverride?: number): JsonObject {
     const selfId = this.selfId(account);
     const userId = this.entityId(account.id, 'user', message.senderId || message.conversationId);
     const isGroup = message.conversationType === 'group';
@@ -258,7 +276,7 @@ export class OneBotService {
       post_type: 'message',
       message_type: isGroup ? 'group' : 'private',
       sub_type: isGroup ? 'normal' : 'friend',
-      message_id: this.messageRowId(message.id),
+      message_id: messageIdOverride ?? this.messageOneBotId(account.id, message.id),
       user_id: userId,
       message: this.messageSegments(account, message),
       raw_message: message.content,
@@ -636,9 +654,13 @@ export class OneBotService {
     const rawId = params.message_id;
     const id = Number(rawId);
     if (!Number.isSafeInteger(id) || id <= 0) throw new OneBotActionError(100, 'message_id 不合法', 'invalid_message_id');
-    let messageRow = this.deps.db.prepare('SELECT * FROM messages WHERE rowid = ?').get(id) as Row | undefined;
-    if (!messageRow) {
-      const outboxRow = this.deps.db.prepare('SELECT status, message_id FROM outbox WHERE rowid = ?').get(id) as
+    const mapping = this.deps.db.prepare(
+      'SELECT source_type, source_id FROM onebot_messages WHERE onebot_id = ?',
+    ).get(id) as { source_type: string; source_id: string } | undefined;
+    if (!mapping) throw new OneBotActionError(104, '消息不存在', 'message_not_found');
+    let messageRow: Row | undefined;
+    if (mapping.source_type === 'outbox') {
+      const outboxRow = this.deps.db.prepare('SELECT status, message_id FROM outbox WHERE id = ?').get(mapping.source_id) as
         | { status: string; message_id: string | null }
         | undefined;
       if (!outboxRow) throw new OneBotActionError(104, '消息不存在', 'message_not_found');
@@ -646,12 +668,17 @@ export class OneBotService {
         throw new OneBotActionError(104, '消息尚未发送完成', 'message_not_sent');
       }
       messageRow = this.deps.db.prepare('SELECT * FROM messages WHERE id = ?').get(outboxRow.message_id) as Row | undefined;
-      if (!messageRow) throw new OneBotActionError(104, '消息不存在', 'message_not_found');
+    } else if (mapping.source_type === 'message') {
+      messageRow = this.deps.db.prepare('SELECT * FROM messages WHERE id = ?').get(mapping.source_id) as Row | undefined;
+    } else {
+      throw new OneBotActionError(104, '消息不存在', 'message_not_found');
     }
+    if (!messageRow) throw new OneBotActionError(104, '消息不存在', 'message_not_found');
     const message = mapMessage(messageRow);
     const account = this.deps.accounts.find(message.accountId);
     if (!account) throw new OneBotActionError(104, '账号不存在', 'account_not_found');
-    const event = this.buildMessageEvent(account, message);
+    // get_msg 的返回体沿用请求时使用的映射 id（outbox 映射也统一在同一数字空间）。
+    const event = this.buildMessageEvent(account, message, id);
     delete event.post_type;
     delete event.self_id;
     return event;
@@ -885,7 +912,7 @@ export class OneBotService {
       }
       throw error;
     }
-    return { message_id: this.outboxRowId(ids[0]) };
+    return { message_id: this.outboxOneBotId(account.id, ids[0]) };
   }
 
   private async sendPrivateMsg(params: JsonObject): Promise<{ message_id: number }> {

@@ -49,6 +49,14 @@ export interface ListUsersOptions {
   limit?: number;
 }
 
+export interface DirectorySyncOptions {
+  /**
+   * true 表示传入的是完整联系人目录快照：本地该账号下不在快照内的联系人缓存会被删除。
+   * 部分结果（单页、搜索、find/get）必须保持 false，避免误删其他联系人。
+   */
+  complete?: boolean;
+}
+
 /** 微信自身回声可能晚到/秒级取整；用于与已发送记录匹配并去重的时间窗口。 */
 const ECHO_MATCH_WINDOW_MS = 30_000;
 
@@ -114,7 +122,7 @@ export class MessageService {
           .run(JSON.stringify({ ...existingMeta, recall: recallMeta }), String(existing.id));
         const updated = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(String(existing.id)) as Row;
         const message = mapMessage(updated);
-        this.events.emit('message', { message });
+        this.events.emit('message', { message, action: 'updated' });
         return { message, duplicate: true };
       }
       meta.recall = { ...recallInput, targetExternalId };
@@ -155,7 +163,7 @@ export class MessageService {
         `).run(externalId, senderId, inbound.senderName ?? null, inbound.conversationName ?? null, JSON.stringify(mergedMeta), String(matched.id));
         const merged = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(String(matched.id)) as Row;
         const message = mapMessage(merged);
-        this.events.emit('message', { message });
+        this.events.emit('message', { message, action: 'updated' });
         return { message, duplicate: true };
       }
     }
@@ -221,7 +229,7 @@ export class MessageService {
       meta,
       createdAt,
     };
-    this.events.emit('message', { message });
+    this.events.emit('message', { message, action: 'created' });
     return { message, duplicate: false };
   }
 
@@ -235,6 +243,8 @@ export class MessageService {
     timestamp?: number;
     role?: MessageRole;
     meta?: Record<string, unknown>;
+    /** 默认 true；事务内写入时可传 false，待事务提交后再由调用方广播，避免回滚产生幽灵事件。 */
+    emitEvent?: boolean;
   }): Message {
     const now = input.timestamp ?? this.clock.now();
     const senderId = account.wxid ?? 'self';
@@ -260,7 +270,7 @@ export class MessageService {
       `).run(input.conversationType, input.conversationName ?? null, senderId, senderName, kind, input.content, input.mediaPath ?? null, now, role, JSON.stringify(meta), JSON.stringify(meta), String(existingEcho.id));
       const adopted = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(String(existingEcho.id)) as Row;
       const message = mapMessage(adopted);
-      this.events.emit('message', { message });
+      if (input.emitEvent !== false) this.events.emit('message', { message, action: 'updated' });
       return message;
     }
     const id = newId('msg');
@@ -287,7 +297,7 @@ export class MessageService {
       meta,
       createdAt: now,
     };
-    this.events.emit('message', { message });
+    if (input.emitEvent !== false) this.events.emit('message', { message, action: 'created' });
     return message;
   }
 
@@ -313,9 +323,9 @@ export class MessageService {
   syncDirectoryContacts(
     accountId: string,
     contacts: Array<{ id: string; name?: string | null; remark?: string | null; kind?: string | null }>,
+    options: DirectorySyncOptions = {},
   ): number {
     const now = this.clock.now();
-    let changed = 0;
     const upsert = this.db.prepare(`
       INSERT INTO contacts (account_id, id, name, remark, kind, updated_at)
       VALUES (?, ?, ?, ?, ?, ?)
@@ -332,20 +342,44 @@ export class MessageService {
     const updateSender = this.db.prepare(
       "UPDATE messages SET sender_name = ? WHERE account_id = ? AND sender_id = ? AND is_self = 0 AND COALESCE(sender_name, '') <> ?",
     );
-    for (const contact of contacts.slice(0, 500)) {
+    // 同一目录可能跨页返回同一 id，先按 id 归并；不再截断为前 500 条。
+    const normalized = new Map<string, { id: string; name: string; remark: string | null; kind: 'group' | 'private' }>();
+    for (const contact of contacts) {
       const id = String(contact.id ?? '').trim();
       if (!id) continue;
       const remark = typeof contact.remark === 'string' && contact.remark.trim() ? contact.remark.trim().slice(0, 500) : null;
       const rawName = String(contact.name ?? '').trim() || remark || id;
-      const kind = contact.kind === 'group' || id.endsWith('@chatroom') ? 'group' : 'private';
-      const existing = findContact.get(accountId, id) as { name: string; remark: string | null; kind: string } | undefined;
-      // 仅真实字段变化才写联系人/计入 changed：避免重复同步同一目录时不断触发 social 事件（前端会据此刷新查询）。
-      if (!existing || existing.name !== rawName || (existing.remark ?? null) !== remark || existing.kind !== kind) {
-        changed += Number(upsert.run(accountId, id, rawName, remark, kind, now).changes ?? 0);
+      const kind: 'group' | 'private' = contact.kind === 'group' || id.endsWith('@chatroom') ? 'group' : 'private';
+      normalized.set(id, { id, name: rawName, remark, kind });
+    }
+
+    let changed = 0;
+    this.db.exec('SAVEPOINT contacts_directory_sync');
+    try {
+      if (options.complete) {
+        // 权威快照：本次完整同步未返回的本地联系人缓存视为远端已删除/移出目录，直接清理。
+        const existingIds = this.db.prepare('SELECT id FROM contacts WHERE account_id = ?').all(accountId) as Array<{ id: string }>;
+        const remove = this.db.prepare('DELETE FROM contacts WHERE account_id = ? AND id = ?');
+        for (const row of existingIds) {
+          if (!normalized.has(String(row.id))) changed += Number(remove.run(accountId, String(row.id)).changes ?? 0);
+        }
       }
-      const display = remark || rawName;
-      changed += Number(updateConversation.run(display, accountId, id, display).changes ?? 0);
-      if (kind === 'private') changed += Number(updateSender.run(display, accountId, id, display).changes ?? 0);
+      for (const contact of normalized.values()) {
+        const { id, name: rawName, remark, kind } = contact;
+        const existing = findContact.get(accountId, id) as { name: string; remark: string | null; kind: string } | undefined;
+        // 仅真实字段变化才写联系人/计入 changed：避免重复同步同一目录时不断触发 social 事件（前端会据此刷新查询）。
+        if (!existing || existing.name !== rawName || (existing.remark ?? null) !== remark || existing.kind !== kind) {
+          changed += Number(upsert.run(accountId, id, rawName, remark, kind, now).changes ?? 0);
+        }
+        const display = remark || rawName;
+        changed += Number(updateConversation.run(display, accountId, id, display).changes ?? 0);
+        if (kind === 'private') changed += Number(updateSender.run(display, accountId, id, display).changes ?? 0);
+      }
+      this.db.exec('RELEASE contacts_directory_sync');
+    } catch (error) {
+      this.db.exec('ROLLBACK TO contacts_directory_sync');
+      this.db.exec('RELEASE contacts_directory_sync');
+      throw error;
     }
     if (changed > 0) this.events.emit('social', { accountId, domain: 'contacts', action: 'directory.updated', changed });
     return changed;
@@ -407,7 +441,7 @@ export class MessageService {
     this.db.prepare('UPDATE messages SET meta_json = ? WHERE id = ?').run(JSON.stringify(meta), id);
     const updated = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as Row;
     const message = mapMessage(updated);
-    this.events.emit('message', { message });
+    this.events.emit('message', { message, action: 'updated' });
     return message;
   }
 
@@ -421,7 +455,7 @@ export class MessageService {
       .run(mediaPath, JSON.stringify(meta), id);
     const updated = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as Row;
     const message = mapMessage(updated);
-    this.events.emit('message', { message });
+    this.events.emit('message', { message, action: 'updated' });
     return message;
   }
 
