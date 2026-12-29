@@ -454,7 +454,7 @@ function LoginModal({
             </div>
             <div className="wb-login-status">
               {login?.authenticated
-                ? '已扫码，正在完成登录…'
+                ? (login.message || '已扫码，正在完成登录…')
                 : status === 'starting'
                   ? '正在启动登录服务…'
                   : '请使用手机微信扫一扫并确认登录'}

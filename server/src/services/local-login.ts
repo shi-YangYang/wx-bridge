@@ -89,6 +89,52 @@ function latestQrFile(dir: string): string | null {
   return sorted[0]?.file ?? null;
 }
 
+interface ManagedLoginOperation {
+  state?: string;
+  result?: Record<string, unknown>;
+  clientWaitExpired?: boolean;
+}
+
+function parseJsonObject(raw: string): Record<string, unknown> | null {
+  const text = raw.trim();
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    const parsed = JSON.parse(text.slice(start, end + 1)) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function describeManagedLoginFailure(
+  operation: ManagedLoginOperation | null,
+  code: number | null,
+  signal: NodeJS.Signals | null,
+): string {
+  if (signal === 'SIGINT' || signal === 'SIGTERM') return '登录已取消';
+  const state = typeof operation?.state === 'string' ? operation.state : '';
+  const detail = operation?.result && typeof operation.result === 'object' ? operation.result : {};
+  const errorCode = typeof detail.code === 'string' ? detail.code : '';
+  const reason = typeof detail.reason === 'string' ? detail.reason : '';
+  const database = typeof detail.database === 'string' ? detail.database : '';
+  if (errorCode === 'account_database_password_mismatch') {
+    return `微信端登录已确认，但本地微信数据库密钥不匹配${database ? `（${database}）` : ''}，请先重置该账号本地配置后重新扫码`;
+  }
+  if (operation?.clientWaitExpired === true || state === 'expired' || reason === 'attempt_deadline') {
+    return '登录二维码已过期，请重新获取二维码';
+  }
+  if (reason === 'no_usable_saved_trust') return '保存的登录信任不可用，请重新扫码登录';
+  if (errorCode === 'account_identity_mismatch') return '微信账号身份与本地账号不一致，请确认扫描的是该账号对应的微信';
+  if (errorCode === 'account_device_mismatch') return '本机设备信息与微信登录设备不一致，请重新扫码登录';
+  if (state === 'cancelled') return '登录已取消';
+  const detailCode = errorCode || reason;
+  return `登录未完成${detailCode ? `（${detailCode}）` : ''}，请重试`;
+}
+
 /**
  * 本机微信账号管理：
  * - 主账号：沿用 `wx-bridge login` 扫码流程；Worker 由 NativeApiAdapter 按配置的主账号 alias/cursor 启动。
@@ -209,6 +255,11 @@ export class LocalLoginService {
     if (entry) return entry.autoStart !== false;
     const cfg = account.adapterConfig as Partial<NativeApiConfig>;
     return cfg.autoStart !== false;
+  }
+
+  /** 是否为注册表托管的本地新增账号（旧 HTTP 主账号不应被强行切换为 Worker）。 */
+  hasManagedRegistryEntry(accountId: string): boolean {
+    return this.registry.has(accountId);
   }
 
   /** 解析账号对应的 Worker alias 与 cursor 文件（注册表优先，其次是账号配置 / 主账号默认值）。 */
@@ -523,9 +574,35 @@ export class LocalLoginService {
       return this.snapshotOf(job);
     }
     job.child = child;
-    // wx 输出可能包含账号标识，只丢弃
-    child.stdout?.resume();
-    child.stderr?.resume();
+    // 只保留受限长度的输出用于解析最终结果和进度事件，绝不写入日志/响应中的原始内容。
+    let stdout = '';
+    let stderr = '';
+    let stderrPartial = '';
+    const appendBounded = (current: string, chunk: string) => `${current}${chunk}`.slice(-65_536);
+    const handleProgressLine = (line: string) => {
+      if (!line.trim().startsWith('{')) return;
+      const event = parseJsonObject(line);
+      if (!event || event.event !== 'login.progress' || job.child !== child || job.cancelled) return;
+      if (event.state === 'awaiting_approval') {
+        job.state = {
+          ...job.state,
+          status: 'waiting',
+          authenticated: true,
+          qrReady: false,
+          message: '已扫码，请在手机上确认登录',
+        };
+      }
+    };
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => { stdout = appendBounded(stdout, chunk); });
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (chunk: string) => {
+      stderr = appendBounded(stderr, chunk);
+      stderrPartial += chunk;
+      const lines = stderrPartial.split(/\r?\n/);
+      stderrPartial = lines.pop() ?? '';
+      for (const line of lines) handleProgressLine(line);
+    });
     child.once('error', (error) => {
       if (job.child === child) job.child = null;
       if (job.cancelled || job.state.status === 'cancelled' || job.state.status === 'success') return;
@@ -536,12 +613,28 @@ export class LocalLoginService {
       if (job.child !== child) return;
       job.child = null;
       if (job.cancelled || job.state.status === 'cancelled') return;
-      if (code === 0) {
+      if (stderrPartial) handleProgressLine(stderrPartial);
+      const stdoutOperation = parseJsonObject(stdout);
+      const stderrOperation = parseJsonObject(stderr);
+      // stderr 还可能包含 login.progress 事件；只有最终操作 JSON 才能决定退出结果。
+      const operation = (
+        stdoutOperation && !('event' in stdoutOperation)
+          ? stdoutOperation
+          : (stderrOperation && !('event' in stderrOperation) ? stderrOperation : null)
+      ) as ManagedLoginOperation | null;
+      const succeeded = code === 0 && (!operation || operation.state === undefined || operation.state === 'succeeded');
+      if (succeeded) {
         job.state = { ...job.state, status: 'waiting', authenticated: true, qrReady: false, message: '已扫码，正在连接微信…' };
         void this.activateManaged(job, entry);
       } else {
-        job.state = { ...job.state, status: 'failed', message: signal === 'SIGINT' ? '登录已取消' : '登录未完成，请重试', authenticated: false, qrReady: false, finishedAt: Date.now() };
-        this.logger.warn({ code, signal }, 'wx auth login exited before completing');
+        const message = describeManagedLoginFailure(operation, code, signal);
+        const detail = operation?.result && typeof operation.result === 'object' ? operation.result : {};
+        const errorCode = typeof detail.code === 'string' ? detail.code : (typeof detail.reason === 'string' ? detail.reason : null);
+        job.state = { ...job.state, status: 'failed', message, authenticated: false, qrReady: false, finishedAt: Date.now() };
+        this.logger.warn(
+          { code, signal, state: operation?.state ?? null, errorCode, database: typeof detail.database === 'string' ? detail.database : null },
+          'wx auth login exited before completing',
+        );
       }
     });
     return this.snapshot(accountId);

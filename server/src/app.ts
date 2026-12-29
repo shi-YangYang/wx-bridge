@@ -106,6 +106,10 @@ export async function buildApp(options: BuildAppOptions): Promise<BuiltApp> {
   bridge.nativeApi.configureWorkers({
     canStartWorker: (account) => localLogin.canStartWorker(account),
     resolveWorkerTarget: (account) => {
+      const legacyBaseUrl = (account.adapterConfig as { baseUrl?: unknown }).baseUrl;
+      if (typeof legacyBaseUrl === 'string' && legacyBaseUrl.trim() && !localLogin.hasManagedRegistryEntry(account.id)) {
+        return null;
+      }
       if (!localLogin.canStartWorker(account)) return null;
       const binding = localLogin.resolveWorkerBinding(account);
       return binding ? makeLocalWorkerTarget(config, binding) : null;

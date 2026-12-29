@@ -34,7 +34,24 @@ if (cmd === 'auth' && args[2] === 'login') {
   const index = args.indexOf('--qr-output');
   const target = index >= 0 ? args[index + 1] : '';
   if (target) fs.writeFileSync(target, Buffer.from(${JSON.stringify(PNG.toString('base64'))}, 'base64'));
-  const timer = setInterval(() => { if (fs.existsSync(${JSON.stringify(flagFile)})) { clearInterval(timer); process.exit(0); } }, 100);
+  let progressed = false;
+  const timer = setInterval(() => {
+    if (!fs.existsSync(${JSON.stringify(flagFile)})) return;
+    const flag = fs.readFileSync(${JSON.stringify(flagFile)}, 'utf8').trim();
+    if (flag === 'progress') {
+      if (!progressed) {
+        progressed = true;
+        console.error(JSON.stringify({ event: 'login.progress', operationId: 'fake-login', state: 'awaiting_approval', message: 'Waiting for confirmation' }));
+      }
+      return;
+    }
+    clearInterval(timer);
+    if (flag === 'fail-db') {
+      console.log(JSON.stringify({ state: 'failed', result: { code: 'account_database_password_mismatch', database: 'contact/contact.db' } }));
+      process.exit(9);
+    }
+    process.exit(0);
+  }, 100);
   process.on('SIGINT', () => process.exit(130));
   process.on('SIGTERM', () => process.exit(130));
 } else {
@@ -680,6 +697,63 @@ test('登录激活阶段取消会终止已启动的 Worker 并回滚 autoStart',
     }, 4000);
     await new Promise((resolve) => setTimeout(resolve, 300));
     assert.equal(workerCounts(env).starts, 1, '取消后不应重启 Worker');
+  } finally {
+    await ctx.close();
+    rmSync(env.dir, { recursive: true, force: true });
+  }
+});
+
+test('本机账号扫码后会立即进入待确认状态，确认后才拉起 Worker', async () => {
+  const env = await prepareLocalEnv();
+  const ctx = await createTestApp({ overrides: workerOverrides(env) });
+  try {
+    const created = await ctx.api('POST', '/api/accounts', { name: '扫码进度号' });
+    const accountId = created.json().account.id as string;
+    const started = await ctx.api('POST', '/api/onboarding/login', { accountId, forceQr: true });
+    assert.equal(started.statusCode, 200, started.body);
+    await waitFor(async () => {
+      const login = (await ctx.api('GET', `/api/onboarding/login?accountId=${accountId}`)).json().login;
+      return login.status === 'waiting' && login.qrReady ? login : null;
+    }, 6000);
+    writeFileSync(env.flagFile, 'progress');
+    await waitFor(async () => {
+      const login = (await ctx.api('GET', `/api/onboarding/login?accountId=${accountId}`)).json().login;
+      return login.authenticated === true && login.message.includes('请在手机上确认') ? login : null;
+    }, 4000);
+    assert.equal(workerCounts(env).starts, 0, '手机确认前不应启动 Worker');
+    writeFileSync(env.flagFile, 'ok');
+    await waitFor(async () => {
+      const login = (await ctx.api('GET', `/api/onboarding/login?accountId=${accountId}`)).json().login;
+      return login.status === 'success' ? login : null;
+    }, 12000);
+    assert.equal(workerCounts(env).starts, 1);
+  } finally {
+    await ctx.close();
+    rmSync(env.dir, { recursive: true, force: true });
+  }
+});
+
+test('本机账号登录失败保留具体原因：数据库密钥不匹配不再压成通用未完成', async () => {
+  const env = await prepareLocalEnv();
+  const ctx = await createTestApp({ overrides: workerOverrides(env) });
+  try {
+    const created = await ctx.api('POST', '/api/accounts', { name: '数据库密钥不匹配号' });
+    const accountId = created.json().account.id as string;
+    const started = await ctx.api('POST', '/api/onboarding/login', { accountId, forceQr: true });
+    assert.equal(started.statusCode, 200, started.body);
+    await waitFor(async () => {
+      const login = (await ctx.api('GET', `/api/onboarding/login?accountId=${accountId}`)).json().login;
+      return login.status === 'waiting' && login.qrReady ? login : null;
+    }, 6000);
+    writeFileSync(env.flagFile, 'fail-db');
+    const failed = await waitFor(async () => {
+      const login = (await ctx.api('GET', `/api/onboarding/login?accountId=${accountId}`)).json().login;
+      return login.status === 'failed' ? login : null;
+    }, 4000);
+    assert.match(failed.message, /数据库密钥不匹配/);
+    assert.match(failed.message, /contact\/contact\.db/);
+    assert.equal(failed.authenticated, false);
+    assert.equal(workerCounts(env).starts, 0);
   } finally {
     await ctx.close();
     rmSync(env.dir, { recursive: true, force: true });
