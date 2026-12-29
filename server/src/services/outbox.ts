@@ -258,11 +258,13 @@ export class OutboxService {
   retry(id: string): OutboxItem {
     const item = this.get(id);
     if (item.status !== 'failed') throw conflict('outbox_not_failed', '只有失败的消息可以重试');
+    const account = this.accounts.get(item.accountId);
+    if (!account.enabled) throw conflict('account_disabled', '账号已停用，无法重试发送');
     const now = this.clock.now();
     this.db.prepare(`
-      UPDATE outbox SET status = 'pending', attempts = 0, not_before = ?, next_attempt_at = ?, last_error = NULL,
+      UPDATE outbox SET status = 'pending', attempts = 0, created_at = ?, not_before = ?, next_attempt_at = ?, last_error = NULL,
                         decision = NULL, reason = NULL, updated_at = ? WHERE id = ? AND status = 'failed'
-    `).run(now, now, now, id);
+    `).run(now, now, now, now, id);
     const updated = this.get(id);
     this.events.emit('outbox', { item: updated });
     return updated;

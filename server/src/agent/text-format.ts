@@ -97,6 +97,7 @@ export interface EnqueueWechatTextOptions {
   maxParts?: number;
   meta?: Record<string, unknown>;
   sendOptions?: Record<string, unknown>;
+  idempotencyKeyPrefix?: string;
 }
 
 export interface EnqueueWechatTextResult {
@@ -122,6 +123,9 @@ export function enqueueWechatText(options: EnqueueWechatTextOptions): EnqueueWec
         source: options.source,
         priority: Math.max(1, basePriority - index),
         humanDelay: index === 0 ? Boolean(options.humanDelay) : false,
+        ...(options.idempotencyKeyPrefix
+          ? { idempotencyKey: index === 0 ? options.idempotencyKeyPrefix : `${options.idempotencyKeyPrefix}:${index + 1}` }
+          : {}),
         meta: {
           ...(options.meta ?? {}),
           ...(index === 0 && options.sendOptions ? { sendOptions: options.sendOptions } : {}),

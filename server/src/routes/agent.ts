@@ -135,4 +135,9 @@ export function registerAgentRoutes(app: FastifyInstance, bridge: Bridge): void 
     const { id } = request.params as { id: string };
     return { run: bridge.agent.getRun(id) };
   });
+
+  app.post('/api/agent/runs/:id/retry-delivery', async (request) => {
+    const { id } = request.params as { id: string };
+    return bridge.agent.retryDelivery(id);
+  });
 }

@@ -7158,6 +7158,7 @@ body {
 .wb-replying-label { color: var(--wb-ink-2); font-size: 12.5px; font-weight: 550; }
 .wb-bubble-row.out .wb-bubble.wb-agent-error-bubble {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   gap: 7px;
   max-width: 460px;
@@ -7171,6 +7172,11 @@ body {
 .wb-agent-error-bubble .anticon { margin-top: 2px; flex: 0 0 auto; }
 .wb-agent-error-title { flex: 0 0 auto; font-weight: 620; }
 .wb-agent-error-text { min-width: 0; color: #b14a3d; overflow-wrap: anywhere; }
+.wb-agent-retry-delivery.ant-btn {
+  height: auto;
+  padding: 0;
+  font-size: 12.5px;
+}
 
 /* API Key 页面：订阅预设收进表单，并压缩表单与模型选择区之间的间距 */
 .wb-apikey-page .wb-apikey-card {

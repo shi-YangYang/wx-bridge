@@ -643,3 +643,39 @@ test('返工：登出取消同时覆盖发送中任务，失败与重启恢复�
     await ctx.close();
   }
 });
+
+test('发送重试流程：停用账号拒绝重试，恢复后重置时间并作为新任务发送', async () => {
+  const ctx = await createTestApp();
+  try {
+    ctx.clock.set('2026-12-24T10:00:00+08:00');
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    const job = ctx.bridge.outbox.enqueue({
+      accountId: account.id,
+      conversationId: 'wxid_retry_flow',
+      content: '需要人工重试的消息',
+      source: 'api',
+    });
+    const now = ctx.clock.now();
+    assert.equal(ctx.bridge.outbox.markSending(job.id, now), true);
+    ctx.bridge.outbox.markFailed(job.id, now, '上游暂时失败');
+    await ctx.api('POST', `/api/accounts/${account.id}/disable`);
+    const blocked = await ctx.api('POST', `/api/outbox/${job.id}/retry`);
+    assert.equal(blocked.statusCode, 409);
+    assert.equal(blocked.json().error.code, 'account_disabled');
+    assert.equal((await outbox(ctx, job.id)).status, 'failed');
+
+    await ctx.api('POST', `/api/accounts/${account.id}/enable`);
+    await waitFor(async () => (await ctx.api('GET', `/api/accounts/${account.id}`)).json().account.status === 'online');
+    ctx.clock.advance(301_000);
+    const retriedAt = ctx.clock.now();
+    const retried = await ctx.api('POST', `/api/outbox/${job.id}/retry`);
+    assert.equal(retried.statusCode, 200, retried.body);
+    assert.equal(retried.json().outbox.status, 'pending');
+    assert.equal(retried.json().outbox.createdAt, retriedAt);
+    assert.equal(retried.json().outbox.notBefore, retriedAt);
+    await tick(ctx);
+    assert.equal((await outbox(ctx, job.id)).status, 'sent');
+  } finally {
+    await ctx.close();
+  }
+});

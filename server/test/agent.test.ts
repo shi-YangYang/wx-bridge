@@ -626,6 +626,25 @@ test('Agent 投递失败：账号暂停导致最终回复未入队时运行标�
     assert.match(run.deliveryError, /暂停/);
     assert.match(run.reply, /暂停时生成的回复/);
     assert.equal(run.outboxId, null);
+    const stillPaused = await ctx.api('POST', `/api/agent/runs/${result.runId}/retry-delivery`);
+    assert.equal(stillPaused.statusCode, 200, stillPaused.body);
+    assert.match(stillPaused.json().deliveryError, /暂停/);
+    assert.equal(stillPaused.json().outboxIds.length, 0);
+
+    await ctx.api('POST', `/api/accounts/${account.id}/resume`);
+    const retried = await ctx.api('POST', `/api/agent/runs/${result.runId}/retry-delivery`);
+    assert.equal(retried.statusCode, 200, retried.body);
+    assert.equal(retried.json().deliveryError, undefined);
+    assert.equal(retried.json().outboxIds.length, 1);
+    assert.equal(retried.json().run.status, 'completed');
+    assert.equal(retried.json().run.deliveryError, null);
+    assert.equal(retried.json().run.error, null);
+    assert.ok(retried.json().run.outboxId);
+    const outboxItems = (await ctx.api('GET', `/api/outbox?accountId=${account.id}&conversationId=wxid_paused_delivery`)).json().items;
+    assert.equal(outboxItems.length, 1);
+    assert.equal(outboxItems[0].id, retried.json().run.outboxId);
+    const duplicate = await ctx.api('POST', `/api/agent/runs/${result.runId}/retry-delivery`);
+    assert.equal(duplicate.statusCode, 409);
   } finally {
     await ctx.close();
   }

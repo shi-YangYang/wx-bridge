@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AppConfig } from '../config.js';
 import type { Clock } from '../domain/clock.js';
-import { AppError, badRequest, notFound, unprocessable } from '../domain/errors.js';
+import { AppError, badRequest, conflict, notFound, unprocessable } from '../domain/errors.js';
 import { newId } from '../domain/ids.js';
 import type { LoggerLike } from '../domain/logger.js';
 import type { Account, ConversationType, Message } from '../domain/types.js';
@@ -771,6 +771,66 @@ export class AgentService {
     const row = this.deps.db.prepare('SELECT * FROM agent_runs WHERE id = ?').get(runId) as Row | undefined;
     if (!row) throw notFound('agent_run_not_found', 'Agent 运行记录不存在');
     return this.mapRun(row);
+  }
+
+  /** 补发已生成但最终投递失败的 Agent 回复；同一运行使用固定幂等键，重复点击不会重复入队。 */
+  retryDelivery(runId: string): { run: AgentRunRecord; outboxIds: string[]; deliveryError?: string } {
+    const run = this.getRun(runId);
+    if (run.status !== 'failed' || !run.deliver || !run.reply || !run.deliveryError) {
+      throw conflict('agent_run_not_retryable', '只有最终回复投递失败的 Agent 任务可以重试发送');
+    }
+    if (run.outboxId) throw conflict('agent_run_already_queued', '该回复已经有入队记录，请到发送队列中处理');
+    const existing = this.deps.db.prepare(`
+      SELECT id FROM outbox
+      WHERE status IN ('pending', 'sending', 'sent')
+        AND json_extract(meta_json, '$.agent.runId') = ?
+        AND json_extract(meta_json, '$.agent.tool') IS NULL
+      LIMIT 1
+    `).get(runId) as { id?: string } | undefined;
+    if (existing?.id) throw conflict('agent_run_already_queued', '该回复已经入队，请到发送队列中处理');
+
+    const account = this.deps.accounts.get(run.accountId);
+    const limits = effectiveLimits(account, this.deps.config.timezone);
+    const delivery = enqueueWechatText({
+      outbox: this.deps.outbox,
+      account,
+      conversationId: run.conversationId,
+      text: run.reply,
+      source: 'api',
+      maxChars: limits.content.maxChars,
+      priority: 10,
+      humanDelay: true,
+      maxParts: 4,
+      idempotencyKeyPrefix: `agent-run:${runId}`,
+      meta: {
+        agent: {
+          runId: run.id,
+          sessionId: run.sessionId,
+          replyToMessageId: run.messageId,
+          retryOfDelivery: true,
+        },
+      },
+    });
+    const outboxId = delivery.outboxIds[0] ?? null;
+    const deliveryError = delivery.deliveryError;
+    const completed = Boolean(outboxId) && !deliveryError;
+    const now = this.deps.clock.now();
+    this.deps.db.prepare(`
+      UPDATE agent_runs SET status = ?, error = ?, outbox_id = COALESCE(?, outbox_id), delivery_error = ?,
+             finished_at = CASE WHEN ? THEN ? ELSE finished_at END
+      WHERE id = ?
+    `).run(completed ? 'completed' : 'failed', deliveryError ?? null, outboxId, deliveryError ?? null, completed ? 1 : 0, now, runId);
+    const updated = this.getRun(runId);
+    if (completed) {
+      this.deps.events.emit('agent', { action: 'completed', runId, sessionId: run.sessionId, steps: run.steps });
+    } else if (deliveryError) {
+      this.deps.events.emit('agent', { action: 'failed', runId, error: deliveryError });
+    }
+    return {
+      run: updated,
+      outboxIds: delivery.outboxIds,
+      ...(deliveryError ? { deliveryError } : {}),
+    };
   }
 
   listSessions(accountId: string | undefined, limit = 50): AgentSessionRecord[] {

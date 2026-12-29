@@ -326,10 +326,10 @@ export function MessagesPage() {
   if (!selectedId || !selectedAccount) {
     return <NoAccountState />;
   }
-  return <MessagesContent key={selectedId} accountId={selectedId} accountName={selectedAccount.name} />;
+  return <MessagesContent key={selectedId} accountId={selectedId} accountName={selectedAccount.name} accountEnabled={selectedAccount.enabled} />;
 }
 
-function MessagesContent({ accountId, accountName }: { accountId: string; accountName: string }) {
+function MessagesContent({ accountId, accountName, accountEnabled }: { accountId: string; accountName: string; accountEnabled: boolean }) {
   const { message: toast } = App.useApp();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -512,6 +512,20 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
+  const retryAgentDeliveryMutation = useMutation({
+    mutationFn: (runId: string) => api<{ run: AgentRun; outboxIds: string[]; deliveryError?: string }>(
+      `/api/agent/runs/${encodeURIComponent(runId)}/retry-delivery`,
+      { method: 'POST', body: {} },
+    ),
+    onSuccess: (result) => {
+      void queryClient.invalidateQueries({ queryKey: ['agent', 'runs'] });
+      void queryClient.invalidateQueries({ queryKey: ['outbox'] });
+      void queryClient.invalidateQueries({ queryKey: ['overview'] });
+      if (result.deliveryError) toast.error(result.deliveryError);
+      else toast.success('回复已重新加入发送队列');
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
 
   const stickerSendMutation = useMutation({
     mutationFn: (sticker: StickerInfo) =>
@@ -624,16 +638,23 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
   const rows = useMemo<ChatRow[]>(() => {
     const result: ChatRow[] = [];
     let lastDay = '';
-    for (const message of visibleMessages) {
-      const label = dayLabel(message.createdAt);
+    const timeline = [
+      ...visibleMessages.map((message) => ({ kind: 'message' as const, at: message.createdAt, message })),
+      ...pending.map((item) => ({ kind: 'outbox' as const, at: item.createdAt, item })),
+      ...failedOutbox.map((item) => ({ kind: 'outbox' as const, at: item.createdAt, item })),
+    ].sort((a, b) => {
+      if (a.at !== b.at) return a.at - b.at;
+      return (a.kind === 'message' ? 0 : 1) - (b.kind === 'message' ? 0 : 1);
+    });
+    for (const entry of timeline) {
+      const label = dayLabel(entry.at);
       if (label !== lastDay) {
-        result.push({ type: 'day', label, key: `day-${message.id}` });
+        result.push({ type: 'day', label, key: `day-${label}-${entry.at}` });
         lastDay = label;
       }
-      result.push({ type: 'message', message });
+      if (entry.kind === 'message') result.push({ type: 'message', message: entry.message });
+      else result.push({ type: 'pending', item: entry.item });
     }
-    for (const item of pending) result.push({ type: 'pending', item });
-    for (const item of failedOutbox) result.push({ type: 'pending', item });
     return result;
   }, [visibleMessages, pending, failedOutbox]);
 
@@ -810,17 +831,21 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                                 </BeTag>
                                 {reason ? <span title={reason}>{truncate(reason, 80)}</span> : null}
                                 {terminal ? (
-                                  item.status === 'failed' ? (
-                                    <BeButton
-                                      type="link"
-                                      size="small"
-                                      className="wb-outbox-chat-retry"
-                                      loading={retryOutboxMutation.isPending && retryOutboxMutation.variables === item.id}
-                                      onClick={() => retryOutboxMutation.mutate(item.id)}
-                                    >
-                                      重试
-                                    </BeButton>
-                                  ) : null
+                                  <>
+                                    <span>{formatShort(item.createdAt)}</span>
+                                    {item.status === 'failed' ? (
+                                      <BeButton
+                                        type="link"
+                                        size="small"
+                                        className="wb-outbox-chat-retry"
+                                        disabled={!accountEnabled}
+                                        loading={retryOutboxMutation.isPending && retryOutboxMutation.variables === item.id}
+                                        onClick={() => retryOutboxMutation.mutate(item.id)}
+                                      >
+                                        重试
+                                      </BeButton>
+                                    ) : null}
+                                  </>
                                 ) : (
                                   <span>预计 {formatShort(item.nextAttemptAt)}</span>
                                 )}
@@ -923,6 +948,18 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                           <ExclamationCircleOutlined aria-hidden="true" />
                           <span className="wb-agent-error-title">回复失败</span>
                           <span className="wb-agent-error-text">{truncate(failedRun.error ?? '未知错误', 180)}</span>
+                          {failedRun.deliveryError && !failedRun.outboxId ? (
+                            <BeButton
+                              type="link"
+                              size="small"
+                              className="wb-agent-retry-delivery"
+                              disabled={!accountEnabled}
+                              loading={retryAgentDeliveryMutation.isPending && retryAgentDeliveryMutation.variables === failedRun.id}
+                              onClick={() => retryAgentDeliveryMutation.mutate(failedRun.id)}
+                            >
+                              重试发送
+                            </BeButton>
+                          ) : null}
                         </div>
                       </div>
                     </div>

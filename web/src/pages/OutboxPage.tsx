@@ -47,14 +47,14 @@ function readFileAsDataUrl(file: File): Promise<string> {
 }
 
 export function OutboxPage() {
-  const { selectedId } = useAppState();
+  const { selectedId, selectedAccount } = useAppState();
   if (!selectedId) {
     return <NoAccountState />;
   }
-  return <OutboxContent key={selectedId} accountId={selectedId} />;
+  return <OutboxContent key={selectedId} accountId={selectedId} accountEnabled={selectedAccount?.enabled !== false} />;
 }
 
-function OutboxContent({ accountId }: { accountId: string }) {
+function OutboxContent({ accountId, accountEnabled }: { accountId: string; accountEnabled: boolean }) {
   const { message: toast } = App.useApp();
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState<FilterKey>('all');
@@ -268,7 +268,14 @@ function OutboxContent({ accountId }: { accountId: string }) {
         }
         if (item.status === 'failed') {
           return (
-            <BeButton type="link" size="small" className="wb-link" loading={retryMutation.isPending} onClick={() => retryMutation.mutate(item.id)}>
+            <BeButton
+              type="link"
+              size="small"
+              className="wb-link"
+              disabled={!accountEnabled}
+              loading={retryMutation.isPending}
+              onClick={() => retryMutation.mutate(item.id)}
+            >
               重试
             </BeButton>
           );
