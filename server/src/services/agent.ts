@@ -455,6 +455,7 @@ export class AgentService {
     if (activeId === id) {
       if (remaining[0]) this.writeSetting('agent.active_api_profile', remaining[0].id);
       else this.writeSetting('agent.active_api_profile', null);
+      if (remaining[0]) this.alignProfileModel(remaining[0].id);
     }
     const cache = this.readModelsCache();
     delete cache[id];
@@ -467,7 +468,13 @@ export class AgentService {
     const profile = this.readApiProfiles().find((item) => item.id === id);
     if (!profile) throw notFound('api_profile_not_found', 'API 配置不存在');
     this.writeSetting('agent.active_api_profile', id);
-    const cached = this.readModelsCache()[id]?.models ?? [];
+    this.alignProfileModel(id);
+    this.deps.events.emit('agent', { action: 'api_profile_activated', id });
+    return this.apiKeySettings();
+  }
+
+  private alignProfileModel(profileId: string): void {
+    const cached = this.readModelsCache()[profileId]?.models ?? [];
     const current = this.getSettings();
     if (cached.length > 0 && !cached.some((model) => model.id === current.model)) {
       const fallback = cached[0];
@@ -476,8 +483,6 @@ export class AgentService {
         reasoningEffort: fallback.reasoning ? (fallback.defaultReasoningEffort || fallback.reasoningEfforts[0] || '') : '',
       });
     }
-    this.deps.events.emit('agent', { action: 'api_profile_activated', id });
-    return this.apiKeySettings();
   }
 
   async testApiProfile(input: { id?: string; baseUrl?: string; apiKey?: string; presetId?: string }): Promise<ApiConnectionResult> {

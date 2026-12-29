@@ -466,7 +466,7 @@ function MessagesContent({ accountId, accountName, accountEnabled }: { accountId
   const failedRun = useMemo(() => {
     if (isReplying) return null;
     const latest = conversationRuns[0];
-    if (!latest || !latest.deliver || latest.status !== 'failed' || !latest.error) return null;
+    if (!latest || !latest.deliver || latest.status !== 'failed' || latest.outboxId || !latest.error) return null;
     return /运行已取消/.test(latest.error) ? null : latest;
   }, [conversationRuns, isReplying]);
   const filteredConversations = useMemo(() => {

@@ -343,6 +343,7 @@ function LoginModal({
     onSuccess: (data) => {
       queryClient.setQueryData(queryKey, data);
     },
+    onError: (error) => toast.error(errorMessage(error)),
   });
 
   const start = () => {
@@ -370,7 +371,7 @@ function LoginModal({
   const close = () => {
     if (open && (status === 'starting' || status === 'waiting' || startMutation.isPending)) {
       cancelMutation.mutate(undefined, {
-        onSettled: () => {
+        onSuccess: () => {
           onClose();
           void queryClient.invalidateQueries({ queryKey });
         },

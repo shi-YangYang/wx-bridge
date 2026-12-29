@@ -130,7 +130,7 @@ function ReplySettingsContent({ accountId }: { accountId: string }) {
     return items.filter((item) => item.name.toLowerCase().includes(needle));
   }, [items, keyword]);
 
-  const controlsLocked = bulkMutation.isPending || globalMutation.isPending;
+  const controlsLocked = bulkMutation.isPending || globalMutation.isPending || rowMutation.isPending;
 
   const columns: ColumnsType<ConversationReplySetting> = [
     {
