@@ -850,6 +850,20 @@ class NativeCoreDriver:
         text = str(value).strip()
         return text if text.isdigit() else None
 
+    def _native_account_id(self):
+        cached = getattr(self, "_native_account_id_cache", None)
+        if cached:
+            return cached
+        try:
+            payload, _ = self._run_json(["auth", "status"], timeout=min(6.0, self.command_timeout))
+        except Exception:
+            return None
+        value = payload.get("id") if isinstance(payload, dict) else None
+        if isinstance(value, str) and value.strip():
+            self._native_account_id_cache = value.strip()
+            return self._native_account_id_cache
+        return None
+
     def _load_committed_cursor(self):
         if not self.cursor_file:
             return None
@@ -868,7 +882,14 @@ class NativeCoreDriver:
         except Exception:
             return None
         if isinstance(payload, dict):
-            return self._cursor_digits(payload.get("cursor"))
+            cursor = self._cursor_digits(payload.get("cursor"))
+            stored_account = str(payload.get("accountId") or "").strip()
+            if cursor and stored_account:
+                current = self._native_account_id()
+                if current and current != stored_account:
+                    stderr_log("warn: 忽略属于旧 Native 账号的游标，重放当前账号保留事件")
+                    return "0"
+            return cursor
         return None
 
     def _save_committed_cursor(self, cursor: str) -> None:
@@ -877,8 +898,12 @@ class NativeCoreDriver:
         directory = os.path.dirname(os.path.abspath(self.cursor_file))
         os.makedirs(directory, exist_ok=True)
         temp = self.cursor_file + ".tmp"
+        payload = {"cursor": cursor}
+        account_id = self._native_account_id()
+        if account_id:
+            payload["accountId"] = account_id
         with open(temp, "w", encoding="utf-8") as fh:
-            json.dump({"cursor": cursor}, fh)
+            json.dump(payload, fh)
             fh.flush()
             os.fsync(fh.fileno())
         try:
@@ -905,6 +930,8 @@ class NativeCoreDriver:
 
     def _watch_loop(self) -> None:
         failures = 0
+        # 启动前缓存一次原生账号身份，游标校验与后续 ack 提交不再重复调用 CLI。
+        self._native_account_id()
         committed = self._load_committed_cursor()
         if not committed and self.cursor_file:
             committed = self._newest_event_cursor()
@@ -919,6 +946,7 @@ class NativeCoreDriver:
                 args += ["--after", committed]
             cmd = self._command(args)
             proc = None
+            cursor_expired = False
             try:
                 proc = subprocess.Popen(
                     cmd,
@@ -1030,6 +1058,8 @@ class NativeCoreDriver:
                             tail = proc.stderr.read().strip()
                             if tail and not self._stop_event.is_set():
                                 stderr_log("warn: 消息监听已退出：", tail.splitlines()[-1][:240])
+                                if "event_cursor_expired" in tail:
+                                    cursor_expired = True
                     except Exception:
                         pass
                     for stream in (proc.stdout, proc.stderr):
@@ -1041,6 +1071,16 @@ class NativeCoreDriver:
                 self._watch_proc = None
             if self._stop_event.is_set():
                 break
+            if cursor_expired:
+                newest = self._newest_event_cursor()
+                if newest:
+                    committed = newest
+                    failures = 0
+                    try:
+                        self._save_committed_cursor(committed)
+                    except Exception as exc:
+                        stderr_log("warn: 无法保存重建后的消息游标：{}".format(exc))
+                    continue
             failures += 1
             delay = min(1.0 * (2 ** min(failures - 1, 4)), 10.0)
             if self._stop_event.wait(delay):

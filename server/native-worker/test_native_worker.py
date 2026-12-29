@@ -1004,8 +1004,9 @@ class WatchCursorTest(unittest.TestCase):
         original_command = self.driver._command
 
         def save(cursor):
-            saved.append(cursor)
             original_save(cursor)
+            # 先完成持久化再记录，测试轮询 saved 时游标文件一定已落盘。
+            saved.append(cursor)
 
         def command(args, use_account=True):
             if list(args[:2]) == ["messages", "watch"]:
@@ -1020,6 +1021,21 @@ class WatchCursorTest(unittest.TestCase):
         published = []
         self.hub.set_publisher(lambda event, data, cursor=None: published.append((event, data, cursor)))
         return published
+
+    def test_cursor_identity_mismatch_replays_current_account_and_metadata_is_saved(self):
+        with open(self.cursor, "w", encoding="utf-8") as fh:
+            json.dump({"cursor": "603", "accountId": "account-old"}, fh)
+        self.driver._native_account_id = lambda: "account-new"
+        self.assertEqual(self.driver._load_committed_cursor(), "0")
+
+        with open(self.cursor, "w", encoding="utf-8") as fh:
+            json.dump({"cursor": "603", "accountId": "account-new"}, fh)
+        self.assertEqual(self.driver._load_committed_cursor(), "603")
+
+        self.driver._save_committed_cursor("218")
+        with open(self.cursor, "r", encoding="utf-8") as fh:
+            saved = json.load(fh)
+        self.assertEqual(saved, {"cursor": "218", "accountId": "account-new"})
 
     def test_watch_uses_after_cursor_and_keeps_committed_cursor_when_fetch_fails(self):
         os.environ["FAKE_WX_WATCH_EVENTS"] = json.dumps([
