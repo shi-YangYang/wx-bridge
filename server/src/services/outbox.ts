@@ -33,6 +33,8 @@ export interface EnqueueInput {
 export interface ListOutboxOptions {
   accountId?: string;
   status?: OutboxStatus;
+  statuses?: OutboxStatus[];
+  before?: { createdAt: number; id: string };
   limit?: number;
 }
 
@@ -214,7 +216,16 @@ export class OutboxService {
       where.push('status = ?');
       params.push(options.status);
     }
-    const limit = Math.min(Math.max(1, options.limit ?? 100), 300);
+    const statuses = options.statuses?.length ? options.statuses : undefined;
+    if (statuses) {
+      where.push(`status IN (${statuses.map(() => '?').join(', ')})`);
+      params.push(...statuses);
+    }
+    if (options.before) {
+      where.push('(created_at < ? OR (created_at = ? AND id < ?))');
+      params.push(options.before.createdAt, options.before.createdAt, options.before.id);
+    }
+    const limit = Math.min(Math.max(1, options.limit ?? 100), 301);
     const sql = `SELECT * FROM outbox ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, id DESC LIMIT ?`;
     return (this.db.prepare(sql).all(...params, limit) as Row[]).map(mapOutbox);
   }

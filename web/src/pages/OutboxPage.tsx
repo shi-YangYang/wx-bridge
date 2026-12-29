@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Table } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { PictureOutlined, SendOutlined } from '@ant-design/icons';
@@ -14,6 +14,20 @@ import { OutboxListContent, OutboxRichContent } from '@/components/OutboxRichCon
 import { BeButton, BeFileInput, BeInput, BeLink, BeModal, BePanel, BePopconfirm, BeRow, BeSegmented, BeStack, BeTag, BeText, BeTitle, BeTooltip } from '@/components/beui';
 
 type FilterKey = 'all' | OutboxDisplayStatus;
+
+const FILTER_STATUSES: Record<FilterKey, OutboxStatus[] | undefined> = {
+  all: undefined,
+  pending: ['pending', 'sending'],
+  sent: ['sent'],
+  failed: ['failed', 'cancelled', 'expired', 'blocked'],
+};
+
+interface OutboxPageResponse {
+  items: OutboxItem[];
+  counts: Record<OutboxStatus, number>;
+  hasMore: boolean;
+  nextCursor: { createdAt: number; id: string } | null;
+}
 
 const MEDIA_KIND_META: Record<Exclude<OutboxItem['kind'], 'text'>, { label: string; color: string }> = {
   image: { label: '图片', color: 'blue' },
@@ -60,10 +74,21 @@ function OutboxContent({ accountId }: { accountId: string }) {
     [conversationsQuery.data],
   );
 
-  // 一次加载账号最近的完整队列，页签切换只做本地 useMemo 过滤：不重新请求、不闪现 LoadingBlock。
-  const query = useQuery({
-    queryKey: ['outbox', accountId],
-    queryFn: () => api<{ items: OutboxItem[]; counts: Record<OutboxStatus, number> }>(`/api/outbox?accountId=${accountId}&limit=200`),
+  // 页签与分页都由服务端筛选，避免全库计数与固定切片列表不一致。
+  const query = useInfiniteQuery({
+    queryKey: ['outbox', accountId, filter],
+    queryFn: ({ pageParam }: { pageParam: { createdAt: number; id: string } | null }) => {
+      const params = new URLSearchParams({ accountId, limit: '50' });
+      const statuses = FILTER_STATUSES[filter];
+      if (statuses) params.set('statuses', statuses.join(','));
+      if (pageParam) {
+        params.set('beforeAt', String(pageParam.createdAt));
+        params.set('beforeId', pageParam.id);
+      }
+      return api<OutboxPageResponse>(`/api/outbox?${params.toString()}`);
+    },
+    initialPageParam: null as { createdAt: number; id: string } | null,
+    getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.nextCursor : undefined),
     placeholderData: (previous) => previous,
   });
 
@@ -117,7 +142,7 @@ function OutboxContent({ accountId }: { accountId: string }) {
     onError: (error) => toast.error(errorMessage(error)),
   });
 
-  const counts = query.data?.counts;
+  const counts = query.data?.pages[0]?.counts;
   const groupedCounts = useMemo(() => {
     const result: Record<OutboxDisplayStatus, number> = { pending: 0, sent: 0, failed: 0 };
     for (const [status, count] of Object.entries(counts ?? {})) {
@@ -126,10 +151,9 @@ function OutboxContent({ accountId }: { accountId: string }) {
     return result;
   }, [counts]);
   const items = useMemo(() => {
-    const all = query.data?.items ?? [];
-    if (filter === 'all') return all;
-    return all.filter((item) => outboxDisplayStatus(item.status) === filter);
-  }, [query.data, filter]);
+    const pages = query.data?.pages ?? [];
+    return pages.flatMap((page) => page.items);
+  }, [query.data]);
 
   const total = counts ? Object.values(counts).reduce((sum, value) => sum + value, 0) : 0;
 
@@ -300,6 +324,15 @@ function OutboxContent({ accountId }: { accountId: string }) {
                 scroll={{ x: 1040, y: 620 }}
                 locale={{ emptyText: '当前筛选条件下没有记录' }}
               />
+              {query.hasNextPage ? (
+                <div className="wb-table-load-more">
+                  <BeButton loading={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
+                    加载更早记录
+                  </BeButton>
+                </div>
+              ) : items.length > 0 ? (
+                <div className="wb-table-end-hint">已显示全部 {items.length} 条记录</div>
+              ) : null}
             </div>
           )}
         </div>
