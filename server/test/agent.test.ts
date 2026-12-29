@@ -602,3 +602,31 @@ test('Agent runs API：按账号/会话过滤，返回状态、回复、steps �
     await ctx.close();
   }
 });
+
+test('Agent 投递失败：账号暂停导致最终回复未入队时运行标为失败并保留回复', async () => {
+  const ctx = await createTestApp({ overrides: { agentEnabled: true, agentProvider: 'mock' } });
+  try {
+    const account = await createMockAccount(ctx, { profile: 'balanced' });
+    const paused = await ctx.api('POST', `/api/accounts/${account.id}/pause`);
+    assert.equal(paused.statusCode, 200, paused.body);
+    const response = await ctx.api('POST', '/api/agent/chat', {
+      accountId: account.id,
+      conversationId: 'wxid_paused_delivery',
+      senderId: 'wxid_paused_delivery',
+      text: '暂停时生成的回复',
+      deliver: true,
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    const result = response.json().result;
+    assert.match(result.reply, /暂停时生成的回复/);
+    assert.match(result.deliveryError, /暂停/);
+    const run = (await ctx.api('GET', `/api/agent/runs/${result.runId}`)).json().run;
+    assert.equal(run.status, 'failed');
+    assert.match(run.error, /暂停/);
+    assert.match(run.deliveryError, /暂停/);
+    assert.match(run.reply, /暂停时生成的回复/);
+    assert.equal(run.outboxId, null);
+  } finally {
+    await ctx.close();
+  }
+});

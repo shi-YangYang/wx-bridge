@@ -339,7 +339,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
   const previousMessageCountRef = useRef(0);
-  const previousPendingCountRef = useRef(0);
+  const previousOutboxCountRef = useRef(0);
   const wasReplyingRef = useRef(false);
   const stickerPickerRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -450,6 +450,16 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
   const latestMessageAt = messages.length > 0 ? messages[messages.length - 1].createdAt : 0;
   const latestPendingAt = pending.length > 0 ? pending[pending.length - 1].createdAt : 0;
   const latestActivityAt = Math.max(latestMessageAt, latestPendingAt);
+  const failedOutbox = useMemo(
+    () => (outboxQuery.data?.items ?? [])
+      .filter((item) => (
+        item.conversationId === selectedConversation
+        && (item.status === 'failed' || item.status === 'expired' || item.status === 'blocked')
+        && item.updatedAt > latestMessageAt
+      ))
+      .sort((a, b) => a.createdAt - b.createdAt),
+    [outboxQuery.data, selectedConversation, latestMessageAt],
+  );
   const failedRun = useMemo(() => {
     if (isReplying || latestActivityAt === 0) return null;
     return conversationRuns.find((run) => (
@@ -478,6 +488,15 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
       setDraft('');
       toast.success('已进入发送队列，系统会自动排队发送');
       void queryClient.invalidateQueries({ queryKey: ['outbox'] });
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
+  const retryOutboxMutation = useMutation({
+    mutationFn: (id: string) => api(`/api/outbox/${id}/retry`, { method: 'POST', body: {} }),
+    onSuccess: () => {
+      toast.success('已重新加入发送队列');
+      void queryClient.invalidateQueries({ queryKey: ['outbox'] });
+      void queryClient.invalidateQueries({ queryKey: ['overview'] });
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
@@ -543,7 +562,7 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
   useEffect(() => {
     stickToBottomRef.current = true;
     previousMessageCountRef.current = 0;
-    previousPendingCountRef.current = 0;
+    previousOutboxCountRef.current = 0;
     wasReplyingRef.current = false;
     const node = scrollRef.current;
     if (node) node.scrollTop = node.scrollHeight;
@@ -553,15 +572,15 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
     const node = scrollRef.current;
     if (!node) return;
     const messageGrew = messages.length > previousMessageCountRef.current;
-    const pendingGrew = pending.length > previousPendingCountRef.current;
+    const outboxGrew = pending.length + failedOutbox.length > previousOutboxCountRef.current;
     const replyingStarted = !wasReplyingRef.current && isReplying;
-    if (stickToBottomRef.current && (messageGrew || pendingGrew || replyingStarted)) {
+    if (stickToBottomRef.current && (messageGrew || outboxGrew || replyingStarted)) {
       node.scrollTop = node.scrollHeight;
     }
     previousMessageCountRef.current = messages.length;
-    previousPendingCountRef.current = pending.length;
+    previousOutboxCountRef.current = pending.length + failedOutbox.length;
     wasReplyingRef.current = isReplying;
-  }, [selectedConversation, messages.length, pending.length, isReplying]);
+  }, [selectedConversation, messages.length, pending.length, failedOutbox.length, isReplying]);
 
   const rows = useMemo<ChatRow[]>(() => {
     const result: ChatRow[] = [];
@@ -575,8 +594,9 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
       result.push({ type: 'message', message });
     }
     for (const item of pending) result.push({ type: 'pending', item });
+    for (const item of failedOutbox) result.push({ type: 'pending', item });
     return result;
-  }, [visibleMessages, pending]);
+  }, [visibleMessages, pending, failedOutbox]);
 
   const headerAction = (
     <PageActions>
@@ -730,17 +750,41 @@ function MessagesContent({ accountId, accountName }: { accountId: string; accoun
                         return <div className="wb-day-sep" key={row.key}>{row.label}</div>;
                       }
                       if (row.type === 'pending') {
-                        const pendingMeta = outboxStatusMeta(row.item.status);
+                        const item = row.item;
+                        const terminal = item.status !== 'pending' && item.status !== 'sending';
+                        const pendingMeta = outboxStatusMeta(item.status);
+                        const reason = reasonText(item);
+                        const terminalLabel = item.status === 'failed'
+                          ? '发送失败'
+                          : item.status === 'expired'
+                            ? '已过期，未发送'
+                            : item.status === 'blocked'
+                              ? '已拦截，未发送'
+                              : pendingMeta.label;
                         return (
-                          <div className="wb-bubble-row out pending" key={`pending-${row.item.id}`}>
+                          <div className={`wb-bubble-row out ${terminal ? 'failed' : 'pending'}`} key={`outbox-${item.id}`}>
                             <div className="wb-bubble-wrap">
-                              <div className="wb-bubble"><WeChatEmojiText text={row.item.content} /></div>
+                              <div className="wb-bubble"><WeChatEmojiText text={item.content} /></div>
                               <div className="wb-bubble-meta">
-                                <BeTag color={pendingMeta.color} bordered={false} style={{ marginInlineEnd: 0 }}>
-                                  {pendingMeta.label}
+                                <BeTag color={terminal ? 'error' : pendingMeta.color} bordered={false} style={{ marginInlineEnd: 0 }}>
+                                  {terminalLabel}
                                 </BeTag>
-                                <span>{reasonText(row.item)}</span>
-                                <span>预计 {formatShort(row.item.nextAttemptAt)}</span>
+                                {reason ? <span title={reason}>{truncate(reason, 80)}</span> : null}
+                                {terminal ? (
+                                  item.status === 'failed' ? (
+                                    <BeButton
+                                      type="link"
+                                      size="small"
+                                      className="wb-outbox-chat-retry"
+                                      loading={retryOutboxMutation.isPending && retryOutboxMutation.variables === item.id}
+                                      onClick={() => retryOutboxMutation.mutate(item.id)}
+                                    >
+                                      重试
+                                    </BeButton>
+                                  ) : null
+                                ) : (
+                                  <span>预计 {formatShort(item.nextAttemptAt)}</span>
+                                )}
                               </div>
                             </div>
                           </div>

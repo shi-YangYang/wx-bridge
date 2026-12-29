@@ -7432,3 +7432,28 @@ body {
   color: #b91c1c;
 }
 .wb-apikey-model-error-text { flex: 1 1 200px; font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
+
+/* 消息页发送失败/过期气泡：保留输入结果与原因，失败记录可原地重试 */
+.wb-bubble-row.failed .wb-bubble {
+  border-color: #f0c9c2;
+  background: #fff4f1;
+  color: #8f2f25;
+}
+.wb-outbox-chat-retry.ant-btn {
+  height: auto;
+  padding: 0;
+  font-size: 12.5px;
+}
+
+/* 发送队列：服务端分页后的加载更多与结束提示 */
+.wb-table-load-more {
+  display: flex;
+  justify-content: center;
+  padding: 14px 0 18px;
+}
+.wb-table-end-hint {
+  padding: 12px 0 18px;
+  text-align: center;
+  color: var(--wb-muted);
+  font-size: 12.5px;
+}

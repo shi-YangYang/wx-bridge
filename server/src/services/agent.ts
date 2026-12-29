@@ -1451,16 +1451,18 @@ Agent 工作目录：${this.deps.config.agentWorkspace}
         });
         outboxId = delivery.outboxIds[0];
         deliveryError = delivery.deliveryError;
-        if (deliveryError) {
-          this.deps.events.emit('agent', { action: 'delivery_failed', runId: runRow.id, error: deliveryError });
-        }
       }
+      const finalStatus = deliveryError ? 'failed' : 'completed';
       this.deps.db.prepare(`
-        UPDATE agent_runs SET status = 'completed', reply = ?, steps = ?, finished_at = ?, outbox_id = ?, delivery_error = ?
+        UPDATE agent_runs SET status = ?, error = ?, reply = ?, steps = ?, finished_at = ?, outbox_id = ?, delivery_error = ?
         WHERE id = ?
-      `).run(formattedReply, steps, finishedAt, outboxId ?? null, deliveryError ?? null, runId);
+      `).run(finalStatus, deliveryError ?? null, formattedReply, steps, finishedAt, outboxId ?? null, deliveryError ?? null, runId);
       this.deps.db.prepare('UPDATE agent_sessions SET updated_at = ? WHERE id = ?').run(finishedAt, runRow.session_id);
-      this.deps.events.emit('agent', { action: 'completed', runId, sessionId: runRow.session_id, steps });
+      if (deliveryError) {
+        this.deps.events.emit('agent', { action: 'failed', runId, sessionId: runRow.session_id, error: deliveryError });
+      } else {
+        this.deps.events.emit('agent', { action: 'completed', runId, sessionId: runRow.session_id, steps });
+      }
       return {
         runId,
         sessionId: runRow.session_id,
