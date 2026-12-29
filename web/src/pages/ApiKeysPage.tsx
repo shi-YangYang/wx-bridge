@@ -52,6 +52,9 @@ function detectPresetId(baseUrl: string): string {
 }
 
 interface FormState { name: string; baseUrl: string; apiKey: string; presetId: string }
+interface TestRequest { seq: number; contextId: string; isNewContext: boolean; form: FormState }
+interface SaveRequest { contextId: string; isNewContext: boolean; form: FormState }
+interface SettingsApplyRequest { profileId: string; model: string; reasoningEffort: string }
 
 function formFromPreset(preset: SubscriptionPreset): FormState {
   return { name: preset.name, baseUrl: preset.baseUrl, apiKey: '', presetId: preset.id };
@@ -84,6 +87,9 @@ export function ApiKeysPage() {
   const [modelErrors, setModelErrors] = useState<Record<string, string>>({});
   const initializedRef = useRef(false);
   const autoFetchedRef = useRef(new Set<string>());
+  const draftsRef = useRef(new Map<string, FormState>());
+  const activeContextRef = useRef<string>(NEW_ID);
+  const testSeqRef = useRef(0);
 
   const keysQuery = useQuery({
     queryKey: ['agent', 'api-keys'],
@@ -97,17 +103,29 @@ export function ApiKeysPage() {
   const profiles = data?.profiles ?? [];
   const editingProfile = profiles.find((profile) => profile.id === editingId);
   const isNew = editingId === NEW_ID;
+  const invalidateTest = () => {
+    testSeqRef.current += 1;
+    setTestResult(null);
+  };
+  const saveDraft = (contextId: string, value: FormState) => {
+    draftsRef.current.set(contextId, { ...value });
+  };
+  const restoreDraft = (contextId: string, fallback: FormState) => (
+    draftsRef.current.get(contextId) ?? fallback
+  );
 
   useEffect(() => {
     if (!data || initializedRef.current) return;
     initializedRef.current = true;
     const initial = data.profiles.find((profile) => profile.active) ?? data.profiles[0];
     if (initial) {
+      activeContextRef.current = initial.id;
       setEditingId(initial.id);
-      setForm(formFromProfile(initial));
+      setForm(restoreDraft(initial.id, formFromProfile(initial)));
     } else {
+      activeContextRef.current = NEW_ID;
       setEditingId(NEW_ID);
-      setForm(formFromPreset(DEFAULT_PRESET));
+      setForm(restoreDraft(NEW_ID, formFromPreset(DEFAULT_PRESET)));
     }
   }, [data]);
 
@@ -125,7 +143,8 @@ export function ApiKeysPage() {
     queryFn: () => api<{ profileId: string; fetchedAt: number | null; models: AgentModelInfo[] }>(`/api/agent/api-keys/${encodeURIComponent(editingId)}/models`),
     enabled: !isNew,
   });
-  const models = modelsQuery.data?.models ?? [];
+  const modelsData = modelsQuery.data?.profileId === editingId ? modelsQuery.data : null;
+  const models = modelsData?.models ?? [];
   const clearModelError = (id: string) => {
     setModelErrors((previous) => {
       if (!(id in previous)) return previous;
@@ -136,18 +155,21 @@ export function ApiKeysPage() {
   };
 
   useEffect(() => {
-    if (isNew || !modelsQuery.data || modelsQuery.data.models.length === 0) return;
-    const list = modelsQuery.data.models;
+    if (isNew || modelsData?.profileId !== editingId || modelsData.models.length === 0) return;
+    const list = modelsData.models;
     const currentInfo = list.find((model) => model.id === selectedModel);
     const target = currentInfo ?? list.find((model) => model.id === settingsQuery.data?.model) ?? list[0];
     if (!currentInfo) setSelectedModel(target.id);
     const nextEffort = effortForModel(target, currentInfo ? selectedEffort : undefined);
     if (nextEffort !== selectedEffort) setSelectedEffort(nextEffort);
-  }, [isNew, modelsQuery.data, settingsQuery.data?.model, selectedModel, selectedEffort]);
+  }, [isNew, editingId, modelsData, settingsQuery.data?.model, selectedModel, selectedEffort]);
 
   const modelsMutation = useMutation({
-    mutationFn: (id: string) => api<{ profileId: string; fetchedAt: number; models: AgentModelInfo[] }>(`/api/agent/api-keys/${encodeURIComponent(id)}/models`, { method: 'POST', body: {} }),
-    onMutate: (id) => { clearModelError(id); },
+    mutationFn: (request: { profileId: string; contextId: string }) => api<{ profileId: string; fetchedAt: number; models: AgentModelInfo[] }>(
+      `/api/agent/api-keys/${encodeURIComponent(request.profileId)}/models`,
+      { method: 'POST', body: {} },
+    ),
+    onMutate: (request) => { clearModelError(request.profileId); },
     onSuccess: (result) => {
       clearModelError(result.profileId);
       queryClient.setQueryData(['agent', 'api-models', result.profileId], { ...result });
@@ -156,49 +178,48 @@ export function ApiKeysPage() {
           ? { ...old, cachedModels: result.models, modelsFetchedAt: result.fetchedAt }
           : old
       ));
-      if (selectedModel) {
-        const info = result.models.find((model) => model.id === selectedModel);
-        if (info?.reasoning && !info.reasoningEfforts.includes(selectedEffort)) {
-          setSelectedEffort(info.defaultReasoningEffort || info.reasoningEfforts[0] || '');
-        }
-      }
     },
-    onError: (error, id) => {
-      setModelErrors((previous) => ({ ...previous, [id]: errorMessage(error) }));
-      toast.error(errorMessage(error));
+    onError: (error, request) => {
+      setModelErrors((previous) => ({ ...previous, [request.profileId]: errorMessage(error) }));
+      if (activeContextRef.current === request.contextId) toast.error(errorMessage(error));
     },
   });
 
   // 打开或保存已有 API 后自动获取模型目录与思考强度（10 分钟内复用缓存，无需手动点击）。
   useEffect(() => {
     if (isNew || !editingProfile || modelsQuery.isLoading || modelsQuery.isFetching) return;
-    const fetchedAt = modelsQuery.data?.fetchedAt ?? 0;
-    const fresh = modelsQuery.data && modelsQuery.data.models.length > 0 && Date.now() - fetchedAt < 10 * 60_000;
+    const fetchedAt = modelsData?.fetchedAt ?? 0;
+    const fresh = modelsData && modelsData.models.length > 0 && Date.now() - fetchedAt < 10 * 60_000;
     if (fresh || autoFetchedRef.current.has(editingId)) return;
     autoFetchedRef.current.add(editingId);
-    modelsMutation.mutate(editingId);
-  }, [editingId, editingProfile, isNew, modelsQuery.data, modelsQuery.isFetching, modelsQuery.isLoading]);
+    modelsMutation.mutate({ profileId: editingId, contextId: editingId });
+  }, [editingId, editingProfile, isNew, modelsData, modelsQuery.isFetching, modelsQuery.isLoading]);
 
   const saveMutation = useMutation({
-    mutationFn: () => api<AgentApiKeysResponse & { savedProfileId: string }>('/api/agent/api-keys', {
+    mutationFn: (request: SaveRequest) => api<AgentApiKeysResponse & { savedProfileId: string }>('/api/agent/api-keys', {
       method: 'POST',
       body: {
-        ...(!isNew ? { id: editingId } : {}),
-        name: form.name.trim(),
-        baseUrl: form.baseUrl.trim(),
-        presetId: form.presetId,
-        ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
+        ...(!request.isNewContext ? { id: request.contextId } : {}),
+        name: request.form.name.trim(),
+        baseUrl: request.form.baseUrl.trim(),
+        presetId: request.form.presetId,
+        ...(request.form.apiKey.trim() ? { apiKey: request.form.apiKey.trim() } : {}),
       },
     }),
-    onSuccess: (next) => {
+    onSuccess: (next, request) => {
       const savedId = next.savedProfileId;
       queryClient.setQueryData(['agent', 'api-keys'], next);
       queryClient.setQueryData(['agent', 'api-models', savedId], { profileId: savedId, fetchedAt: null, models: [] });
       autoFetchedRef.current.delete(savedId);
-      setEditingId(savedId);
-      const saved = next.profiles.find((profile) => profile.id === savedId);
-      setForm(formFromProfile(saved));
-      setTestResult(null);
+      draftsRef.current.delete(savedId);
+      if (request.isNewContext) draftsRef.current.delete(NEW_ID);
+      if (activeContextRef.current === request.contextId) {
+        activeContextRef.current = savedId;
+        setEditingId(savedId);
+        const saved = next.profiles.find((profile) => profile.id === savedId);
+        setForm(formFromProfile(saved));
+        invalidateTest();
+      }
       void queryClient.invalidateQueries({ queryKey: ['agent', 'settings'] });
       void queryClient.invalidateQueries({ queryKey: ['agent', 'tools'] });
       toast.success('API 已保存，正在自动获取模型与思考强度');
@@ -207,26 +228,32 @@ export function ApiKeysPage() {
   });
 
   const testMutation = useMutation({
-    mutationFn: () => api<ApiConnectionResult>('/api/agent/api-keys/test', {
+    mutationFn: (request: TestRequest) => api<ApiConnectionResult>('/api/agent/api-keys/test', {
       method: 'POST',
       body: {
-        ...(!isNew ? { id: editingId } : {}),
-        baseUrl: form.baseUrl.trim(),
-        presetId: form.presetId,
-        ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
+        ...(!request.isNewContext ? { id: request.contextId } : {}),
+        baseUrl: request.form.baseUrl.trim(),
+        presetId: request.form.presetId,
+        ...(request.form.apiKey.trim() ? { apiKey: request.form.apiKey.trim() } : {}),
       },
     }),
-    onSuccess: (result) => setTestResult(result),
-    onError: (error) => setTestResult({ ok: false, status: 0, latencyMs: 0, message: errorMessage(error) }),
+    onSuccess: (result, request) => {
+      if (request.seq !== testSeqRef.current || request.contextId !== activeContextRef.current) return;
+      setTestResult(result);
+    },
+    onError: (error, request) => {
+      if (request.seq !== testSeqRef.current || request.contextId !== activeContextRef.current) return;
+      setTestResult({ ok: false, status: 0, latencyMs: 0, message: errorMessage(error) });
+    },
   });
 
   const activateMutation = useMutation({
-    mutationFn: () => api<AgentSettingsResponse>('/api/agent/settings', {
+    mutationFn: (request: SettingsApplyRequest) => api<AgentSettingsResponse>('/api/agent/settings', {
       method: 'PUT',
       body: {
-        profileId: editingId,
-        model: selectedModel.trim(),
-        reasoningEffort: modelInfo?.reasoning ? selectedEffort : '',
+        profileId: request.profileId,
+        model: request.model,
+        reasoningEffort: request.reasoningEffort,
       },
     }),
     onSuccess: (next) => {
@@ -242,15 +269,21 @@ export function ApiKeysPage() {
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api<AgentApiKeysResponse>(`/api/agent/api-keys/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-    onSuccess: (next) => {
+    onSuccess: (next, deletedId) => {
       queryClient.setQueryData(['agent', 'api-keys'], next);
       queryClient.removeQueries({ queryKey: ['agent', 'api-models'] });
-      const nextProfile = next.profiles.find((profile) => profile.active) ?? next.profiles[0];
-      setEditingId(nextProfile?.id ?? NEW_ID);
-      setForm(formFromProfile(nextProfile));
-      setTestResult(null);
-      setSelectedModel(settingsQuery.data?.model || '');
-      setSelectedEffort(settingsQuery.data?.reasoningEffort || '');
+      draftsRef.current.delete(deletedId);
+      const currentStillExists = next.profiles.some((profile) => profile.id === activeContextRef.current);
+      if (activeContextRef.current === deletedId || !currentStillExists) {
+        const nextProfile = next.profiles.find((profile) => profile.active) ?? next.profiles[0];
+        const nextContext = nextProfile?.id ?? NEW_ID;
+        activeContextRef.current = nextContext;
+        setEditingId(nextContext);
+        setForm(nextProfile ? restoreDraft(nextProfile.id, formFromProfile(nextProfile)) : restoreDraft(NEW_ID, formFromPreset(DEFAULT_PRESET)));
+        setSelectedModel(settingsQuery.data?.model || '');
+        setSelectedEffort(settingsQuery.data?.reasoningEffort || '');
+        invalidateTest();
+      }
       void queryClient.invalidateQueries({ queryKey: ['agent', 'settings'] });
       toast.success('API 已删除');
     },
@@ -258,12 +291,12 @@ export function ApiKeysPage() {
   });
 
   const applyModelMutation = useMutation({
-    mutationFn: () => api<AgentSettingsResponse>('/api/agent/settings', {
+    mutationFn: (request: SettingsApplyRequest) => api<AgentSettingsResponse>('/api/agent/settings', {
       method: 'PUT',
       body: {
-        ...(!isNew ? { profileId: editingId } : {}),
-        model: selectedModel.trim(),
-        reasoningEffort: modelInfo?.reasoning ? selectedEffort : '',
+        profileId: request.profileId,
+        model: request.model,
+        reasoningEffort: request.reasoningEffort,
       },
     }),
     onSuccess: (next) => {
@@ -278,14 +311,24 @@ export function ApiKeysPage() {
 
   const modelInfo = useMemo(() => models.find((model) => model.id === selectedModel), [models, selectedModel]);
 
+  const commitContext = (contextId: string, nextForm: FormState) => {
+    activeContextRef.current = contextId;
+    setEditingId(contextId);
+    setForm(nextForm);
+    invalidateTest();
+  };
   const updateForm = (patch: Partial<FormState>) => {
-    setForm((current) => ({ ...current, ...patch }));
-    setTestResult(null);
+    setForm((current) => {
+      const next = { ...current, ...patch };
+      draftsRef.current.set(activeContextRef.current, next);
+      return next;
+    });
+    invalidateTest();
   };
   const selectProfile = (profile: AgentApiProfile) => {
-    setEditingId(profile.id);
-    setForm(formFromProfile(profile));
-    setTestResult(null);
+    if (profile.id === activeContextRef.current) return;
+    saveDraft(activeContextRef.current, form);
+    commitContext(profile.id, restoreDraft(profile.id, formFromProfile(profile)));
     const cached = queryClient.getQueryData<{ models: AgentModelInfo[] }>(['agent', 'api-models', profile.id])?.models ?? [];
     const candidate = cached.find((model) => model.id === settingsQuery.data?.model) ?? cached[0];
     if (candidate) {
@@ -300,25 +343,42 @@ export function ApiKeysPage() {
     }
   };
   const startPreset = (preset: SubscriptionPreset) => {
-    setEditingId(NEW_ID);
-    setForm(formFromPreset(preset));
-    setTestResult(null);
+    if (activeContextRef.current === NEW_ID) {
+      toast.info('当前正在编辑新增配置，已保留填写内容');
+      return;
+    }
+    saveDraft(activeContextRef.current, form);
+    commitContext(NEW_ID, restoreDraft(NEW_ID, formFromPreset(preset)));
     setSelectedModel('');
     setSelectedEffort('');
   };
   const applyPreset = (preset: SubscriptionPreset) => {
-    setForm((current) => ({
-      ...current,
-      name: preset.name,
-      baseUrl: preset.baseUrl,
-      presetId: preset.id,
-    }));
-    setTestResult(null);
+    setForm((current) => {
+      const next = {
+        ...current,
+        name: preset.name,
+        baseUrl: preset.baseUrl,
+        presetId: preset.id,
+      };
+      draftsRef.current.set(activeContextRef.current, next);
+      return next;
+    });
+    invalidateTest();
   };
   const chooseModel = (id: string) => {
     setSelectedModel(id);
     const info = models.find((model) => model.id === id);
     setSelectedEffort(info?.reasoning ? (info.defaultReasoningEffort || info.reasoningEfforts[0] || '') : '');
+  };
+  const runTest = () => {
+    const seq = testSeqRef.current + 1;
+    testSeqRef.current = seq;
+    testMutation.mutate({
+      seq,
+      contextId: activeContextRef.current,
+      isNewContext: isNew,
+      form: { ...form },
+    });
   };
 
   if (keysQuery.isLoading || settingsQuery.isLoading) return <LoadingBlock rows={5} />;
@@ -339,10 +399,16 @@ export function ApiKeysPage() {
   const selectModelOptions = modelOptions.length > 0 ? modelOptions : [{ value: selectedModel, label: selectedModel }].filter((item) => item.value);
   const currentModel = settingsQuery.data?.model || '—';
   const currentEffort = settingsQuery.data?.reasoningEffort || '';
-  const saving = saveMutation.isPending;
+  const saving = saveMutation.isPending && saveMutation.variables?.contextId === activeContextRef.current;
+  const deleting = deleteMutation.isPending && deleteMutation.variables === editingId;
+  const testing = testMutation.isPending
+    && testMutation.variables?.seq === testSeqRef.current
+    && testMutation.variables?.contextId === activeContextRef.current;
+  const activating = activateMutation.isPending && activateMutation.variables?.profileId === editingId;
+  const applyingModel = applyModelMutation.isPending && applyModelMutation.variables?.profileId === editingId;
   const canSave = Boolean(form.name.trim() && form.baseUrl.trim() && (!isNew || form.apiKey.trim()));
   const canTest = Boolean(form.baseUrl.trim() && (!isNew || form.apiKey.trim()));
-  const fetchingModels = modelsMutation.isPending || modelsQuery.isFetching;
+  const fetchingModels = (modelsMutation.isPending && modelsMutation.variables?.profileId === editingId) || modelsQuery.isFetching;
   const modelLoadError = !isNew
     ? (modelErrors[editingId] ?? (modelsQuery.isError ? errorMessage(modelsQuery.error) : ''))
     : '';
@@ -355,6 +421,7 @@ export function ApiKeysPage() {
             <BeSelect
               className="wb-apikey-saved-select"
               value={isNew ? undefined : editingId}
+              disabled={saving || deleting}
               options={profiles.map((profile) => ({
                 value: profile.id,
                 label: `${profile.name}${profile.active ? ' · 当前' : ''}`,
@@ -366,7 +433,7 @@ export function ApiKeysPage() {
               }}
             />
           ) : null}
-          <BeButton icon={<PlusOutlined />} onClick={() => startPreset(DEFAULT_PRESET)}>新增</BeButton>
+          <BeButton icon={<PlusOutlined />} disabled={saving || deleting} onClick={() => startPreset(DEFAULT_PRESET)}>新增</BeButton>
         </BeFlex>
       </PageActions>
     <BeStack className="wb-apikey-page" gap={0}>
@@ -428,15 +495,15 @@ export function ApiKeysPage() {
               icon={<SaveOutlined />}
               loading={saving}
               disabled={!canSave}
-              onClick={() => saveMutation.mutate()}
+              onClick={() => saveMutation.mutate({ contextId: editingId, isNewContext: isNew, form: { ...form } })}
             >
               保存 API
             </BeButton>
             <BeButton
               icon={<LinkOutlined />}
-              loading={testMutation.isPending}
+              loading={testing}
               disabled={saving || !canTest}
-              onClick={() => testMutation.mutate()}
+              onClick={runTest}
             >
               连通性测试
             </BeButton>
@@ -447,7 +514,7 @@ export function ApiKeysPage() {
               title={isNew ? '保存 API 后自动获取模型' : '获取最新模型 ID'}
               onClick={() => {
                 if (isNew) { toast.warning('请先保存 API'); return; }
-                modelsMutation.mutate(editingId);
+                modelsMutation.mutate({ profileId: editingId, contextId: editingId });
               }}
             >
               获取模型 ID
@@ -455,9 +522,13 @@ export function ApiKeysPage() {
             {!isNew && editingProfile && !editingProfile.active ? (
               <BeButton
                 icon={<ThunderboltOutlined />}
-                loading={activateMutation.isPending}
-                disabled={!selectedModel || models.length === 0 || saving || fetchingModels || applyModelMutation.isPending}
-                onClick={() => activateMutation.mutate()}
+                loading={activating}
+                disabled={!selectedModel || models.length === 0 || saving || fetchingModels || applyingModel}
+                onClick={() => activateMutation.mutate({
+                  profileId: editingId,
+                  model: selectedModel.trim(),
+                  reasoningEffort: modelInfo?.reasoning ? selectedEffort : '',
+                })}
               >
                 设为当前并应用
               </BeButton>
@@ -471,7 +542,7 @@ export function ApiKeysPage() {
                 okButtonProps={{ danger: true }}
                 onConfirm={() => deleteMutation.mutate(editingId)}
               >
-                <BeIconButton danger aria-label="删除 API" title="删除 API" icon={<DeleteOutlined />} loading={deleteMutation.isPending} />
+                <BeIconButton danger aria-label="删除 API" title="删除 API" icon={<DeleteOutlined />} loading={deleting} />
               </BePopconfirm>
             ) : null}
           </BeFlex>
@@ -500,7 +571,7 @@ export function ApiKeysPage() {
                 loading={fetchingModels}
                 onClick={() => {
                   if (modelsQuery.isError) void modelsQuery.refetch();
-                  else modelsMutation.mutate(editingId);
+                  else modelsMutation.mutate({ profileId: editingId, contextId: editingId });
                 }}
               >
                 重试
@@ -543,9 +614,13 @@ export function ApiKeysPage() {
           <BeButton
             type="primary"
             icon={<ThunderboltOutlined />}
-            loading={applyModelMutation.isPending}
-            disabled={!selectedModel || models.length === 0 || saving || fetchingModels || isNew || activateMutation.isPending}
-            onClick={() => applyModelMutation.mutate()}
+            loading={applyingModel}
+            disabled={!selectedModel || models.length === 0 || saving || fetchingModels || isNew || activating}
+            onClick={() => applyModelMutation.mutate({
+              profileId: editingId,
+              model: selectedModel.trim(),
+              reasoningEffort: modelInfo?.reasoning ? selectedEffort : '',
+            })}
           >
             应用到 Agent
           </BeButton>

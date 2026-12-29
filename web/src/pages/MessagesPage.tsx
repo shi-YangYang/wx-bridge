@@ -8,12 +8,14 @@ import { formatClock, formatRelative, formatShort, isOutgoingMessage, linkHost, 
 import type { AgentRun, ConversationSummary, Message, OutboxItem, StickerInfo } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
 import { EmptyState, ErrorState, EntityAvatar, NoAccountState } from '@/components/ui';
+import { WriteOutcomeAlert } from '@/components/WriteOutcomeAlert';
 import { PageActions } from '@/components/PageChrome';
 import { ChatComposer } from '@/components/ChatComposer';
 import { VideoPlayer } from '@/components/VideoPlayer';
 import { useImagePreview } from '@/components/ImagePreview';
 import { WeChatEmojiText } from '@/components/WeChatEmoji';
-import { BeButton, BeFileInput, BeLink, BeInput, BeSpin, BeTag } from '@/components/beui';
+import { BeAlert, BeButton, BeFileInput, BeLink, BeInput, BeSpin, BeTag } from '@/components/beui';
+import { useWriteGuard } from '@/lib/hooks/use-write-guard';
 
 const KIND_LABEL: Record<string, string> = {
   image: '图片',
@@ -313,8 +315,6 @@ function dayLabel(ts: number): string {
 
 const SYSTEM_NOTICE_PATTERN = /(你已添加了|以上是打招呼|你已通过|你已开启|你已关闭|撤回了一条消息|对方已(?:通过|开启|关闭|拒绝|撤回)|你已成功|当前版本暂不支持|此消息已撤回)/;
 
-const uniqId = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
-
 function isSystemNoticeMessage(item: Message): boolean {
   const trimmed = item.content.trim();
   if (item.kind === 'system') return true;
@@ -333,13 +333,14 @@ function MessagesContent({ accountId, accountName, accountEnabled }: { accountId
   const { message: toast } = App.useApp();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const write = useWriteGuard();
   const [selectedConversation, setSelectedConversation] = useState<string | null>(null);
   const [showMobileChat, setShowMobileChat] = useState(false);
   const [filter, setFilter] = useState('');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const draft = selectedConversation ? drafts[selectedConversation] ?? '' : '';
-  const sendAttemptRef = useRef<{ key: string; conversationId: string; text: string } | null>(null);
-  const mediaAttemptRef = useRef<{ key: string; conversationId: string; caption: string; signature: string } | null>(null);
+  const [mediaSending, setMediaSending] = useState<{ kind: 'image' | 'file'; conversationId: string } | null>(null);
+  const mediaSendingHere = mediaSending?.conversationId === selectedConversation ? mediaSending.kind : null;
   const [stickerOpen, setStickerOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
@@ -349,6 +350,15 @@ function MessagesContent({ accountId, accountName, accountEnabled }: { accountId
   const stickerPickerRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const sendScope = selectedConversation ? `message-send:${accountId}:${selectedConversation}` : '';
+  const mediaScope = selectedConversation ? `message-media:${accountId}:${selectedConversation}` : '';
+  const stickerScope = selectedConversation ? `message-sticker:${accountId}:${selectedConversation}` : '';
+  const sendNotice = write.unknownFor(sendScope);
+  const mediaNotice = write.unknownFor(mediaScope);
+  const stickerNotice = write.unknownFor(stickerScope);
+  const sendBlocked = Boolean(sendNotice || mediaNotice || stickerNotice);
+  const sendBusy = write.isPending(sendScope) || write.isPending(mediaScope);
+  const activeSendNotices = [sendNotice, mediaNotice, stickerNotice].filter((notice): notice is NonNullable<typeof notice> => Boolean(notice));
 
   const conversationsQuery = useQuery({
     queryKey: ['conversations', accountId],
@@ -480,22 +490,6 @@ function MessagesContent({ accountId, accountName, accountEnabled }: { accountId
     );
   }, [conversations, filter]);
 
-  const sendMutation = useMutation({
-    mutationFn: (variables: { conversationId: string; text: string; idempotencyKey: string }) =>
-      api('/api/messages/send', { method: 'POST', body: { accountId, ...variables } }),
-    onSuccess: (_data, variables) => {
-      if (sendAttemptRef.current?.key === variables.idempotencyKey) sendAttemptRef.current = null;
-      setDrafts((current) => {
-        if ((current[variables.conversationId] ?? '').trim() !== variables.text) return current;
-        const next = { ...current };
-        delete next[variables.conversationId];
-        return next;
-      });
-      toast.success('已进入发送队列，系统会自动排队发送');
-      void queryClient.invalidateQueries({ queryKey: ['outbox'] });
-    },
-    onError: (error) => toast.error(errorMessage(error)),
-  });
   const retryOutboxMutation = useMutation({
     mutationFn: (id: string) => api(`/api/outbox/${id}/retry`, { method: 'POST', body: {} }),
     onSuccess: () => {
@@ -520,89 +514,140 @@ function MessagesContent({ accountId, accountName, accountEnabled }: { accountId
     onError: (error) => toast.error(errorMessage(error)),
   });
 
-  const stickerSendMutation = useMutation({
-    mutationFn: (sticker: StickerInfo) =>
-      api('/api/stickers/send', {
+  const refreshSendState = async () => {
+    await queryClient.invalidateQueries({ queryKey: ['outbox'] });
+    await queryClient.invalidateQueries({ queryKey: ['conversations', accountId] });
+    if (selectedConversation) {
+      await queryClient.invalidateQueries({ queryKey: ['messages', accountId, selectedConversation] });
+    }
+  };
+  const refreshSendUnknown = async (scope: string) => {
+    try {
+      await write.refresh(scope, refreshSendState);
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
+  };
+  const reportSendFailure = (result: { error: string; unknown: boolean }) => {
+    if (result.unknown) toast.warning('发送结果未知，请先刷新并核对发送队列');
+    else toast.error(result.error);
+  };
+  const sendText = async () => {
+    const text = draft.trim();
+    const conversationId = selectedConversation;
+    if (!text || !conversationId || sendBlocked || sendBusy) return;
+    const scope = `message-send:${accountId}:${conversationId}`;
+    if (write.isPending(scope)) return;
+    stickToBottomRef.current = true;
+    const result = await write.run(
+      scope,
+      JSON.stringify({ conversationId, text }),
+      (key) => api('/api/messages/send', {
         method: 'POST',
-        body: { accountId, conversationId: selectedConversation, stickerId: sticker.id, ...(sticker.pack ? { stickerPack: sticker.pack } : {}) },
+        body: { accountId, conversationId, text, idempotencyKey: key },
       }),
-    onSuccess: () => {
-      setStickerOpen(false);
-      toast.success('表情已进入发送队列');
+    );
+    if (result.ok) {
+      setDrafts((current) => {
+        if ((current[conversationId] ?? '').trim() !== text) return current;
+        const next = { ...current };
+        delete next[conversationId];
+        return next;
+      });
+      toast.success('已进入发送队列，系统会自动排队发送');
       void queryClient.invalidateQueries({ queryKey: ['outbox'] });
-    },
-    onError: (error) => toast.error(errorMessage(error)),
-  });
-
-  const mediaSendMutation = useMutation({
-    mutationFn: async ({ file, kind, caption, conversationId, idempotencyKey }: {
-      file: File; kind: 'image' | 'file'; caption: string; conversationId: string; idempotencyKey: string;
-    }) => {
+    } else reportSendFailure(result);
+  };
+  const sendMedia = async (
+    file: File,
+    kind: 'image' | 'file',
+    conversationId: string,
+    caption: string,
+    signature: string,
+  ) => {
+    const scope = `message-media:${accountId}:${conversationId}`;
+    if (write.isPending(scope) || sendBlocked || mediaSending) return;
+    setMediaSending({ kind, conversationId });
+    try {
       if (!file.size) throw new Error('不能发送空文件');
       const contentBase64 = await readFileAsDataUrl(file);
       const uploaded = await api<{ media: { mediaPath: string; name: string } }>('/api/media', {
         method: 'POST',
         body: { fileName: file.name, kind, contentBase64 },
       });
-      return api('/api/messages/send', {
-        method: 'POST',
-        body: {
-          accountId,
-          conversationId,
-          kind,
-          mediaPath: uploaded.media.mediaPath,
-          fileName: uploaded.media.name,
-          idempotencyKey,
-          ...(caption ? { text: caption } : {}),
-        },
-      });
-    },
-    onSuccess: (_data, variables) => {
-      if (mediaAttemptRef.current?.key === variables.idempotencyKey) mediaAttemptRef.current = null;
-      setDrafts((current) => {
-        if ((current[variables.conversationId] ?? '').trim() !== variables.caption) return current;
-        const next = { ...current };
-        delete next[variables.conversationId];
-        return next;
-      });
-      stickToBottomRef.current = true;
-      toast.success(variables.kind === 'image' ? '图片已进入发送队列' : '文件已进入发送队列');
-      void queryClient.invalidateQueries({ queryKey: ['outbox'] });
-      void queryClient.invalidateQueries({ queryKey: ['overview'] });
-    },
-    onError: (error) => toast.error(errorMessage(error)),
-  });
+      const result = await write.run(
+        scope,
+        JSON.stringify({ conversationId, kind, caption, signature }),
+        (key) => api('/api/messages/send', {
+          method: 'POST',
+          body: {
+            accountId,
+            conversationId,
+            kind,
+            mediaPath: uploaded.media.mediaPath,
+            fileName: uploaded.media.name,
+            idempotencyKey: key,
+            ...(caption ? { text: caption } : {}),
+          },
+        }),
+      );
+      if (result.ok) {
+        setDrafts((current) => {
+          if ((current[conversationId] ?? '').trim() !== caption) return current;
+          const next = { ...current };
+          delete next[conversationId];
+          return next;
+        });
+        stickToBottomRef.current = true;
+        toast.success(kind === 'image' ? '图片已进入发送队列' : '文件已进入发送队列');
+        void queryClient.invalidateQueries({ queryKey: ['outbox'] });
+        void queryClient.invalidateQueries({ queryKey: ['overview'] });
+      } else reportSendFailure(result);
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setMediaSending(null);
+    }
+  };
 
   const handleMediaSelected = (kind: 'image' | 'file', event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0] ?? null;
     event.target.value = '';
-    if (!file || !selectedConversation || mediaSendMutation.isPending) return;
+    const conversationId = selectedConversation;
+    if (!file || !conversationId || sendBlocked || sendBusy || mediaSending) return;
     const caption = draft.trim();
     const signature = `${kind}:${file.name}:${file.size}:${file.lastModified}`;
-    const previous = mediaAttemptRef.current;
-    const key = previous
-      && previous.conversationId === selectedConversation
-      && previous.caption === caption
-      && previous.signature === signature
-      ? previous.key
-      : uniqId();
-    mediaAttemptRef.current = { key, conversationId: selectedConversation, caption, signature };
-    mediaSendMutation.mutate({ file, kind, caption, conversationId: selectedConversation, idempotencyKey: key });
+    void sendMedia(file, kind, conversationId, caption, signature);
+  };
+
+  const sendSticker = async (sticker: StickerInfo) => {
+    const conversationId = selectedConversation;
+    if (!conversationId || sendBlocked) return;
+    const scope = `message-sticker:${accountId}:${conversationId}`;
+    if (write.isPending(scope)) return;
+    const result = await write.run(
+      scope,
+      JSON.stringify({ conversationId, stickerId: sticker.id, stickerPack: sticker.pack ?? null }),
+      () => api('/api/stickers/send', {
+        method: 'POST',
+        body: { accountId, conversationId, stickerId: sticker.id, ...(sticker.pack ? { stickerPack: sticker.pack } : {}) },
+      }),
+    );
+    if (result.ok) {
+      setStickerOpen(false);
+      toast.success('表情已进入发送队列');
+      void queryClient.invalidateQueries({ queryKey: ['outbox'] });
+    } else reportSendFailure(result);
   };
 
   const submit = () => {
-    const text = draft.trim();
-    const conversationId = selectedConversation;
-    if (!text || !conversationId || sendMutation.isPending || mediaSendMutation.isPending) return;
-    stickToBottomRef.current = true;
-    const previous = sendAttemptRef.current;
-    const idempotencyKey = previous
-      && previous.conversationId === conversationId
-      && previous.text === text
-      ? previous.key
-      : uniqId();
-    sendAttemptRef.current = { key: idempotencyKey, conversationId, text };
-    sendMutation.mutate({ conversationId, text, idempotencyKey });
+    if (!draft.trim() || !selectedConversation) return;
+    if (sendBlocked) {
+      toast.warning('上次发送结果未知，请先刷新并核对发送队列');
+      return;
+    }
+    if (sendBusy || mediaSendingHere) return;
+    void sendText();
   };
 
   useEffect(() => {
@@ -779,6 +824,22 @@ function MessagesContent({ accountId, accountName, accountEnabled }: { accountId
                   </div>
                 </div>
 
+                {outboxQuery.isError ? (
+                  <div style={{ padding: '10px 16px 0' }}>
+                    <BeAlert
+                      type="error"
+                      showIcon
+                      message="待发与失败消息加载失败"
+                      description={errorMessage(outboxQuery.error)}
+                      action={(
+                        <BeButton size="small" loading={outboxQuery.isFetching} onClick={() => void outboxQuery.refetch()}>
+                          重试
+                        </BeButton>
+                      )}
+                    />
+                  </div>
+                ) : null}
+
                 <div
                   className="wb-chat-msgs"
                   ref={scrollRef}
@@ -792,10 +853,15 @@ function MessagesContent({ accountId, accountName, accountEnabled }: { accountId
                       <BeSpin />
                     </div>
                   ) : messagesQuery.error ? (
-                    <div className="wb-muted">消息加载失败：{errorMessage(messagesQuery.error)}</div>
+                    <div className="wb-muted">
+                      消息加载失败：{errorMessage(messagesQuery.error)}
+                      <BeButton type="link" size="small" loading={messagesQuery.isFetching} onClick={() => void messagesQuery.refetch()}>
+                        重试
+                      </BeButton>
+                    </div>
                   ) : rows.length === 0 ? (
                     <div className="wb-muted" style={{ fontSize: 13.5, textAlign: 'center', marginTop: 28 }}>
-                      这个会话还没有消息
+                      {outboxQuery.isError ? '消息记录为空，待发与失败消息暂未加载' : '这个会话还没有消息'}
                     </div>
                   ) : (
                     rows.map((row) => {
@@ -959,6 +1025,19 @@ function MessagesContent({ accountId, accountName, accountEnabled }: { accountId
                   ) : null}
                 </div>
 
+                {activeSendNotices.length > 0 ? (
+                  <div style={{ padding: '8px 16px 0' }}>
+                    {activeSendNotices.map((notice) => (
+                      <WriteOutcomeAlert
+                        key={notice.scope}
+                        notice={notice}
+                        onRefresh={() => void refreshSendUnknown(notice.scope)}
+                        onVerify={() => write.verify(notice.scope)}
+                      />
+                    ))}
+                  </div>
+                ) : null}
+
                 <div className="wb-composer">
                   <ChatComposer
                     value={draft}
@@ -967,9 +1046,9 @@ function MessagesContent({ accountId, accountName, accountEnabled }: { accountId
                       setDrafts((current) => ({ ...current, [selectedConversation]: value }));
                     }}
                     onSubmit={submit}
-                    placeholder="输入要发送的消息…"
+                    placeholder={sendBlocked ? '请先刷新并核对上次发送结果' : '输入要发送的消息…'}
                     maxLength={4000}
-                    loading={sendMutation.isPending || mediaSendMutation.isPending}
+                    loading={sendBusy || Boolean(mediaSendingHere)}
                     leftExtra={
                       <div className="wb-composer-tools">
                       <div className="wb-sticker-trigger" ref={stickerPickerRef}>
@@ -1010,8 +1089,9 @@ function MessagesContent({ accountId, accountName, accountEnabled }: { accountId
                                     className="wb-sticker-item"
                                     title={sticker.caption || `表情 ${index + 1}`}
                                     aria-label={`发送表情 ${sticker.caption || index + 1}`}
-                                    disabled={stickerSendMutation.isPending}
-                                    onClick={() => stickerSendMutation.mutate(sticker)}
+                                    disabled={sendBlocked || sendBusy || Boolean(mediaSending) || write.isPending(stickerScope)}
+                                    loading={write.isPending(stickerScope)}
+                                    onClick={() => void sendSticker(sticker)}
                                   >
                                     <img
                                       src={`/api/stickers/${encodeURIComponent(sticker.id)}/preview?accountId=${encodeURIComponent(accountId)}`}
@@ -1032,8 +1112,8 @@ function MessagesContent({ accountId, accountName, accountEnabled }: { accountId
                         size="small"
                         className="wb-sticker-btn"
                         icon={<PictureOutlined />}
-                        loading={mediaSendMutation.isPending && mediaSendMutation.variables?.kind === 'image'}
-                        disabled={mediaSendMutation.isPending}
+                        loading={mediaSendingHere === 'image' || write.isPending(mediaScope)}
+                        disabled={sendBlocked || sendBusy || Boolean(mediaSending)}
                         onClick={() => imageInputRef.current?.click()}
                       >
                         图片
@@ -1043,8 +1123,8 @@ function MessagesContent({ accountId, accountName, accountEnabled }: { accountId
                         size="small"
                         className="wb-sticker-btn"
                         icon={<PaperClipOutlined />}
-                        loading={mediaSendMutation.isPending && mediaSendMutation.variables?.kind === 'file'}
-                        disabled={mediaSendMutation.isPending}
+                        loading={mediaSendingHere === 'file' || write.isPending(mediaScope)}
+                        disabled={sendBlocked || sendBusy || Boolean(mediaSending)}
                         onClick={() => fileInputRef.current?.click()}
                       >
                         文件

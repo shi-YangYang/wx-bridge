@@ -60,6 +60,8 @@ export function AccountsPage() {
   const [loginOpen, setLoginOpen] = useState(false);
   const [loginAccountId, setLoginAccountId] = useState('');
   const [loginAccountName, setLoginAccountName] = useState('');
+  const [loginSessionId, setLoginSessionId] = useState(0);
+  const loginSessionRef = useRef(0);
 
   const onboardingQuery = useQuery({
     queryKey: ['onboarding'],
@@ -73,8 +75,11 @@ export function AccountsPage() {
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api(`/api/accounts/${id}`, { method: 'DELETE' }),
-    onSuccess: () => {
+    onSuccess: (_result, id) => {
       toast.success('账号已删除');
+      queryClient.setQueryData<{ accounts: AccountView[] }>(['accounts'], (old) => (
+        old ? { ...old, accounts: old.accounts.filter((account) => account.id !== id) } : old
+      ));
       void invalidate();
     },
     onError: (error) => toast.error(errorMessage(error)),
@@ -112,9 +117,12 @@ export function AccountsPage() {
   });
 
   const beginLogin = (accountId: string, name: string) => {
+    const sessionId = loginSessionRef.current + 1;
+    loginSessionRef.current = sessionId;
     queryClient.setQueryData<LoginResponse>(['onboarding', 'login', accountId], startingLogin());
     setLoginAccountId(accountId);
     setLoginAccountName(name);
+    setLoginSessionId(sessionId);
     setLoginOpen(true);
   };
 
@@ -277,7 +285,19 @@ export function AccountsPage() {
         onClose={() => setModalOpen(false)}
         onSaved={(account) => {
           setModalOpen(false);
-          if (account) setSelectedId(account.id);
+          if (account) {
+            queryClient.setQueryData<{ accounts: AccountView[] }>(['accounts'], (old) => {
+              if (!old) return old;
+              const exists = old.accounts.some((item) => item.id === account.id);
+              return {
+                ...old,
+                accounts: exists
+                  ? old.accounts.map((item) => (item.id === account.id ? account : item))
+                  : [...old.accounts, account],
+              };
+            });
+            setSelectedId(account.id);
+          }
           void invalidate();
           if (account) beginLogin(account.id, account.name || '微信');
         }}
@@ -293,10 +313,14 @@ export function AccountsPage() {
       />
 
       <LoginModal
+        key={`${loginAccountId}:${loginSessionId}`}
         open={loginOpen}
         accountId={loginAccountId}
         accountName={loginAccountName}
-        onClose={() => setLoginOpen(false)}
+        sessionId={loginSessionId}
+        onClose={(sessionId) => {
+          if (sessionId === loginSessionRef.current) setLoginOpen(false);
+        }}
       />
     </>
   );
@@ -306,12 +330,14 @@ function LoginModal({
   open,
   accountId,
   accountName,
+  sessionId,
   onClose,
 }: {
   open: boolean;
   accountId: string;
   accountName: string;
-  onClose: () => void;
+  sessionId: number;
+  onClose: (sessionId: number) => void;
 }) {
   const { message: toast } = App.useApp();
   const queryClient = useQueryClient();
@@ -376,13 +402,13 @@ function LoginModal({
     if (open && (status === 'starting' || status === 'waiting' || startMutation.isPending)) {
       cancelMutation.mutate(undefined, {
         onSuccess: () => {
-          onClose();
+          onClose(sessionId);
           void queryClient.invalidateQueries({ queryKey });
         },
       });
       return;
     }
-    onClose();
+    onClose(sessionId);
   };
 
   return (
@@ -401,7 +427,7 @@ function LoginModal({
             <CheckCircleFilled className="wb-login-success-icon" />
             <div className="wb-login-success-title">登录成功</div>
             <div className="wb-login-status">微信账号已在线</div>
-            <BeButton type="primary" onClick={onClose}>完成</BeButton>
+            <BeButton type="primary" onClick={() => onClose(sessionId)}>完成</BeButton>
           </div>
         ) : status === 'failed' || status === 'cancelled' ? (
           <div className="wb-login-fail">
@@ -409,7 +435,7 @@ function LoginModal({
             <div className="wb-login-status">{login?.message || '请重新获取二维码'}</div>
             <div className="wb-login-actions">
               <BeButton type="primary" loading={startMutation.isPending} onClick={start}>重新获取二维码</BeButton>
-              <BeButton onClick={onClose}>取消</BeButton>
+              <BeButton onClick={() => onClose(sessionId)}>取消</BeButton>
             </div>
           </div>
         ) : (
@@ -509,7 +535,7 @@ function AccountModal({
 }: {
   open: boolean;
   onClose: () => void;
-  onSaved: (account?: { id: string; name?: string }) => void;
+  onSaved: (account?: AccountView) => void;
 }) {
   const { message: toast } = App.useApp();
   const [form] = Form.useForm<AccountFormValues>();
@@ -521,7 +547,7 @@ function AccountModal({
   }, [open, form]);
 
   const mutation = useMutation({
-    mutationFn: (values: AccountFormValues) => api<{ account: { id: string; name: string } }>('/api/accounts', {
+    mutationFn: (values: AccountFormValues) => api<{ account: AccountView }>('/api/accounts', {
       method: 'POST',
       body: { name: values.name.trim() },
     }),

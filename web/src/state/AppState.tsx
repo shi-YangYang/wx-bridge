@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import type { AccountView, Overview } from '@/lib/types';
@@ -34,32 +34,50 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       return null;
     }
   });
+  const selectedIdRef = useRef<string | null>(selectedId);
+  const pendingSelectionRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    if (accountsQuery.isLoading) return;
-    if (accounts.length === 0) {
-      if (selectedId !== null) setSelectedIdState(null);
-      return;
-    }
-    if (!selectedId || !accounts.some((account) => account.id === selectedId)) {
-      const first = accounts[0].id;
-      setSelectedIdState(first);
-      try {
-        window.localStorage.setItem(STORAGE_KEY, first);
-      } catch {
-        // 忽略存储不可用
-      }
-    }
-  }, [accounts, accountsQuery.isLoading, selectedId]);
-
-  const setSelectedId = useCallback((id: string) => {
-    setSelectedIdState(id);
+  const persistSelectedId = (id: string | null) => {
     try {
-      window.localStorage.setItem(STORAGE_KEY, id);
+      if (id) window.localStorage.setItem(STORAGE_KEY, id);
+      else window.localStorage.removeItem(STORAGE_KEY);
     } catch {
       // 忽略存储不可用
     }
-  }, []);
+  };
+
+  useEffect(() => {
+    if (accountsQuery.isLoading) return;
+    const current = selectedIdRef.current;
+    if (accounts.length === 0) {
+      if (accountsQuery.isFetching) return;
+      pendingSelectionRef.current = null;
+      if (current !== null) {
+        selectedIdRef.current = null;
+        setSelectedIdState(null);
+        persistSelectedId(null);
+      }
+      return;
+    }
+    if (current && accounts.some((account) => account.id === current)) {
+      if (pendingSelectionRef.current === current) pendingSelectionRef.current = null;
+      return;
+    }
+    // 新建账号后先选再刷新列表时，等待这一轮账号列表请求落定，避免被旧缓存覆盖。
+    if (current && pendingSelectionRef.current === current && accountsQuery.isFetching) return;
+    const first = accounts[0].id;
+    pendingSelectionRef.current = null;
+    selectedIdRef.current = first;
+    setSelectedIdState(first);
+    persistSelectedId(first);
+  }, [accounts, accountsQuery.isLoading, accountsQuery.isFetching]);
+
+  const setSelectedId = useCallback((id: string) => {
+    selectedIdRef.current = id;
+    pendingSelectionRef.current = accounts.some((account) => account.id === id) ? null : id;
+    setSelectedIdState(id);
+    persistSelectedId(id);
+  }, [accounts]);
 
   const selectedAccount = useMemo(
     () => accounts.find((account) => account.id === selectedId) ?? null,

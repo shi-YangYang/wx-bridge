@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Table } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { PictureOutlined, SendOutlined } from '@ant-design/icons';
@@ -9,9 +9,11 @@ import type { OutboxDisplayStatus } from '@/lib/format';
 import type { ConversationSummary, OutboxItem, OutboxStatus } from '@/lib/types';
 import { useAppState } from '@/state/AppState';
 import { EmptyState, ErrorState, LoadingBlock, NoAccountState } from '@/components/ui';
+import { WriteOutcomeAlert, WriteOutcomeAlerts } from '@/components/WriteOutcomeAlert';
 import { PageActions } from '@/components/PageChrome';
 import { OutboxListContent, OutboxRichContent } from '@/components/OutboxRichContent';
-import { BeButton, BeFileInput, BeInput, BeLink, BeModal, BePanel, BePopconfirm, BeRow, BeSegmented, BeStack, BeTag, BeText, BeTitle, BeTooltip } from '@/components/beui';
+import { BeAlert, BeButton, BeFileInput, BeInput, BeLink, BeModal, BePanel, BePopconfirm, BeRow, BeSegmented, BeStack, BeTag, BeText, BeTitle, BeTooltip } from '@/components/beui';
+import { useWriteGuard } from '@/lib/hooks/use-write-guard';
 
 type FilterKey = 'all' | OutboxDisplayStatus;
 
@@ -57,6 +59,7 @@ export function OutboxPage() {
 function OutboxContent({ accountId, accountEnabled }: { accountId: string; accountEnabled: boolean }) {
   const { message: toast } = App.useApp();
   const queryClient = useQueryClient();
+  const write = useWriteGuard();
   const [filter, setFilter] = useState<FilterKey>('all');
   const [mediaOpen, setMediaOpen] = useState(false);
   const [mediaKind, setMediaKind] = useState<'image' | 'file' | 'voice' | 'video'>('image');
@@ -64,6 +67,10 @@ function OutboxContent({ accountId, accountEnabled }: { accountId: string; accou
   const [mediaTarget, setMediaTarget] = useState('');
   const [mediaCaption, setMediaCaption] = useState('');
   const [detailItem, setDetailItem] = useState<OutboxItem | null>(null);
+  const mediaScope = `outbox-media:${accountId}`;
+  const mediaNotice = write.unknownFor(mediaScope);
+  const mediaError = write.errorFor(mediaScope);
+  const mediaBusy = write.isPending(mediaScope);
 
   const conversationsQuery = useQuery({
     queryKey: ['conversations', accountId],
@@ -92,55 +99,100 @@ function OutboxContent({ accountId, accountEnabled }: { accountId: string; accou
     placeholderData: (previous) => previous,
   });
 
-  const cancelMutation = useMutation({
-    mutationFn: (id: string) => api(`/api/outbox/${id}/cancel`, { method: 'POST', body: {} }),
-    onSuccess: () => {
+  const reportWriteFailure = (result: { error: string; unknown: boolean }) => {
+    if (result.unknown) toast.warning('上次操作结果未知，请先刷新并核对发送队列');
+    else toast.error(result.error);
+  };
+  const cancelOutbox = async (id: string) => {
+    const scope = `outbox-cancel:${accountId}:${id}`;
+    if (write.isPending(scope)) return;
+    const result = await write.run(
+      scope,
+      JSON.stringify({ id }),
+      () => api(`/api/outbox/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {} }),
+    );
+    if (result.ok) {
       toast.success('已移除待发送消息');
       void queryClient.invalidateQueries({ queryKey: ['outbox'] });
-    },
-    onError: (error) => toast.error(errorMessage(error)),
-  });
-  const retryMutation = useMutation({
-    mutationFn: (id: string) => api(`/api/outbox/${id}/retry`, { method: 'POST', body: {} }),
-    onSuccess: () => {
+    } else reportWriteFailure(result);
+  };
+  const retryOutbox = async (id: string) => {
+    const scope = `outbox-retry:${accountId}:${id}`;
+    if (write.isPending(scope)) return;
+    const result = await write.run(
+      scope,
+      JSON.stringify({ id }),
+      () => api(`/api/outbox/${encodeURIComponent(id)}/retry`, { method: 'POST', body: {} }),
+    );
+    if (result.ok) {
       toast.success('已重新加入发送队列');
       void queryClient.invalidateQueries({ queryKey: ['outbox'] });
-    },
-    onError: (error) => toast.error(errorMessage(error)),
-  });
-  const mediaSendMutation = useMutation({
-    mutationFn: async () => {
-      if (!mediaFile) throw new Error('请选择要发送的文件');
-      const target = mediaTarget.trim();
-      if (!target) throw new Error('请输入目标会话 ID');
-      const contentBase64 = await readFileAsDataUrl(mediaFile);
+      void queryClient.invalidateQueries({ queryKey: ['overview'] });
+    } else reportWriteFailure(result);
+  };
+  const refreshUnknown = async (scope: string) => {
+    try {
+      await write.refresh(scope, async () => {
+        await queryClient.invalidateQueries({ queryKey: ['outbox'] });
+        await queryClient.invalidateQueries({ queryKey: ['overview'] });
+      });
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
+  };
+  const sendMedia = async () => {
+    if (write.isPending(mediaScope) || mediaNotice) return;
+    if (!mediaFile) { toast.warning('请选择要发送的文件'); return; }
+    const target = mediaTarget.trim();
+    if (!target) { toast.warning('请输入目标会话 ID'); return; }
+    const file = mediaFile;
+    const kind = mediaKind;
+    const caption = mediaCaption.trim();
+    const signature = JSON.stringify({
+      kind,
+      target,
+      caption,
+      file: `${file.name}:${file.size}:${file.lastModified}`,
+    });
+    try {
+      const contentBase64 = await readFileAsDataUrl(file);
       const uploaded = await api<{ media: { mediaPath: string; name: string } }>('/api/media', {
         method: 'POST',
-        body: { fileName: mediaFile.name, kind: mediaKind, contentBase64 },
+        body: { fileName: file.name, kind, contentBase64 },
       });
-      return api('/api/messages/send', {
-        method: 'POST',
-        body: {
-          accountId,
-          conversationId: target,
-          kind: mediaKind,
-          mediaPath: uploaded.media.mediaPath,
-          fileName: uploaded.media.name,
-          ...(mediaCaption.trim() ? { text: mediaCaption.trim() } : {}),
-        },
-      });
-    },
-    onSuccess: () => {
-      toast.success('媒体已上传并进入发送队列');
-      setMediaOpen(false);
-      setMediaFile(null);
-      setMediaTarget('');
-      setMediaCaption('');
-      void queryClient.invalidateQueries({ queryKey: ['outbox'] });
-      void queryClient.invalidateQueries({ queryKey: ['overview'] });
-    },
-    onError: (error) => toast.error(errorMessage(error)),
-  });
+      const result = await write.run(
+        mediaScope,
+        signature,
+        (key) => api('/api/messages/send', {
+          method: 'POST',
+          body: {
+            accountId,
+            conversationId: target,
+            kind,
+            mediaPath: uploaded.media.mediaPath,
+            fileName: uploaded.media.name,
+            idempotencyKey: key,
+            ...(caption ? { text: caption } : {}),
+          },
+        }),
+      );
+      if (result.ok) {
+        toast.success('媒体已上传并进入发送队列');
+        setMediaOpen(false);
+        setMediaFile(null);
+        setMediaTarget('');
+        setMediaCaption('');
+        void queryClient.invalidateQueries({ queryKey: ['outbox'] });
+        void queryClient.invalidateQueries({ queryKey: ['overview'] });
+      } else if (result.unknown) {
+        toast.warning('发送结果未知，请先刷新并核对发送队列');
+      } else {
+        toast.error(result.error);
+      }
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
+  };
 
   const counts = query.data?.pages[0]?.counts;
   const groupedCounts = useMemo(() => {
@@ -253,6 +305,7 @@ function OutboxContent({ accountId, accountEnabled }: { accountId: string; accou
       width: 96,
       render: (_value, item) => {
         if (item.status === 'pending') {
+          const cancelScope = `outbox-cancel:${accountId}:${item.id}`;
           return (
             <BePopconfirm
               title="取消这条消息？"
@@ -260,21 +313,22 @@ function OutboxContent({ accountId, accountEnabled }: { accountId: string; accou
               okText="取消发送"
               cancelText="保留"
               okButtonProps={{ danger: true }}
-              onConfirm={() => cancelMutation.mutate(item.id)}
+              onConfirm={() => void cancelOutbox(item.id)}
             >
-              <BeButton type="link" size="small" className="wb-link wb-outbox-action-danger">取消</BeButton>
+              <BeButton type="link" size="small" className="wb-link wb-outbox-action-danger" loading={write.isPending(cancelScope)} disabled={Boolean(write.unknownFor(cancelScope))}>取消</BeButton>
             </BePopconfirm>
           );
         }
         if (item.status === 'failed') {
+          const retryScope = `outbox-retry:${accountId}:${item.id}`;
           return (
             <BeButton
               type="link"
               size="small"
               className="wb-link"
-              disabled={!accountEnabled}
-              loading={retryMutation.isPending}
-              onClick={() => retryMutation.mutate(item.id)}
+              disabled={!accountEnabled || Boolean(write.unknownFor(retryScope))}
+              loading={write.isPending(retryScope)}
+              onClick={() => void retryOutbox(item.id)}
             >
               重试
             </BeButton>
@@ -292,6 +346,11 @@ function OutboxContent({ accountId, accountEnabled }: { accountId: string; accou
           发送媒体
         </BeButton>
       </PageActions>
+      <WriteOutcomeAlerts
+        notices={write.unknownList}
+        onRefresh={(scope) => void refreshUnknown(scope)}
+        onVerify={(scope) => write.verify(scope)}
+      />
       {query.isLoading ? (
         <LoadingBlock rows={6} />
       ) : query.error ? (
@@ -353,16 +412,30 @@ function OutboxContent({ accountId, accountEnabled }: { accountId: string; accou
         title="发送图片/文件/语音/视频"
         okText="上传并入队"
         cancelText="取消"
-        confirmLoading={mediaSendMutation.isPending}
-        onOk={() => mediaSendMutation.mutate()}
+        confirmLoading={mediaBusy}
+        okButtonProps={{ disabled: Boolean(mediaNotice) }}
+        cancelButtonProps={{ disabled: mediaBusy }}
+        closable={!mediaBusy}
+        maskClosable={!mediaBusy}
+        keyboard={!mediaBusy}
+        onOk={() => void sendMedia()}
         onCancel={() => {
-          if (!mediaSendMutation.isPending) setMediaOpen(false);
+          if (!mediaBusy) setMediaOpen(false);
         }}
         destroyOnHidden
       >
+        {mediaNotice ? (
+          <WriteOutcomeAlert
+            notice={mediaNotice}
+            onRefresh={() => void refreshUnknown(mediaScope)}
+            onVerify={() => write.verify(mediaScope)}
+          />
+        ) : null}
+        {mediaError ? <BeAlert type="error" showIcon message={mediaError} style={{ marginBottom: 12 }} /> : null}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <BeSegmented<'image' | 'file' | 'voice' | 'video'>
             value={mediaKind}
+            disabled={mediaBusy || Boolean(mediaNotice)}
             onChange={(value) => {
               setMediaKind(value);
               setMediaFile(null);
@@ -376,24 +449,24 @@ function OutboxContent({ accountId, accountEnabled }: { accountId: string; accou
           />
           <BeInput
             value={mediaTarget}
+            disabled={mediaBusy || Boolean(mediaNotice)}
             onChange={(event) => setMediaTarget(event.target.value)}
             placeholder="目标会话 ID（wxid_… 或群 ID）"
-            disabled={mediaSendMutation.isPending}
           />
           <BeFileInput
             key={`${mediaKind}-${mediaOpen ? 'open' : 'closed'}`}
             type="file"
             accept={mediaKind === 'image' ? '.jpg,.jpeg,.png,.gif,.webp' : mediaKind === 'voice' ? '.silk,.amr,.mp3,.wav,.m4a,.ogg' : mediaKind === 'video' ? '.mp4' : undefined}
             onChange={(event) => setMediaFile(event.target.files?.[0] ?? null)}
-            disabled={mediaSendMutation.isPending}
+            disabled={mediaBusy || Boolean(mediaNotice)}
             aria-label={mediaKind === 'image' ? '选择图片' : mediaKind === 'voice' ? '选择语音' : mediaKind === 'video' ? '选择视频' : '选择文件'}
             style={{ fontSize: 13 }}
           />
           <BeInput
             value={mediaCaption}
+            disabled={mediaBusy || Boolean(mediaNotice)}
             onChange={(event) => setMediaCaption(event.target.value)}
             placeholder="添加说明（可选）"
-            disabled={mediaSendMutation.isPending}
           />
           {mediaFile ? (
             <span style={{ fontSize: 13.5, color: 'var(--wb-ink-2)' }}>

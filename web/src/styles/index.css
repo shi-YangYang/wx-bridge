@@ -5116,6 +5116,13 @@ a.wb-link-card:hover {
 }
 
 .wb-social-body { min-width: 0; }
+.wb-social-write-alerts { padding: 12px 24px 0; }
+@media (max-width: 960px) {
+  .wb-social-write-alerts { padding-left: 18px; padding-right: 18px; }
+}
+@media (max-width: 760px) {
+  .wb-social-write-alerts { padding-left: 14px; padding-right: 14px; }
+}
 
 .wb-social-toolbar {
   display: flex;
