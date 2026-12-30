@@ -144,6 +144,49 @@ test('Native API 适配器：发送重试复用同一 outbox requestId（稳定�
   }
 });
 
+test('Native API 适配器：高级发送与转发 meta 透传并复用 outbox requestId', async () => {
+  const nativeApi = await FakeNativeApi.start();
+  const ctx = await createTestApp();
+  try {
+    const account = await registerNativeApi(ctx, nativeApi);
+    await waitFor(async () => (await accountOf(ctx, account.id)).status === 'online');
+    const link = ctx.bridge.outbox.enqueue({
+      accountId: account.id,
+      conversationId: 'room_cards@chatroom',
+      content: '[链接] 标题 https://example.com',
+      source: 'api',
+      meta: { nativeSend: { action: 'link', url: 'https://example.com', title: '标题' }, agent: { tool: 'wx_send_link' } },
+    });
+    await tick(ctx);
+    const linkPost = nativeApi.requests.filter((request) => request.method === 'POST' && request.path === '/messages').at(-1);
+    assert.ok(linkPost);
+    assert.equal(linkPost.json.requestId, link.id);
+    assert.equal(linkPost.json.kind, 'text');
+    assert.deepEqual(linkPost.json.nativeSend, { action: 'link', url: 'https://example.com', title: '标题' });
+    assert.equal((await outboxOf(ctx, link.id)).status, 'sent');
+
+    const forward = ctx.bridge.outbox.enqueue({
+      accountId: account.id,
+      conversationId: 'room_target@chatroom',
+      content: '[转发] 2 条消息',
+      source: 'api',
+      meta: { nativeForward: { messageIds: ['m1', 'm2'], fromChat: 'room_source@chatroom', mode: 'combine', title: '记录' } },
+    });
+    await tick(ctx);
+    const forwardPost = nativeApi.requests.filter((request) => request.method === 'POST' && request.path === '/messages').at(-1);
+    assert.ok(forwardPost);
+    assert.equal(forwardPost.json.requestId, forward.id);
+    assert.deepEqual(forwardPost.json.nativeForward, {
+      messageIds: ['m1', 'm2'], fromChat: 'room_source@chatroom', mode: 'combine', title: '记录',
+    });
+    assert.equal('nativeSend' in (forwardPost.json as Record<string, unknown>), false);
+    assert.equal((await outboxOf(ctx, forward.id)).status, 'sent');
+  } finally {
+    await nativeApi.close();
+    await ctx.close();
+  }
+});
+
 test('Native API 适配器：连接认证、SSE 入站、规则回复经队列发送、去重、断线离线与重连恢复', async () => {
   const nativeApi = await FakeNativeApi.start();
   const ctx = await createTestApp();

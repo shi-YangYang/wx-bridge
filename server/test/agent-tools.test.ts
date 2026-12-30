@@ -173,7 +173,7 @@ test('工具注册表：默认安全集合包含 DSH 文件/抓取与 wx-bridge 
   });
   assert.deepEqual(
     all.map((tool) => tool.name).sort(),
-    ['apply_patch', 'bash', 'edit', 'glob', 'grep', 'read', 'web_fetch', 'write', 'wx_contact_labels', 'wx_contacts', 'wx_friend_requests', 'wx_get_chat_info', 'wx_get_group_members', 'wx_get_media', 'wx_get_messages', 'wx_get_user_profile', 'wx_groups', 'wx_list_conversations', 'wx_list_stickers', 'wx_moments', 'wx_native_protocol', 'wx_recall_message', 'wx_remember', 'wx_reply_message', 'wx_send_file', 'wx_send_image', 'wx_send_message', 'wx_send_sticker', 'wx_send_video', 'wx_send_voice', 'wx_set_chat_state', 'wx_social_capabilities', 'wx_update_profile'],
+    ['apply_patch', 'bash', 'edit', 'glob', 'grep', 'read', 'web_fetch', 'write', 'wx_contact_labels', 'wx_contacts', 'wx_download_favorites', 'wx_download_messages', 'wx_download_miniprogram', 'wx_download_moments', 'wx_download_sticker', 'wx_download_sticker_pack', 'wx_forward_message', 'wx_friend_requests', 'wx_get_avatar', 'wx_get_chat_info', 'wx_get_favorite_media', 'wx_get_group_members', 'wx_get_group_qr', 'wx_get_media', 'wx_get_messages', 'wx_get_moment_media', 'wx_get_moments_cover', 'wx_get_prepared_sticker_preview', 'wx_get_remark_image', 'wx_get_sticker_preview', 'wx_get_user_profile', 'wx_groups', 'wx_list_conversations', 'wx_list_stickers', 'wx_manage_calls', 'wx_manage_chats', 'wx_manage_favorites', 'wx_manage_media_jobs', 'wx_manage_message_downloads', 'wx_manage_messages', 'wx_manage_stickers', 'wx_moments', 'wx_native_protocol', 'wx_recall_message', 'wx_remember', 'wx_reply_message', 'wx_send_contact_card', 'wx_send_file', 'wx_send_group_note', 'wx_send_image', 'wx_send_link', 'wx_send_location', 'wx_send_media_batch', 'wx_send_message', 'wx_send_music', 'wx_send_pat', 'wx_send_sticker', 'wx_send_video', 'wx_send_voice', 'wx_set_chat_state', 'wx_set_moments_cover', 'wx_set_my_avatar', 'wx_social_capabilities', 'wx_update_profile'],
   );
   const groupsTool = all.find((tool) => tool.name === 'wx_groups')!;
   const groupActions = (groupsTool.parameters as { properties: { action: { enum: string[] } } }).properties.action.enum;
@@ -182,7 +182,7 @@ test('工具注册表：默认安全集合包含 DSH 文件/抓取与 wx-bridge 
   assert.ok(!groupActions.includes('search'), '群搜索应走 list/search 或 find，不能声明 Native API 不支持的独立 search 动作');
   const nativeTool = all.find((tool) => tool.name === 'wx_native_protocol')!;
   const nativeDomains = (nativeTool.parameters as { properties: { domain: { enum: string[] } } }).properties.domain.enum;
-  assert.deepEqual(nativeDomains, ['me', 'favorites', 'transfers', 'miniprogram', 'messages', 'account-operations']);
+  assert.deepEqual(nativeDomains, ['me', 'favorites', 'transfers', 'miniprogram', 'messages', 'chats', 'stickers', 'calls', 'media-jobs', 'account-operations']);
   const defaults = selectAgentTools(all, []).map((tool) => tool.name);
   assert.equal(defaults.includes('bash'), false);
   assert.equal(defaults.includes('read'), true);
@@ -198,7 +198,7 @@ test('工具注册表：默认安全集合包含 DSH 文件/抓取与 wx-bridge 
   assert.deepEqual(chosen.sort(), ['read', 'wx_get_user_profile']);
   const byName = new Map(all.map((tool) => [tool.name, tool]));
   const defs: AgentToolDefinition[] = all;
-  assert.equal(defs.length, 33);
+  assert.equal(defs.length, 64);
   assert.equal(byName.get('read')?.source, 'dsh-sdk');
   assert.equal(byName.get('wx_remember')?.source, 'wx-bridge');
 });

@@ -109,7 +109,11 @@ SOCIAL_CAPABILITIES = {
 }
 SOCIAL_EVENT_KINDS = set(SOCIAL_CAPABILITIES["events"])
 SOCIAL_PATHS = ("/contacts", "/contact-labels", "/friend-requests", "/moments", "/groups")
-NATIVE_PATHS = ("/native/me", "/native/favorites", "/native/transfers", "/native/miniprogram", "/native/messages", "/native/account-operations")
+NATIVE_PATHS = (
+    "/native/me", "/native/favorites", "/native/transfers", "/native/miniprogram",
+    "/native/messages", "/native/chats", "/native/stickers", "/native/calls", "/native/media-jobs",
+    "/native/account-operations",
+)
 
 # wx-bridge 原生内核 message.type -> Native API message.kind
 MESSAGE_TYPE_KIND = {
@@ -643,6 +647,30 @@ class NativeCoreDriver:
             # 原生 CLI 的非零退出回执常把 JSON 写在 stderr；stdout 可能为空或夹杂日志。
             err = _extract_cli_error(proc.stderr) or _extract_cli_error(proc.stdout)
         if proc.returncode != 0 or err:
+            outcome = ""
+            if isinstance(payload, dict):
+                outcome = str(payload.get("outcome") or "").strip().lower()
+                favorite = payload.get("favorite")
+                if not outcome and isinstance(favorite, dict):
+                    outcome = str(favorite.get("outcome") or "").strip().lower()
+            if proc.returncode == 8 or outcome in ("unknown", "unconfirmed"):
+                op_id = ""
+                if isinstance(payload, dict):
+                    op_id = str(payload.get("id") or payload.get("operationId") or payload.get("messageId") or "").strip()
+                message = "wx 操作结果未知，请先核对原生内核状态"
+                if op_id:
+                    message += "（operationId: {}）".format(op_id[:120])
+                raise CliFailure("outcome_unknown", message)
+            if proc.returncode == 9 or outcome == "refused":
+                message = ""
+                if isinstance(payload, dict):
+                    message = str(
+                        payload.get("errorMessage")
+                        or payload.get("refusal")
+                        or payload.get("statusMessage")
+                        or ""
+                    ).strip()
+                raise CliFailure("refused", (message or "wx 操作被拒绝（outcome=refused）")[:800])
             if isinstance(err, dict):
                 code = str(err.get("code") or "unknown")
                 message_value = err.get("message")
@@ -1152,9 +1180,19 @@ class NativeCoreDriver:
     @staticmethod
     def _raise_for_failed_payload(payload: dict, action: str) -> None:
         state = str(payload.get("state") or "").lower()
+        outcome = str(payload.get("outcome") or "").lower()
         if payload.get("errorCode") or state in ("failed", "rejected", "cancelled", "canceled"):
             message = str(payload.get("errorCode") or payload.get("error") or "wx {}失败（state={}）".format(action, state or "未知"))
             raise NativeWorkerError(classify_error(str(payload.get("errorCode") or ""), message), message)
+        if state in ("needs_review", "unknown") or outcome in ("unknown", "unconfirmed"):
+            op_id = str(payload.get("id") or payload.get("operationId") or "").strip()
+            message = "wx {}结果未知，请先核对原生内核状态".format(action)
+            if op_id:
+                message += "（operationId: {}）".format(op_id[:120])
+            raise NativeWorkerError("outcome_unknown", message)
+        if state == "refused" or outcome == "refused":
+            message = str(payload.get("refusal") or payload.get("errorMessage") or "wx {}被拒绝".format(action))
+            raise NativeWorkerError("refused", message)
 
     def send(
         self,
@@ -1221,6 +1259,205 @@ class NativeCoreDriver:
             raise NativeWorkerError("transient", "wx 已返回但缺少可用的消息 ID")
         return {"messageId": str(message_id)}
 
+    @staticmethod
+    def _native_text(value, label: str, *, required: bool = False, max_len: int = 8192) -> str:
+        if value is None:
+            if required:
+                raise NativeWorkerError("invalid", "{} 不能为空".format(label))
+            return ""
+        if not isinstance(value, str):
+            raise NativeWorkerError("invalid", "{} 必须是字符串".format(label))
+        if required and not value.strip():
+            raise NativeWorkerError("invalid", "{} 不能为空".format(label))
+        if "\x00" in value or len(value) > max_len:
+            raise NativeWorkerError("invalid", "{} 格式或长度不合法".format(label))
+        return value
+
+    def send_native(self, conversation_id: str, native: dict, request_id: str = "") -> dict:
+        """发送链接、音乐、名片、位置、群笔记或拍一拍；参数逐项映射到显式 CLI flag。"""
+        conversation_id = str(conversation_id or "").strip()
+        if not conversation_id:
+            raise NativeWorkerError("invalid", "conversationId 不能为空")
+        if not isinstance(native, dict):
+            raise NativeWorkerError("invalid", "nativeSend 必须是对象")
+        action = str(native.get("action") or "").strip()
+        args = ["messages", "send", conversation_id]
+        text = self._native_text
+
+        def add(flag: str, key: str, *, required: bool = False, max_len: int = 8192, allow_hyphen: bool = True) -> None:
+            value = text(native.get(key), key, required=required, max_len=max_len)
+            if value == "":
+                return
+            if not allow_hyphen and value.startswith("-"):
+                raise NativeWorkerError("invalid", "{} 格式不合法".format(key))
+            args.extend([flag, value])
+
+        if action == "link":
+            add("--share", "url", required=True, max_len=4096)
+            add("--title", "title", required=True, max_len=512)
+            add("--description", "description", max_len=4096)
+            add("--thumbnail-url", "thumbnailUrl", max_len=4096)
+        elif action == "music":
+            add("--music", "url", required=True, max_len=4096)
+            add("--title", "title", required=True, max_len=512)
+            for key, flag in (
+                ("singer", "--singer"), ("album", "--album"), ("audioUrl", "--audio-url"),
+                ("coverUrl", "--cover-url"), ("lyric", "--lyric"), ("appId", "--app-id"),
+            ):
+                add(flag, key, max_len=8192)
+            music_video = native.get("musicVideo") is True
+            if music_video or native.get("videoObjectId") is not None or native.get("videoNonceId") is not None:
+                add("--video-object-id", "videoObjectId", required=True, max_len=512, allow_hyphen=False)
+                add("--video-nonce-id", "videoNonceId", required=True, max_len=512, allow_hyphen=False)
+                args.append("--music-video")
+        elif action == "contact-card":
+            add("--contact-card", "contactId", required=True, max_len=512, allow_hyphen=False)
+        elif action == "location":
+            location = native.get("location")
+            if location is None:
+                latitude = native.get("latitude")
+                longitude = native.get("longitude")
+                if isinstance(latitude, bool) or not isinstance(latitude, (int, float)):
+                    raise NativeWorkerError("invalid", "latitude 必须是数字")
+                if isinstance(longitude, bool) or not isinstance(longitude, (int, float)):
+                    raise NativeWorkerError("invalid", "longitude 必须是数字")
+                if not -90 <= float(latitude) <= 90 or not -180 <= float(longitude) <= 180:
+                    raise NativeWorkerError("invalid", "经纬度超出合法范围")
+                location = "{},{}".format(float(latitude), float(longitude))
+            location = text(location, "location", required=True, max_len=128)
+            if location.startswith("-"):
+                raise NativeWorkerError("invalid", "location 格式不合法")
+            args += ["--location", location]
+            add("--title", "title", required=True, max_len=512)
+            add("--address", "address", max_len=1024)
+            coordinate_system = text(native.get("coordinateSystem"), "coordinateSystem", max_len=16)
+            if coordinate_system:
+                if coordinate_system not in ("wgs84", "gcj02"):
+                    raise NativeWorkerError("invalid", "coordinateSystem 只能是 wgs84 或 gcj02")
+                args += ["--coordinate-system", coordinate_system]
+        elif action == "media-batch":
+            raw_paths = native.get("paths")
+            if not isinstance(raw_paths, list) or not (1 <= len(raw_paths) <= 20):
+                raise NativeWorkerError("invalid", "paths 必须包含 1 到 20 个本地媒体文件")
+            media_count = 0
+            image_count = 0
+            video_count = 0
+            for item in raw_paths:
+                if not isinstance(item, str) or not item.strip():
+                    raise NativeWorkerError("invalid", "paths 每项必须是非空字符串")
+                value = item
+                if "\x00" in value or "\n" in value or "\r" in value:
+                    raise NativeWorkerError("invalid", "paths 含有非法字符")
+                if not os.path.isabs(value) or not os.path.isfile(value):
+                    raise NativeWorkerError("invalid", "媒体文件不存在或不是绝对路径")
+                lower = value.lower()
+                if lower.endswith((".jpg", ".jpeg", ".png", ".gif", ".webp")):
+                    args += ["--image", value]
+                    image_count += 1
+                elif lower.endswith(".mp4"):
+                    args += ["--video", value]
+                    video_count += 1
+                else:
+                    raise NativeWorkerError("invalid", "批量媒体仅支持 jpg/jpeg/png/gif/webp 图片和 mp4 视频")
+                media_count += 1
+            if native.get("asSet") is True:
+                if media_count < 3:
+                    raise NativeWorkerError("invalid", "asSet 至少需要 3 个媒体文件")
+                args.append("--as-set")
+            for key, flag, allowed in (
+                ("imageQuality", "--image-quality", ("standard", "original")),
+                ("videoQuality", "--video-quality", ("normal", "original")),
+            ):
+                value = text(native.get(key), key, max_len=16)
+                if value and value not in allowed:
+                    raise NativeWorkerError("invalid", "{} 取值不合法".format(key))
+                if value and ((key == "imageQuality" and image_count == 0) or (key == "videoQuality" and video_count == 0)):
+                    raise NativeWorkerError("invalid", "{} 没有对应的媒体类型".format(key))
+                if value:
+                    args += [flag, value]
+            quote_message_id = text(native.get("quoteMessageId"), "quoteMessageId", max_len=200)
+            if quote_message_id:
+                args += ["--quote-message-id", quote_message_id]
+            if native.get("quoteServerId") is not None:
+                add("--quote-server-id", "quoteServerId", max_len=200, allow_hyphen=False)
+            if native.get("quoteText") is not None:
+                add("--quote-text", "quoteText", max_len=4096)
+            if native.get("quoteOccurrence") is not None:
+                occurrence = native.get("quoteOccurrence")
+                if isinstance(occurrence, bool) or not isinstance(occurrence, int) or occurrence < 1:
+                    raise NativeWorkerError("invalid", "quoteOccurrence 必须是正整数")
+                args += ["--quote-occurrence", str(occurrence)]
+        elif action == "group-note":
+            entry = text(native.get("text"), "text", required=True, max_len=8192)
+            join_message = text(native.get("joinMessageId"), "joinMessageId", max_len=200)
+            title = text(native.get("title"), "title", max_len=512)
+            if join_message and title:
+                raise NativeWorkerError("invalid", "joinMessageId 与 title 不能同时使用")
+            if join_message:
+                args += ["--group-note-join", join_message, "--text", entry]
+            else:
+                if not title.strip():
+                    raise NativeWorkerError("invalid", "新建群笔记必须提供 title")
+                args += ["--group-note-title", title, "--text", entry]
+                add("--group-note-format", "format", max_len=1024)
+                add("--group-note-extra", "extra", max_len=4096)
+        elif action == "pat":
+            add("--pat", "userId", required=True, max_len=512, allow_hyphen=False)
+            add("--pat-message", "messageId", max_len=200, allow_hyphen=False)
+        else:
+            raise NativeWorkerError("unsupported", "不支持的高级发送类型：{}".format(action or "空"))
+
+        if request_id:
+            args += ["--idempotency-key", str(request_id)[:200], "--wait", "30"]
+        try:
+            payload, _ = self._run_json(args, timeout=min(60.0, max(self.command_timeout, 35.0)))
+        except CliFailure as exc:
+            raise NativeWorkerError(classify_error(exc.code, exc.message), exc.message)
+        self._raise_for_failed_payload(payload, "发送")
+        message_id = payload.get("serverId") or payload.get("id") or payload.get("localMessageId") or payload.get("messageId")
+        return {"messageId": str(message_id)} if message_id else {}
+
+    def forward_messages(self, conversation_id: str, forward: dict, request_id: str = "") -> dict:
+        """把本地消息转发到一个会话；支持单条、多条与合并聊天记录。"""
+        conversation_id = str(conversation_id or "").strip()
+        if not conversation_id:
+            raise NativeWorkerError("invalid", "conversationId 不能为空")
+        if not isinstance(forward, dict):
+            raise NativeWorkerError("invalid", "nativeForward 必须是对象")
+        raw_ids = forward.get("messageIds")
+        if not isinstance(raw_ids, list) or not (1 <= len(raw_ids) <= 100):
+            raise NativeWorkerError("invalid", "messageIds 必须包含 1 到 100 条消息 ID")
+        message_ids = []
+        for item in raw_ids:
+            if not isinstance(item, str) or not item.strip() or item.strip().startswith("-") or any(ch.isspace() for ch in item.strip()):
+                raise NativeWorkerError("invalid", "messageIds 格式不合法")
+            message_ids.append(item.strip())
+        mode = str(forward.get("mode") or "separate").strip()
+        if mode not in ("separate", "combine"):
+            raise NativeWorkerError("invalid", "mode 只能是 separate 或 combine")
+        args = ["messages", "forward", conversation_id] + message_ids
+        from_chat = self._native_text(forward.get("fromChat"), "fromChat", max_len=200)
+        if from_chat:
+            args += ["--from", from_chat]
+        args += ["--mode", mode]
+        title = self._native_text(forward.get("title"), "title", max_len=512)
+        if title:
+            if mode != "combine":
+                raise NativeWorkerError("invalid", "title 仅能与 mode=combine 一起使用")
+            args += ["--title", title]
+        note = self._native_text(forward.get("note"), "note", max_len=4096)
+        if note:
+            args += ["--note", note]
+        if request_id:
+            args += ["--idempotency-key", str(request_id)[:200], "--wait", "30"]
+        try:
+            payload, _ = self._run_json(args, timeout=min(120.0, max(self.command_timeout, 60.0)))
+        except CliFailure as exc:
+            raise NativeWorkerError(classify_error(exc.code, exc.message), exc.message)
+        self._raise_for_failed_payload(payload, "消息转发")
+        operation_id = payload.get("operationId") or payload.get("id")
+        return {"operationId": str(operation_id)} if operation_id else {}
+
     def list_stickers(self) -> dict:
         """列出已保存表情包的稳定 ID 与说明（不返回本地路径/账号信息）。"""
         try:
@@ -1242,17 +1479,26 @@ class NativeCoreDriver:
             items.append(entry)
         return {"items": items}
 
-    def preview_sticker(self, sticker_id: str) -> dict:
-        """把已保存表情转为展示用 PNG（不保存新表情、不发送）。"""
+    def preview_sticker(self, sticker_id: str = "", prepared_id: str = "", contact_sheet: bool = False) -> dict:
+        """把已保存表情或已准备表情转为展示用 PNG，可选帧拼图；不保存新表情、不发送。"""
         sticker_id = str(sticker_id or "").strip()
-        if not sticker_id:
-            raise NativeWorkerError("invalid", "stickerId 不能为空")
+        prepared_id = str(prepared_id or "").strip()
+        if bool(sticker_id) == bool(prepared_id):
+            raise NativeWorkerError("invalid", "stickerId 或 preparedId 必须且只能提供一个")
+        args = ["stickers", "preview"]
+        if prepared_id:
+            args += ["--prepared", prepared_id]
+        else:
+            args.append(sticker_id)
+        if contact_sheet is True:
+            args.append("--contact-sheet")
         with tempfile.TemporaryDirectory(prefix="wxbridge-sticker-preview-") as tmp_dir:
             output = os.path.join(tmp_dir, "preview.png")
+            args += ["--output", output]
             payload = None
             for attempt in range(5):
                 try:
-                    payload, _ = self._run_json(["stickers", "preview", sticker_id, "--output", output], timeout=min(35.0, max(self.command_timeout, 20.0)))
+                    payload, _ = self._run_json(args, timeout=min(35.0, max(self.command_timeout, 20.0)))
                     break
                 except CliFailure as exc:
                     message = str(exc.message or "")
@@ -1535,10 +1781,14 @@ def _dispatch_post(driver, path: str, body: dict):
             return 200, _error_body("transient", str(exc))
     if path == "/stickers/preview":
         sticker_id = str(body.get("id") or "").strip()
+        prepared_id = str(body.get("preparedId") or "").strip()
+        contact_sheet = body.get("contactSheet") is True
+        if bool(sticker_id) == bool(prepared_id):
+            return 200, _error_body("invalid", "id 与 preparedId 必须且只能提供一个")
         if not hasattr(driver, "preview_sticker"):
             return 200, _error_body("unsupported", "当前驱动不支持表情预览")
         try:
-            preview = driver.preview_sticker(sticker_id)
+            preview = driver.preview_sticker(sticker_id, prepared_id, contact_sheet)
             return 200, {"ok": True, "preview": preview}
         except NativeWorkerError as exc:
             return 200, _error_body(exc.code, exc.message)
@@ -1601,6 +1851,27 @@ def _dispatch_post(driver, path: str, body: dict):
         except Exception as exc:
             return 200, _error_body("transient", str(exc))
     conversation_id = str(body.get("conversationId") or "").strip()
+    native_send = body.get("nativeSend")
+    native_forward = body.get("nativeForward")
+    if native_send is not None or native_forward is not None:
+        if not conversation_id:
+            return 200, _error_body("invalid", "conversationId 不能为空")
+        if native_send is not None and native_forward is not None:
+            return 200, _error_body("invalid", "nativeSend 与 nativeForward 不能同时提供")
+        try:
+            if native_send is not None:
+                if not hasattr(driver, "send_native"):
+                    return 200, _error_body("unsupported", "当前驱动不支持高级发送")
+                result = driver.send_native(conversation_id, native_send, str(body.get("requestId") or ""))
+            else:
+                if not hasattr(driver, "forward_messages"):
+                    return 200, _error_body("unsupported", "当前驱动不支持消息转发")
+                result = driver.forward_messages(conversation_id, native_forward, str(body.get("requestId") or ""))
+            return 200, {"ok": True, **(result or {})}
+        except NativeWorkerError as exc:
+            return 200, _error_body(exc.code, exc.message)
+        except Exception as exc:
+            return 200, _error_body("transient", str(exc))
     content = body.get("content")
     content = content if isinstance(content, str) else ""
     kind = str(body.get("kind") or "text")

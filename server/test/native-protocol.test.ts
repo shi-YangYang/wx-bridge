@@ -37,7 +37,7 @@ test('原生扩展协议：能力发现、只读域代理与参数/域名白名�
     };
     const caps = await ctx.api('GET', `/api/native/capabilities?accountId=${accountId}`);
     assert.equal(caps.statusCode, 200, caps.body);
-    assert.deepEqual(caps.json().domains, ['me', 'favorites', 'transfers', 'miniprogram', 'messages', 'account-operations']);
+    assert.deepEqual(caps.json().domains, ['me', 'favorites', 'transfers', 'miniprogram', 'messages', 'chats', 'stickers', 'calls', 'media-jobs', 'account-operations']);
     assert.ok(caps.json().capabilities.nativeExtensions.domains.me.includes('get'));
 
     const profile = await ctx.api('POST', '/api/native/me/get', { accountId });
@@ -57,6 +57,45 @@ test('原生扩展协议：能力发现、只读域代理与参数/域名白名�
     assert.equal((await ctx.api('POST', '/api/native/unknown/get', { accountId })).statusCode, 404);
     assert.equal((await ctx.api('POST', '/api/native/me/GET_BAD', { accountId })).statusCode, 400);
     assert.equal((await ctx.api('POST', '/api/native/me/get', { accountId, payload: [] })).statusCode, 400);
+  } finally {
+    await nativeApi.close();
+    await ctx.close();
+  }
+});
+
+test('原生扩展协议：新域只读代理与 sends-lookup 幂等键透传', async () => {
+  const { nativeApi, ctx, accountId } = await setup();
+  try {
+    const captured: Array<{ path: string; body: any }> = [];
+    nativeApi.protocolHandler = (_method, pathName, body) => {
+      captured.push({ path: pathName, body });
+      if (pathName === '/native/chats' && body.action === 'list') {
+        return { status: 200, body: { ok: true, action: 'list', result: { items: [{ id: 'filehelper', displayName: '文件传输助手' }] } } };
+      }
+      if (pathName === '/native/messages' && body.action === 'sends-lookup') {
+        return { status: 200, body: { ok: true, action: 'sends-lookup', result: { id: 'send-1', state: 'accepted' } } };
+      }
+      if (pathName === '/native/stickers' && body.action === 'list') {
+        return { status: 200, body: { ok: true, action: 'list', result: { items: [] } } };
+      }
+      if (pathName === '/native/calls' && body.action === 'status') {
+        return { status: 200, body: { ok: true, action: 'status', result: { currentCall: null } } };
+      }
+      return { status: 404, body: { ok: false, error: { code: 'unsupported', message: 'unsupported' } } };
+    };
+    const chats = await ctx.api('POST', '/api/native/chats/list', { accountId, payload: { limit: 5, kind: 'direct' } });
+    assert.equal(chats.statusCode, 200, chats.body);
+    assert.equal(chats.json().items[0].id, 'filehelper');
+    assert.deepEqual(captured[0], { path: '/native/chats', body: { action: 'list', payload: { limit: 5, kind: 'direct' } } });
+
+    const lookup = await ctx.api('POST', '/api/native/messages/sends-lookup', {
+      accountId, payload: { idempotencyKey: 'lookup-key-1' },
+    });
+    assert.equal(lookup.statusCode, 200, lookup.body);
+    assert.equal(lookup.json().id, 'send-1');
+    assert.equal(captured[1]?.body.payload.idempotencyKey, 'lookup-key-1');
+    assert.equal((await ctx.api('POST', '/api/native/stickers/list', { accountId })).statusCode, 200);
+    assert.equal((await ctx.api('POST', '/api/native/calls/status', { accountId })).statusCode, 200);
   } finally {
     await nativeApi.close();
     await ctx.close();

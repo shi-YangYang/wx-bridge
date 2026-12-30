@@ -23,7 +23,11 @@ export interface MessagingAdapter {
   ): Promise<DownloadedAvatar>;
   /** 可选协议能力：已保存表情包列表、预览、会话状态、群成员、撤回。 */
   listStickers?(account: Account): Promise<{ items: StickerSummary[] }>;
-  previewSticker?(account: Account, stickerId: string): Promise<DownloadedAvatar>;
+  previewSticker?(
+    account: Account,
+    stickerId: string,
+    options?: { preparedId?: string; contactSheet?: boolean },
+  ): Promise<DownloadedAvatar>;
   chatAction?(
     account: Account,
     request: { conversationId: string; action: ChatAction },

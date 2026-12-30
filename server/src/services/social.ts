@@ -11,9 +11,10 @@ import type { MessageService } from './messages.js';
 import type { EventBus } from './events.js';
 
 export type SocialDomain = 'contacts' | 'contact-labels' | 'friend-requests' | 'moments' | 'groups'
-  | 'native/me' | 'native/favorites' | 'native/transfers' | 'native/miniprogram' | 'native/messages' | 'native/account-operations';
+  | 'native/me' | 'native/favorites' | 'native/transfers' | 'native/miniprogram' | 'native/messages'
+  | 'native/chats' | 'native/stickers' | 'native/calls' | 'native/media-jobs' | 'native/account-operations';
 
-export const NATIVE_EXTENSION_DOMAINS = ['me', 'favorites', 'transfers', 'miniprogram', 'messages', 'account-operations'] as const;
+export const NATIVE_EXTENSION_DOMAINS = ['me', 'favorites', 'transfers', 'miniprogram', 'messages', 'chats', 'stickers', 'calls', 'media-jobs', 'account-operations'] as const;
 export type SocialAction = string;
 
 interface ActionRow {
@@ -42,16 +43,20 @@ interface RejectionRow {
 }
 
 const READ_ACTIONS: Record<SocialDomain, Set<string>> = {
-  contacts: new Set(['list', 'find', 'get', 'search', 'lookup', 'refresh', 'sync']),
+  contacts: new Set(['list', 'find', 'get', 'remark-image', 'search', 'lookup', 'refresh', 'sync']),
   'contact-labels': new Set(['list', 'refresh']),
   'friend-requests': new Set(['list', 'get']),
   moments: new Set(['list', 'get', 'status', 'article', 'media', 'download', 'notices']),
   groups: new Set(['list', 'find', 'lookup', 'get', 'search', 'refresh', 'sync', 'members-list', 'members-get', 'pins-list', 'qr-code']),
-  'native/me': new Set(['get', 'qr']),
-  'native/favorites': new Set(['list', 'get', 'tags', 'article', 'media']),
+  'native/me': new Set(['get', 'qr', 'avatar-get', 'cover-get']),
+  'native/favorites': new Set(['list', 'get', 'tags', 'article', 'media', 'download']),
   'native/transfers': new Set(['list']),
-  'native/miniprogram': new Set(['info']),
-  'native/messages': new Set(['transcribe', 'article', 'reminders']),
+  'native/miniprogram': new Set(['info', 'fetch']),
+  'native/messages': new Set(['transcribe', 'article', 'reminders', 'download', 'sync', 'sends-get', 'send-status', 'sends-lookup', 'red-packet-show', 'downloads-get', 'downloads-save', 'voice-get']),
+  'native/chats': new Set(['list', 'find']),
+  'native/stickers': new Set(['list', 'show', 'download', 'packs-list', 'packs-browse', 'packs-show', 'packs-items', 'packs-download']),
+  'native/calls': new Set(['status', 'devices']),
+  'native/media-jobs': new Set(['get']),
   'native/account-operations': new Set(['get']),
 };
 
@@ -59,9 +64,12 @@ const IDEMPOTENT_ACTION_KEYS = new Set([
   'friend-requests:accept', 'friend-requests:send',
   'moments:comment', 'moments:post',
   'groups:create', 'groups:rename', 'groups:leave', 'groups:announce', 'groups:members-add', 'groups:members-remove',
-  'native/me:set', 'native/me:qr-reset',
-  'native/favorites:add-text', 'native/favorites:add-message', 'native/favorites:remove', 'native/favorites:star', 'native/favorites:set-tags', 'native/favorites:tags-rename', 'native/favorites:tags-remove',
-  'native/messages:translate', 'native/messages:reminder-add', 'native/messages:reminder-remove',
+  'native/me:set', 'native/me:qr-reset', 'native/me:avatar-set', 'native/me:cover-set',
+  'native/favorites:add-text', 'native/favorites:add-message', 'native/favorites:add-note', 'native/favorites:edit-note', 'native/favorites:remove', 'native/favorites:star', 'native/favorites:set-tags', 'native/favorites:tags-rename', 'native/favorites:tags-remove',
+  'native/messages:translate', 'native/messages:reminder-add', 'native/messages:reminder-remove', 'native/messages:download-detach', 'native/messages:downloads-cancel', 'native/messages:sends-cancel', 'native/messages:red-packet-open', 'native/messages:transfer-accept', 'native/messages:transfer-refuse', 'native/messages:voice-cancel', 'native/messages:voice-retry',
+  'native/chats:typing', 'native/chats:fold', 'native/chats:unfold',
+  'native/stickers:prepare', 'native/stickers:add', 'native/stickers:remove', 'native/stickers:move', 'native/stickers:sync', 'native/stickers:packs-add', 'native/stickers:packs-remove',
+  'native/media-jobs:cancel', 'native/media-jobs:retry', 'native/media-jobs:repair-writeback',
   'native/account-operations:cancel',
 ]);
 
@@ -69,9 +77,12 @@ const UNCERTAIN_ACTIONS = new Set([
   'friend-requests:accept', 'friend-requests:send', 'friend-requests:reject',
   'moments:comment', 'moments:post', 'moments:delete',
   'groups:create', 'groups:rename', 'groups:leave', 'groups:announce', 'groups:members-add', 'groups:members-remove',
-  'native/me:set', 'native/me:qr-reset',
-  'native/favorites:add-text', 'native/favorites:add-message', 'native/favorites:remove', 'native/favorites:star', 'native/favorites:set-tags', 'native/favorites:tags-rename', 'native/favorites:tags-remove',
-  'native/messages:translate', 'native/messages:reminder-add', 'native/messages:reminder-remove',
+  'native/me:set', 'native/me:qr-reset', 'native/me:avatar-set', 'native/me:cover-set',
+  'native/favorites:add-text', 'native/favorites:add-message', 'native/favorites:add-note', 'native/favorites:edit-note', 'native/favorites:remove', 'native/favorites:star', 'native/favorites:set-tags', 'native/favorites:tags-rename', 'native/favorites:tags-remove',
+  'native/messages:translate', 'native/messages:reminder-add', 'native/messages:reminder-remove', 'native/messages:download-detach', 'native/messages:downloads-cancel', 'native/messages:sends-cancel', 'native/messages:red-packet-open', 'native/messages:transfer-accept', 'native/messages:transfer-refuse', 'native/messages:voice-cancel', 'native/messages:voice-retry',
+  'native/chats:typing', 'native/chats:fold', 'native/chats:unfold',
+  'native/stickers:prepare', 'native/stickers:add', 'native/stickers:remove', 'native/stickers:move', 'native/stickers:sync', 'native/stickers:packs-add', 'native/stickers:packs-remove',
+  'native/media-jobs:cancel', 'native/media-jobs:retry', 'native/media-jobs:repair-writeback',
   'native/account-operations:cancel',
 ]);
 
@@ -216,6 +227,10 @@ export class SocialService {
     const providedKey = typeof input.idempotencyKey === 'string' && input.idempotencyKey.trim()
       ? input.idempotencyKey.trim().slice(0, 200)
       : null;
+    // 只读发送查询需要把幂等键原样传给原生内核；其余动作的幂等键由审计逻辑消费。
+    if (domain === 'native/messages' && action === 'sends-lookup' && providedKey) {
+      payload.idempotencyKey = providedKey;
+    }
     const isRead = READ_ACTIONS[domain]?.has(action) === true;
     if (!isRead) {
       const written = await this.performWrite(account, domain, action, payload, providedKey);
@@ -624,6 +639,22 @@ export class SocialService {
   }
 
   private timeoutFor(domain: SocialDomain, action: string): number {
+    if (domain === 'native/favorites' && ['download', 'add-note', 'edit-note'].includes(action)) return 310_000;
+    if (domain === 'native/messages' && action === 'download') return 310_000;
+    if (domain === 'native/messages' && action === 'downloads-save') return 190_000;
+    if (domain === 'native/messages' && action === 'sync') return 100_000;
+    if (domain === 'native/messages' && ['sends-get', 'send-status', 'sends-lookup', 'sends-cancel', 'red-packet-show', 'red-packet-open', 'transfer-accept', 'transfer-refuse', 'downloads-get', 'downloads-cancel', 'voice-get', 'voice-cancel', 'voice-retry'].includes(action)) return 75_000;
+    if (domain === 'native/messages' && action === 'download-detach') return 55_000;
+    if (domain === 'native/miniprogram' && action === 'fetch') return 130_000;
+    if (domain === 'native/chats') return action === 'fold' || action === 'unfold' ? 70_000 : 40_000;
+    if (domain === 'native/stickers') {
+      if (['prepare', 'add', 'download', 'packs-download'].includes(action)) return 190_000;
+      if (['sync', 'packs-add', 'packs-remove'].includes(action)) return 130_000;
+      if (['remove', 'move'].includes(action)) return 105_000;
+      return 40_000;
+    }
+    if (domain === 'native/calls') return action === 'devices' ? 35_000 : 30_000;
+    if (domain === 'native/media-jobs') return action === 'repair-writeback' ? 80_000 : 70_000;
     if (domain === 'native/favorites' && ['remove', 'set-tags', 'media'].includes(action)) return 100_000;
     if (domain === 'native/favorites' && action === 'article') return 70_000;
     if (domain === 'native/favorites' && ['add-text', 'add-message'].includes(action)) return 65_000;

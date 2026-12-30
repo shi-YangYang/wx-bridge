@@ -12,7 +12,8 @@ import os
 import shutil
 import tempfile
 
-MAX_RETURN_BYTES = 25 * 1024 * 1024
+# Worker IPC 单行上限为 64 MiB；40 MiB 二进制经 Base64 编码后仍留有余量。
+MAX_RETURN_BYTES = 40 * 1024 * 1024
 
 
 class SocialActionError(Exception):
@@ -128,6 +129,19 @@ def _contacts(action: str, body: dict, driver) -> dict:
         if not ident:
             raise SocialActionError("invalid", "联系人 ID 不能为空")
         return driver._run_json(["contacts", "get", ident], timeout=25)[0]
+    if action == "remark-image":
+        ident = _text(body, "id", "wxid")
+        if not ident:
+            raise SocialActionError("invalid", "联系人 ID 不能为空")
+        fd, tmp = tempfile.mkstemp(prefix="wx-bridge-remark-image-", suffix=".bin")
+        os.close(fd)
+        os.unlink(tmp)
+        try:
+            driver._run_json(["contacts", "remark-image", "--output", tmp, ident], timeout=45)
+            return _media_result(tmp, _detect_content_type(tmp), "remark-image.img")
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
     if action == "refresh":
         ident = _text(body, "id", "wxid")
         if not ident:

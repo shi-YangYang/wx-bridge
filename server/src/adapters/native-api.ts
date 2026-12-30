@@ -156,7 +156,8 @@ export class ProtocolCapabilityError extends Error {
 
 const SOCIAL_REQUEST_PATHS = new Set([
   '/contacts', '/contact-labels', '/friend-requests', '/moments', '/groups',
-  '/native/me', '/native/favorites', '/native/transfers', '/native/miniprogram', '/native/messages', '/native/account-operations',
+  '/native/me', '/native/favorites', '/native/transfers', '/native/miniprogram', '/native/messages',
+  '/native/chats', '/native/stickers', '/native/calls', '/native/media-jobs', '/native/account-operations',
 ]);
 
 function errorMessage(error: unknown): string {
@@ -683,6 +684,15 @@ export class NativeApiAdapter implements MessagingAdapter {
     const sendOptions = options?.meta?.sendOptions && typeof options.meta.sendOptions === 'object'
       ? options.meta.sendOptions as Record<string, unknown>
       : null;
+    const nativeSend = options?.meta?.nativeSend && typeof options.meta.nativeSend === 'object'
+      ? options.meta.nativeSend as Record<string, unknown>
+      : null;
+    const nativeForward = options?.meta?.nativeForward && typeof options.meta.nativeForward === 'object'
+      ? options.meta.nativeForward as Record<string, unknown>
+      : null;
+    if (nativeSend && nativeForward) {
+      throw new AdapterSendError('invalid', 'nativeSend 与 nativeForward 不能同时提供');
+    }
     const response = await this.callNativeJson(
       account,
       'POST',
@@ -703,11 +713,13 @@ export class NativeApiAdapter implements MessagingAdapter {
           ...(Array.isArray(sendOptions.mentions) ? { mentions: sendOptions.mentions.filter((item): item is string => typeof item === 'string') } : {}),
           ...(sendOptions.mentionAll === true ? { mentionAll: true } : {}),
         } : {}),
+        ...(nativeSend ? { nativeSend } : {}),
+        ...(nativeForward ? { nativeForward } : {}),
         // 同一条 outbox 任务在重试时复用 requestId；Native 服务将其作为 wx --idempotency-key，
         // 避免“已送达但响应超时”后重试造成重复外发。
         requestId: options?.requestId ?? newId('req'),
       },
-      options?.kind && options.kind !== 'text' ? 45_000 : 15_000,
+      nativeSend || nativeForward ? 65_000 : options?.kind && options.kind !== 'text' ? 45_000 : 15_000,
       'Native API 请求失败',
     );
     const body = response.body;
@@ -881,8 +893,16 @@ export class NativeApiAdapter implements MessagingAdapter {
     };
   }
 
-  async previewSticker(account: Account, stickerId: string): Promise<DownloadedAvatar> {
-    const body = await this.protocolJson(account, '/stickers/preview', { id: stickerId }, 40_000);
+  async previewSticker(
+    account: Account,
+    stickerId: string,
+    options?: { preparedId?: string; contactSheet?: boolean },
+  ): Promise<DownloadedAvatar> {
+    const body = await this.protocolJson(account, '/stickers/preview', {
+      ...(stickerId ? { id: stickerId } : {}),
+      ...(options?.preparedId ? { preparedId: options.preparedId } : {}),
+      ...(options?.contactSheet === true ? { contactSheet: true } : {}),
+    }, 40_000);
     const preview = (body.preview ?? {}) as { contentBase64?: unknown; contentType?: unknown; size?: unknown };
     if (typeof preview.contentBase64 !== 'string' || !preview.contentBase64) {
       throw new AdapterSendError('invalid', 'Native API 返回的表情预览数据不完整');

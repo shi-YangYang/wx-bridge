@@ -735,14 +735,27 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
     ['list', 'find', 'lookup', 'get', 'refresh', 'sync', 'create', 'rename', 'remark', 'my-name', 'leave', 'join-approval', 'announce', 'clear-announcement', 'admins-add', 'admins-remove', 'members-add', 'members-remove', 'members-list', 'members-get', 'pins-list', 'pins-add', 'pins-remove', 'qr-code', 'save-to-contacts', 'remove-from-contacts'],
   );
 
+  const nativeActions: Record<string, readonly string[]> = {
+    me: ['get', 'set', 'qr', 'qr-reset', 'avatar-get', 'avatar-set', 'cover-get', 'cover-set'],
+    favorites: ['list', 'get', 'tags', 'article', 'media', 'download', 'add-text', 'add-message', 'add-note', 'edit-note', 'remove', 'star', 'set-tags', 'tags-rename', 'tags-remove'],
+    transfers: ['list'],
+    miniprogram: ['info', 'fetch'],
+    messages: ['transcribe', 'translate', 'article', 'reminders', 'reminder-add', 'reminder-remove', 'download', 'download-detach', 'downloads-get', 'downloads-save', 'downloads-cancel', 'sync', 'sends-get', 'send-status', 'sends-lookup', 'sends-cancel', 'voice-get', 'voice-cancel', 'voice-retry', 'red-packet-show', 'red-packet-open', 'transfer-accept', 'transfer-refuse'],
+    chats: ['list', 'find', 'typing', 'fold', 'unfold'],
+    stickers: ['list', 'show', 'prepare', 'add', 'remove', 'move', 'sync', 'download', 'packs-list', 'packs-browse', 'packs-show', 'packs-items', 'packs-add', 'packs-remove', 'packs-download'],
+    calls: ['status', 'devices'],
+    'media-jobs': ['get', 'cancel', 'retry', 'repair-writeback'],
+    'account-operations': ['get', 'cancel'],
+  };
+  const allNativeActions = [...new Set(Object.values(nativeActions).flat())];
   const nativeProtocolTool: AgentToolDefinition = {
     name: 'wx_native_protocol',
-    description: 'Call allowlisted native WeChat account features. Use only when the user explicitly requests these account, favorites, transfer, mini program, or message actions; article reads only support mp.weixin.qq.com links. Writes may have an uncertain outcome—do not retry blindly.',
+    description: 'Call allowlisted native WeChat account features. Use only when the user explicitly requests these account, favorites, transfer, mini program, chat, sticker, call, message, or media-job actions; article reads only support mp.weixin.qq.com links. Prefer dedicated download tools for binary results. Writes may have an uncertain outcome—do not retry blindly.',
     parameters: {
       type: 'object',
       properties: {
-        domain: { type: 'string', enum: ['me', 'favorites', 'transfers', 'miniprogram', 'messages', 'account-operations'], description: 'Feature domain.' },
-        action: { type: 'string', description: 'Action to call. Allowed values: me: get, set, qr, qr-reset; favorites: list, get, tags, article, media, add-text, add-message, remove, star, set-tags, tags-rename, tags-remove; transfers: list; miniprogram: info; messages: transcribe, translate, article, reminders, reminder-add, reminder-remove; account-operations: get, cancel.' },
+        domain: { type: 'string', enum: ['me', 'favorites', 'transfers', 'miniprogram', 'messages', 'chats', 'stickers', 'calls', 'media-jobs', 'account-operations'], description: 'Feature domain.' },
+        action: { type: 'string', enum: allNativeActions, description: 'Action to call; must be supported by the selected domain.' },
         payload: { type: 'object', additionalProperties: true, description: 'Action-specific fields, such as {nickname}, {id, starred}, {ids}, {addTags, removeTags}, {text}, {messageId}, {appId}, {to}, {at}, or {id}.' },
         idempotency_key: { type: 'string', description: 'Optional key that prevents duplicate writes.' },
       },
@@ -750,14 +763,6 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
     },
     source: 'wx-bridge',
     async execute(args: JsonObject, context: AgentToolContext): Promise<string> {
-      const nativeActions: Record<string, readonly string[]> = {
-        me: ['get', 'set', 'qr', 'qr-reset'],
-        favorites: ['list', 'get', 'tags', 'article', 'media', 'add-text', 'add-message', 'remove', 'star', 'set-tags', 'tags-rename', 'tags-remove'],
-        transfers: ['list'],
-        miniprogram: ['info'],
-        messages: ['transcribe', 'translate', 'article', 'reminders', 'reminder-add', 'reminder-remove'],
-        'account-operations': ['get', 'cancel'],
-      };
       const domain = toolArgString(args, 'domain')!.trim();
       const action = toolArgString(args, 'action')!.trim();
       if (!nativeActions[domain]?.includes(action)) throw new Error(`不支持的 native 动作：${domain}/${action}`);

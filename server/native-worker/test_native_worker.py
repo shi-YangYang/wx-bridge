@@ -236,7 +236,7 @@ class FakeDriver:
     def list_stickers(self):
         return {"items": [{"id": "stk-1", "caption": "笑脸"}]}
 
-    def preview_sticker(self, sticker_id):
+    def preview_sticker(self, sticker_id, prepared_id="", contact_sheet=False):
         data = b"\x89PNG\r\n\x1a\nfake-sticker-preview"
         return {"contentBase64": base64.b64encode(data).decode("ascii"), "contentType": "image/png", "size": len(data)}
 
@@ -862,6 +862,36 @@ class DriverCliTest(unittest.TestCase):
         with self.assertRaises(nw.CliFailure) as plain:
             self.driver._run_json(["messages", "send", "filehelper", "--text", "x"])
         self.assertEqual(plain.exception.code, "unknown")
+        # 新原生写动作（红包/转账/收藏笔记）以 outcome 表达未知或拒绝，不能丢失语义。
+        os.environ["FAKE_WX_EXIT"] = "8"
+        os.environ["FAKE_WX_RESULT"] = json.dumps({"id": "op-outcome-unknown", "outcome": "unknown"})
+        with self.assertRaises(nw.CliFailure) as outcome_unknown:
+            self.driver._run_json(["messages", "red-packet", "open", "rp-1"])
+        self.assertEqual(outcome_unknown.exception.code, "outcome_unknown")
+        self.assertIn("op-outcome-unknown", outcome_unknown.exception.message)
+        os.environ["FAKE_WX_EXIT"] = "1"
+        os.environ["FAKE_WX_RESULT"] = json.dumps({"outcome": "unconfirmed"})
+        with self.assertRaises(nw.CliFailure) as unconfirmed:
+            self.driver._run_json(["favorites", "set", "fav-1", "--note", "x"])
+        self.assertEqual(unconfirmed.exception.code, "outcome_unknown")
+        os.environ["FAKE_WX_EXIT"] = "9"
+        os.environ["FAKE_WX_RESULT"] = json.dumps({"outcome": "refused", "refusal": "real_name_required"})
+        with self.assertRaises(nw.CliFailure) as refused:
+            self.driver._run_json(["messages", "transfer", "accept", "tr-1"])
+        self.assertEqual(refused.exception.code, "refused")
+        self.assertIn("real_name_required", refused.exception.message)
+
+    def test_send_and_forward_payload_outcomes_are_preserved(self):
+        with self.assertRaises(nw.NativeWorkerError) as uncertain:
+            nw.NativeCoreDriver._raise_for_failed_payload({"state": "needs_review", "id": "send-9"}, "发送")
+        self.assertEqual(uncertain.exception.code, "outcome_unknown")
+        self.assertIn("send-9", uncertain.exception.message)
+        with self.assertRaises(nw.NativeWorkerError) as unknown:
+            nw.NativeCoreDriver._raise_for_failed_payload({"outcome": "unconfirmed"}, "转发")
+        self.assertEqual(unknown.exception.code, "outcome_unknown")
+        with self.assertRaises(nw.NativeWorkerError) as refused:
+            nw.NativeCoreDriver._raise_for_failed_payload({"outcome": "refused", "refusal": "blocked"}, "转发")
+        self.assertEqual(refused.exception.code, "refused")
 
     def test_watch_loop_fetches_message_and_publishes_worker_event(self):
         os.environ["FAKE_WX_MESSAGES"] = json.dumps({
@@ -1900,6 +1930,170 @@ class SocialProtocolTest(unittest.TestCase):
         self.assertTrue(base64.b64decode(body["result"]["media"]["contentBase64"]).startswith(b"\x89PNG"))
 
 
+    def test_sticker_preview_supports_prepared_and_contact_sheet(self):
+        _, body = self.post("/stickers/preview", {"id": "stk-1"})
+        self.assertTrue(body["ok"], body)
+        self.assertEqual(body["preview"]["contentType"], "image/png")
+        argv = self.last_command("stickers", "preview", "stk-1")
+        self.assertNotIn("--prepared", argv)
+
+        _, body = self.post("/stickers/preview", {"preparedId": "prep-1", "contactSheet": True})
+        self.assertTrue(body["ok"], body)
+        argv = self.last_command("stickers", "preview", "--prepared", "prep-1")
+        self.assertIn("--contact-sheet", argv)
+        self.assertNotIn("stk-1", argv)
+
+        for payload in ({}, {"id": "stk-1", "preparedId": "prep-1"}):
+            _, bad = self.post("/stickers/preview", payload)
+            self.assertFalse(bad["ok"])
+            self.assertEqual(bad["error"]["code"], "invalid")
+
+
+class AdvancedMessageDispatchTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.wx = os.path.join(self.tmp.name, "fake-wx")
+        with open(self.wx, "w", encoding="utf-8") as fh:
+            fh.write(FAKE_WX)
+        os.chmod(self.wx, 0o755)
+        self.log = os.path.join(self.tmp.name, "wx.log")
+        self.old_log = os.environ.get("FAKE_WX_LOG")
+        os.environ["FAKE_WX_LOG"] = self.log
+        self.hub = nw.EventHub()
+        self.driver = nw.NativeCoreDriver(
+            self.hub, wx_bin=self.wx, server_url="http://127.0.0.1:18990",
+            token_file="/tmp/not-a-real-token-file", account="wxbridge", command_timeout=5.0,
+        )
+        self.app = nw.NativeWorkerApp(self.driver)
+
+    def tearDown(self):
+        self.driver.stop()
+        if self.old_log is None:
+            os.environ.pop("FAKE_WX_LOG", None)
+        else:
+            os.environ["FAKE_WX_LOG"] = self.old_log
+        self.tmp.cleanup()
+
+    def calls(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log, encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+
+    def last_command(self, *needles):
+        for argv in reversed(self.calls()):
+            if "--help" in argv:
+                continue
+            if all(needle in argv for needle in needles):
+                return argv
+        raise AssertionError("未找到 CLI 调用 {}，最近调用：{}".format(needles, self.calls()[-4:]))
+
+    def test_advanced_send_native_paths(self):
+        cases = (
+            ({"action": "link", "url": "https://example.com/a", "title": "标题", "description": "描述", "thumbnailUrl": "https://example.com/t.png"},
+             ["--share", "https://example.com/a", "--title", "标题", "--description", "描述", "--thumbnail-url", "https://example.com/t.png"]),
+            ({"action": "music", "url": "https://example.com/song", "title": "歌", "singer": "歌手", "album": "专辑", "audioUrl": "https://example.com/a.mp3", "coverUrl": "https://example.com/c.jpg"},
+             ["--music", "https://example.com/song", "--title", "歌", "--singer", "歌手", "--album", "专辑", "--audio-url", "https://example.com/a.mp3", "--cover-url", "https://example.com/c.jpg"]),
+            ({"action": "contact-card", "contactId": "wxid_friend"}, ["--contact-card", "wxid_friend"]),
+            ({"action": "location", "latitude": 22.5, "longitude": 114.05, "title": "深圳", "address": "南山", "coordinateSystem": "gcj02"},
+             ["--location", "22.5,114.05", "--title", "深圳", "--address", "南山", "--coordinate-system", "gcj02"]),
+            ({"action": "group-note", "title": "群笔记", "text": "第一条", "format": "模板", "extra": "补充"},
+             ["--group-note-title", "群笔记", "--text", "第一条", "--group-note-format", "模板", "--group-note-extra", "补充"]),
+            ({"action": "group-note", "joinMessageId": "local-msg-1", "text": "追加"},
+             ["--group-note-join", "local-msg-1", "--text", "追加"]),
+            ({"action": "pat", "userId": "wxid_friend", "messageId": "local-msg-1"}, ["--pat", "wxid_friend", "--pat-message", "local-msg-1"]),
+        )
+        for index, (native, expected_args) in enumerate(cases):
+            _, body = self.app.dispatch("POST", "/messages", {
+                "conversationId": "room@chatroom", "kind": "text", "content": "summary",
+                "requestId": "out-adv-{}".format(index), "nativeSend": native,
+            })
+            self.assertTrue(body["ok"], body)
+            argv = self.last_command("messages", "send", "--idempotency-key", "out-adv-{}".format(index))
+            self.assertEqual(argv[argv.index("send") + 1], "room@chatroom")
+            for expected in expected_args:
+                self.assertIn(expected, argv)
+            self.assertIn("--wait", argv)
+            self.assertIn("30", argv)
+        _, body = self.app.dispatch("POST", "/messages", {
+            "conversationId": "room@chatroom", "nativeSend": {"action": "pat"},
+            "requestId": "out-adv-invalid",
+        })
+        self.assertFalse(body["ok"])
+        self.assertEqual(body["error"]["code"], "invalid")
+
+    def test_forward_dispatch_and_validation(self):
+        _, body = self.app.dispatch("POST", "/messages", {
+            "conversationId": "room@chatroom", "kind": "text", "content": "转发",
+            "requestId": "out-forward-1",
+            "nativeForward": {"messageIds": ["m1", "m2"], "fromChat": "source@chatroom", "mode": "combine", "title": "记录", "note": "附言"},
+        })
+        self.assertTrue(body["ok"], body)
+        argv = self.last_command("messages", "forward", "out-forward-1")
+        self.assertEqual(argv[1:8], ["messages", "forward", "room@chatroom", "m1", "m2", "--from", "source@chatroom"])
+        self.assertIn("--mode", argv)
+        self.assertIn("combine", argv)
+        self.assertIn("--title", argv)
+        self.assertIn("--note", argv)
+        self.assertIn("--idempotency-key", argv)
+        self.assertIn("out-forward-1", argv)
+        for forward, code in (
+            ({"messageIds": []}, "invalid"),
+            ({"messageIds": ["m1"], "mode": "other"}, "invalid"),
+            ({"messageIds": ["m1"], "mode": "separate", "title": "不允许"}, "invalid"),
+            ({"messageIds": ["-bad"]}, "invalid"),
+        ):
+            _, bad = self.app.dispatch("POST", "/messages", {"conversationId": "room@chatroom", "nativeForward": forward})
+            self.assertFalse(bad["ok"])
+            self.assertEqual(bad["error"]["code"], code)
+        _, both = self.app.dispatch("POST", "/messages", {
+            "conversationId": "room@chatroom", "nativeSend": {"action": "pat", "userId": "wxid_x"},
+            "nativeForward": {"messageIds": ["m1"]},
+        })
+        self.assertFalse(both["ok"])
+        self.assertEqual(both["error"]["code"], "invalid")
+
+    def test_media_batch_send_dispatch(self):
+        image = os.path.join(self.tmp.name, "one.png")
+        video = os.path.join(self.tmp.name, "two.mp4")
+        with open(image, "wb") as handle:
+            handle.write(b"\x89PNG\r\n\x1a\nbatch")
+        with open(video, "wb") as handle:
+            handle.write(b"fake-mp4")
+        _, body = self.app.dispatch("POST", "/messages", {
+            "conversationId": "room@chatroom",
+            "requestId": "out-media-batch-1",
+            "nativeSend": {
+                "action": "media-batch",
+                "paths": [image, image, video],
+                "asSet": True,
+                "imageQuality": "original",
+                "videoQuality": "original",
+            },
+        })
+        self.assertTrue(body["ok"], body)
+        argv = self.last_command("messages", "send", "room@chatroom", "--image", image, "--video", video)
+        self.assertIn("--as-set", argv)
+        self.assertIn("--image-quality", argv)
+        self.assertIn("original", argv)
+        self.assertIn("--video-quality", argv)
+        self.assertIn("--idempotency-key", argv)
+        self.assertIn("out-media-batch-1", argv)
+
+        for native in (
+            {"action": "media-batch", "paths": []},
+            {"action": "media-batch", "paths": ["relative.png"]},
+            {"action": "media-batch", "paths": [image], "asSet": True},
+            {"action": "media-batch", "paths": [image, video], "asSet": True},
+            {"action": "media-batch", "paths": [image, os.path.join(self.tmp.name, "missing.png")]},
+            {"action": "media-batch", "paths": [image], "imageQuality": "huge"},
+            {"action": "media-batch", "paths": [image, image], "videoQuality": "original"},
+        ):
+            _, bad = self.app.dispatch("POST", "/messages", {"conversationId": "room@chatroom", "nativeSend": native})
+            self.assertFalse(bad["ok"], (native, bad))
+            self.assertEqual(bad["error"]["code"], "invalid")
+
+
 class NativeProtocolExtensionTest(unittest.TestCase):
     class FakeDriver:
         def __init__(self):
@@ -2013,7 +2207,6 @@ class NativeProtocolExtensionTest(unittest.TestCase):
             ("miniprogram", "info", {"appId": "WXBAD"}),
             ("transfers", "list", {"direction": "other"}),
             ("transfers", "accept", {"id": "t1"}),
-            ("favorites", "download", {"ids": ["f1"]}),
             ("account-operations", "delete", {"id": "op"}),
             ("native-unknown", "list", {}),
         ):
@@ -2025,7 +2218,18 @@ class NativeProtocolExtensionTest(unittest.TestCase):
         self.assertIn("set-tags", caps["writes"]["favorites"])
         self.assertIn("add-text", caps["writes"]["favorites"])
         self.assertIn("media", caps["domains"]["favorites"])
-        self.assertEqual(caps["domains"]["messages"], ["transcribe", "article", "reminders"])
+        self.assertEqual(
+            caps["domains"]["messages"],
+            [
+                "transcribe", "article", "reminders", "download", "sync", "sends-get",
+                "send-status", "sends-lookup", "red-packet-show", "downloads-get",
+                "downloads-save", "voice-get",
+            ],
+        )
+        self.assertIn("chats", caps["domains"])
+        self.assertIn("stickers", caps["domains"])
+        self.assertIn("calls", caps["domains"])
+        self.assertIn("media-jobs", caps["domains"])
         self.assertIn("translate", caps["writes"]["messages"])
         self.assertIn("reminder-add", caps["writes"]["messages"])
         self.assertNotIn("accept", caps["domains"].get("transfers", []))
@@ -2047,6 +2251,315 @@ class NativeProtocolExtensionTest(unittest.TestCase):
         social.execute_social(d, "groups", "pins-add", {"id": "room@chatroom", "messageId": "msg-1", "replaceEarliest": True})
         self.assertEqual(d.calls[-1][0], ["groups", "pins", "add", "room@chatroom", "msg-1", "--replace-earliest"])
         self.assertNotIn("--wait", d.calls[-1][0])
+
+
+class ExtendedNativeProtocolTest(unittest.TestCase):
+    class FakeDriver:
+        def __init__(self):
+            self.calls = []
+
+        def _run_json(self, args, use_account=True, timeout=None):
+            self.calls.append((list(args), use_account, timeout))
+            if args[:3] == ["me", "avatar", "get"] and "--output" in args:
+                target = args[args.index("--output") + 1]
+                with open(target, "wb") as handle:
+                    handle.write(b"\x89PNG\r\n\x1a\nfake-avatar")
+            if args[:3] == ["me", "cover", "get"] and "--output" in args:
+                target = args[args.index("--output") + 1]
+                with open(target, "wb") as handle:
+                    handle.write(b"\xff\xd8\xfffake-cover")
+            if args[:2] == ["favorites", "download"] and "--dry-run" not in args:
+                target = args[args.index("--output") + 1]
+                if args[args.index("--format") + 1] == "dir":
+                    os.makedirs(target, exist_ok=True)
+                    with open(os.path.join(target, "one.txt"), "wb") as handle:
+                        handle.write(b"favorite-note")
+                else:
+                    with open(target, "wb") as handle:
+                        handle.write(b"PK\x03\x04fake-favorites")
+            if args[:2] == ["miniprogram", "fetch"]:
+                if "--unpack" in args:
+                    target = args[args.index("--unpack") + 1]
+                    os.makedirs(target, exist_ok=True)
+                    with open(os.path.join(target, "app.json"), "wb") as handle:
+                        handle.write(b"{}")
+                else:
+                    target = args[args.index("--output") + 1]
+                    with open(target, "wb") as handle:
+                        handle.write(b"wxapkg-bytes")
+            if args[:2] == ["messages", "download"] and "--dry-run" not in args and "--detach" not in args:
+                target = args[args.index("--output") + 1]
+                if args[args.index("--format") + 1] == "dir":
+                    os.makedirs(target, exist_ok=True)
+                    with open(os.path.join(target, "chat.txt"), "wb") as handle:
+                        handle.write(b"exported")
+                else:
+                    with open(target, "wb") as handle:
+                        handle.write(b"PK\x03\x04fake-messages")
+            if args[:3] == ["messages", "downloads", "save"]:
+                target = args[args.index("--output") + 1]
+                if args[args.index("--format") + 1] == "dir":
+                    os.makedirs(target, exist_ok=True)
+                    with open(os.path.join(target, "chat.txt"), "wb") as handle:
+                        handle.write(b"bundle")
+                else:
+                    with open(target, "wb") as handle:
+                        handle.write(b"PK\x03\x04bundle")
+            if args[:2] == ["stickers", "show"]:
+                return {"id": args[2], "original": {"contentType": "image/gif"}}, 0
+            if args[:2] == ["stickers", "download"]:
+                target = args[args.index("--output") + 1]
+                with open(target, "wb") as handle:
+                    handle.write(b"GIF89afake-sticker")
+            if args[:3] == ["stickers", "packs", "download"]:
+                target = args[args.index("--output") + 1]
+                os.makedirs(target, exist_ok=True)
+                with open(os.path.join(target, "001.gif"), "wb") as handle:
+                    handle.write(b"GIF89apack")
+            return {"ok": True, "argv": list(args)}, 0
+
+    def test_me_avatar_cover_and_path_validation(self):
+        d = self.FakeDriver()
+        with tempfile.TemporaryDirectory() as tmp:
+            source = os.path.join(tmp, "avatar.png")
+            with open(source, "wb") as handle:
+                handle.write(b"\x89PNG\r\n\x1a\na")
+            avatar = np.execute_native(d, "me", "avatar-get", {})
+            self.assertEqual(d.calls[-1][0][:3], ["me", "avatar", "get"])
+            self.assertEqual(avatar["media"]["contentType"], "image/png")
+            self.assertEqual(avatar["media"]["size"], len(b"\x89PNG\r\n\x1a\nfake-avatar"))
+            cover = np.execute_native(d, "me", "cover-get", {})
+            self.assertEqual(cover["media"]["contentType"], "image/jpeg")
+            np.execute_native(d, "me", "avatar-set", {"path": source})
+            self.assertEqual(d.calls[-1][0], ["me", "avatar", "set", source])
+            np.execute_native(d, "me", "cover-set", {"path": source, "offset": -0.25})
+            self.assertEqual(d.calls[-1][0], ["me", "cover", "set", source, "--offset", "-0.25"])
+        for action, body in (
+            ("avatar-set", {"path": "/does/not/exist.png"}),
+            ("avatar-set", {"path": "relative.png"}),
+            ("cover-set", {"path": "/etc/hosts", "offset": 2}),
+            ("cover-set", {"path": "/etc/hosts", "clearOffset": True, "offset": 0}),
+        ):
+            with self.assertRaises(nw.SocialActionError):
+                np.execute_native(d, "me", action, body)
+
+    def test_favorites_download_and_notes(self):
+        d = self.FakeDriver()
+        with tempfile.TemporaryDirectory() as tmp:
+            image = os.path.join(tmp, "image.png")
+            with open(image, "wb") as handle:
+                handle.write(b"\x89PNG\r\n\x1a\nimage")
+            np.execute_native(d, "favorites", "add-note", {"note": "第一段", "images": [image], "fromMessages": ["msg-1"]})
+            argv = d.calls[-1][0]
+            self.assertEqual(argv[:3], ["favorites", "add", "--note"])
+            self.assertIn("第一段", argv)
+            self.assertIn("--image", argv)
+            self.assertIn("--from-message", argv)
+            np.execute_native(d, "favorites", "edit-note", {"id": "fav-1", "note": "替换", "keep": ["data-1"]})
+            argv = d.calls[-1][0]
+            self.assertEqual(argv[:3], ["favorites", "set", "fav-1"])
+            self.assertIn("--keep", argv)
+            # dry-run 不写文件、不追加 --wait
+            preview = np.execute_native(d, "favorites", "download", {"ids": ["fav-1", "fav-2"], "format": "zip", "dryRun": True})
+            self.assertEqual(preview["argv"][:2], ["favorites", "download"])
+            self.assertIn("--dry-run", d.calls[-1][0])
+            self.assertNotIn("--wait", d.calls[-1][0])
+            archive = np.execute_native(d, "favorites", "download", {"ids": ["fav-1"], "standard": True})
+            self.assertEqual(archive["media"]["contentType"], "application/zip")
+            self.assertTrue(base64.b64decode(archive["media"]["contentBase64"]).startswith(b"PK"))
+            self.assertIn("--standard", d.calls[-1][0])
+            folder = np.execute_native(d, "favorites", "download", {"ids": "fav-1", "format": "dir", "wait": 12})
+            self.assertEqual(folder["files"][0]["name"], "one.txt")
+            self.assertEqual(base64.b64decode(folder["files"][0]["contentBase64"]), b"favorite-note")
+            self.assertIn("--wait=12", d.calls[-1][0])
+        for body in (
+            {"ids": []}, {"ids": ["x"], "format": "rar"}, {"ids": ["x"], "wait": 301},
+        ):
+            with self.assertRaises(nw.SocialActionError):
+                np.execute_native(d, "favorites", "download", body)
+        with self.assertRaises(nw.SocialActionError):
+            np.execute_native(d, "favorites", "add-note", {})
+
+    def test_miniprogram_messages_chats_calls_arguments(self):
+        d = self.FakeDriver()
+        package = np.execute_native(d, "miniprogram", "fetch", {"appId": "wx0123456789abcdef"})
+        self.assertEqual(d.calls[-1][0][:4], ["miniprogram", "fetch", "wx0123456789abcdef", "--output"])
+        self.assertEqual(package["media"]["filename"], "package.wxapkg")
+        self.assertEqual(base64.b64decode(package["media"]["contentBase64"]), b"wxapkg-bytes")
+        unpacked = np.execute_native(d, "miniprogram", "fetch", {"appId": "wx0123456789abcdef", "unpack": True})
+        self.assertEqual(unpacked["files"][0]["name"], "app.json")
+        self.assertIn("--unpack", d.calls[-1][0])
+        preview = np.execute_native(d, "messages", "download", {"messageIds": ["m1", "m2"], "dryRun": True})
+        self.assertIn("--dry-run", d.calls[-1][0])
+        self.assertEqual(preview["argv"][:3], ["messages", "download", "m1"])
+        archive = np.execute_native(d, "messages", "download", {"ids": ["m1"], "fromChat": "room@chatroom", "cachedOnly": True})
+        argv = d.calls[-1][0]
+        self.assertIn("--from", argv)
+        self.assertIn("room@chatroom", argv)
+        self.assertIn("--cached-only", argv)
+        self.assertEqual(archive["media"]["contentType"], "application/zip")
+        folder = np.execute_native(d, "messages", "download", {"ids": ["m1"], "format": "dir"})
+        self.assertEqual(folder["files"][0]["name"], "chat.txt")
+        np.execute_native(d, "messages", "sync", {})
+        self.assertEqual(d.calls[-1][0], ["messages", "sync"])
+        np.execute_native(d, "messages", "sends-get", {"id": "send-1"})
+        self.assertEqual(d.calls[-1][0], ["messages", "sends", "get", "send-1"])
+        np.execute_native(d, "messages", "sends-lookup", {"idempotencyKey": "key-1"})
+        self.assertEqual(d.calls[-1][0], ["messages", "sends", "lookup", "--idempotency-key", "key-1"])
+        np.execute_native(d, "messages", "sends-cancel", {"id": "send-1"})
+        self.assertEqual(d.calls[-1][0], ["messages", "sends", "cancel", "send-1"])
+        np.execute_native(d, "messages", "send-status", {"id": "send-1"})
+        self.assertEqual(d.calls[-1][0], ["messages", "send-status", "send-1"])
+        detach = np.execute_native(d, "messages", "download-detach", {"ids": ["m1"], "fromChat": "room", "cachedOnly": True})
+        argv = d.calls[-1][0]
+        self.assertEqual(argv[:3], ["messages", "download", "m1"])
+        self.assertIn("--from", argv)
+        self.assertIn("--cached-only", argv)
+        self.assertIn("--detach", argv)
+        self.assertNotIn("--output", argv)
+        self.assertEqual(detach["argv"][0], "messages")
+        np.execute_native(d, "messages", "downloads-get", {"bundleId": "bundle-1"})
+        self.assertEqual(d.calls[-1][0], ["messages", "downloads", "get", "bundle-1"])
+        np.execute_native(d, "messages", "downloads-cancel", {"id": "bundle-1"})
+        self.assertEqual(d.calls[-1][0], ["messages", "downloads", "cancel", "bundle-1"])
+        saved = np.execute_native(d, "messages", "downloads-save", {"id": "bundle-1"})
+        self.assertEqual(d.calls[-1][0][:4], ["messages", "downloads", "save", "bundle-1"])
+        self.assertEqual(saved["media"]["contentType"], "application/zip")
+        self.assertEqual(saved["media"]["filename"], "message-download.bin")
+        saved_dir = np.execute_native(d, "messages", "downloads-save", {"id": "bundle-1", "format": "dir"})
+        self.assertEqual(saved_dir["files"][0]["name"], "chat.txt")
+        np.execute_native(d, "messages", "voice-get", {"jobId": "job_1"})
+        self.assertEqual(d.calls[-1][0], ["messages", "voice", "get", "job_1"])
+        np.execute_native(d, "messages", "voice-cancel", {"id": "job_1"})
+        self.assertEqual(d.calls[-1][0], ["messages", "voice", "cancel", "job_1"])
+        np.execute_native(d, "messages", "voice-retry", {"id": "job_1", "reuseCompletedUpload": True})
+        self.assertEqual(d.calls[-1][0], ["messages", "voice", "retry", "job_1", "--reuse-completed-upload"])
+        np.execute_native(d, "messages", "red-packet-show", {"id": "rp-1", "detail": True, "offset": 2, "beforeTimestamp": "ts-1", "limit": 5})
+        argv = d.calls[-1][0]
+        self.assertEqual(argv[:4], ["messages", "red-packet", "show", "rp-1"])
+        for flag in ("--detail", "--offset", "--before-timestamp", "--limit"):
+            self.assertIn(flag, argv)
+        for action, argv_prefix in (
+            ("red-packet-open", ["messages", "red-packet", "open", "rp-1"]),
+            ("transfer-accept", ["messages", "transfer", "accept", "tr-1"]),
+            ("transfer-refuse", ["messages", "transfer", "refuse", "tr-1"]),
+        ):
+            np.execute_native(d, "messages", action, {"id": "rp-1" if action == "red-packet-open" else "tr-1"})
+            self.assertEqual(d.calls[-1][0], argv_prefix)
+
+        np.execute_native(d, "chats", "list", {"limit": 10, "cursor": "c1", "kind": "group", "folded": True})
+        self.assertEqual(d.calls[-1][0], ["chats", "list", "--limit", "10", "--cursor", "c1", "--kind", "group", "--folded", "true"])
+        np.execute_native(d, "chats", "find", {"query": "群", "kind": "direct"})
+        self.assertEqual(d.calls[-1][0], ["chats", "find", "群", "--kind", "direct"])
+        np.execute_native(d, "chats", "typing", {"conversationId": "room@chatroom", "mode": "recording"})
+        self.assertEqual(d.calls[-1][0], ["chats", "typing", "room@chatroom", "--mode", "recording"])
+        np.execute_native(d, "chats", "typing", {"id": "room@chatroom", "stop": True})
+        self.assertEqual(d.calls[-1][0], ["chats", "typing", "room@chatroom", "--stop"])
+        np.execute_native(d, "chats", "fold", {"id": "room@chatroom", "wait": 7})
+        self.assertEqual(d.calls[-1][0], ["chats", "fold", "room@chatroom", "--wait=7"])
+        np.execute_native(d, "chats", "unfold", {"id": "room@chatroom", "detach": True})
+        self.assertEqual(d.calls[-1][0], ["chats", "unfold", "room@chatroom", "--detach"])
+        np.execute_native(d, "calls", "status", {})
+        self.assertEqual(d.calls[-1], (["calls", "status"], True, 25))
+        np.execute_native(d, "calls", "devices", {})
+        self.assertEqual(d.calls[-1], (["calls", "devices"], False, 25))
+        np.execute_native(d, "media-jobs", "get", {"id": "job_1"})
+        self.assertEqual(d.calls[-1][0], ["media-jobs", "get", "job_1"])
+        np.execute_native(d, "media-jobs", "cancel", {"id": "job_1"})
+        self.assertEqual(d.calls[-1][0], ["media-jobs", "cancel", "job_1"])
+        np.execute_native(d, "media-jobs", "retry", {"id": "job_1", "reuseCompletedUpload": True})
+        self.assertEqual(d.calls[-1][0], ["media-jobs", "retry", "job_1", "--reuse-completed-upload"])
+        np.execute_native(d, "media-jobs", "repair-writeback", {"limit": 10, "wait": 5})
+        self.assertEqual(d.calls[-1][0], ["media-jobs", "repair-writeback", "--limit", "10", "--wait=5"])
+        for domain, action, body in (
+            ("chats", "list", {"kind": "other"}),
+            ("chats", "list", {"limit": 0}),
+            ("chats", "find", {"query": ""}),
+            ("chats", "typing", {"id": "room", "stop": True, "mode": "typing"}),
+            ("chats", "typing", {"id": "room", "mode": "dance"}),
+            ("chats", "fold", {"id": "-bad"}),
+            ("calls", "dial", {"id": "wxid_a"}),
+            ("calls", "monitor", {}),
+            ("messages", "red-packet-show", {"id": "rp", "limit": 51}),
+            ("messages", "transfer-accept", {"id": "-bad"}),
+            ("messages", "download", {"ids": []}),
+            ("miniprogram", "fetch", {"appId": "bad"}),
+        ):
+            with self.assertRaises(nw.SocialActionError) as ctx:
+                np.execute_native(d, domain, action, body)
+            self.assertIn(ctx.exception.code, ("invalid", "unsupported"))
+
+    def test_stickers_and_pack_actions(self):
+        d = self.FakeDriver()
+        with tempfile.TemporaryDirectory() as tmp:
+            source = os.path.join(tmp, "sticker.png")
+            with open(source, "wb") as handle:
+                handle.write(b"\x89PNG\r\n\x1a\nsticker")
+            np.execute_native(d, "stickers", "list", {})
+            self.assertEqual(d.calls[-1][0], ["stickers", "list"])
+            np.execute_native(d, "stickers", "show", {"id": "stk-1"})
+            self.assertEqual(d.calls[-1][0], ["stickers", "show", "stk-1"])
+            np.execute_native(d, "stickers", "prepare", {"path": source, "fit": True, "maxEdge": 512, "fps": 12, "start": 1, "duration": 2, "idempotencyKey": "key-p"})
+            argv = d.calls[-1][0]
+            self.assertEqual(argv[:3], ["stickers", "prepare", source])
+            for flag in ("--fit", "--max-edge", "--fps", "--start", "--duration", "--idempotency-key"):
+                self.assertIn(flag, argv)
+            self.assertTrue(any(item.startswith("--wait=") for item in argv))
+            np.execute_native(d, "stickers", "add", {"path": source, "idempotencyKey": "key-a"})
+            self.assertEqual(d.calls[-1][0][:3], ["stickers", "add", source])
+            self.assertIn("key-a", d.calls[-1][0])
+            np.execute_native(d, "stickers", "add", {"prepared": "prep-1"})
+            self.assertIn("--prepared", d.calls[-1][0])
+            np.execute_native(d, "stickers", "add", {"messageId": "msg-1", "assetId": "asset-1"})
+            self.assertIn("--message", d.calls[-1][0])
+            self.assertIn("--asset", d.calls[-1][0])
+            np.execute_native(d, "stickers", "remove", {"id": "stk-1"})
+            self.assertEqual(d.calls[-1][0][:3], ["stickers", "remove", "stk-1"])
+            np.execute_native(d, "stickers", "move", {"id": "stk-1", "after": "stk-2"})
+            self.assertEqual(d.calls[-1][0][:4], ["stickers", "move", "stk-1", "--after"])
+            np.execute_native(d, "stickers", "move", {"id": "stk-1", "first": True})
+            self.assertIn("--first", d.calls[-1][0])
+            np.execute_native(d, "stickers", "move", {"id": "stk-1", "last": True})
+            self.assertIn("--last", d.calls[-1][0])
+            np.execute_native(d, "stickers", "sync", {"scope": "added"})
+            self.assertEqual(d.calls[-1][0][:3], ["stickers", "sync", "--scope"])
+            downloaded = np.execute_native(d, "stickers", "download", {"id": "stk-1"})
+            show_argv = d.calls[-2][0]
+            download_argv = d.calls[-1][0]
+            self.assertEqual(show_argv, ["stickers", "show", "stk-1"])
+            self.assertEqual(download_argv[:3], ["stickers", "download", "stk-1"])
+            self.assertTrue(download_argv[download_argv.index("--output") + 1].endswith(".gif"))
+            self.assertEqual(downloaded["media"]["contentType"], "image/gif")
+            self.assertTrue(base64.b64decode(downloaded["media"]["contentBase64"]).startswith(b"GIF89a"))
+            np.execute_native(d, "stickers", "packs-list", {})
+            self.assertEqual(d.calls[-1][0], ["stickers", "packs", "list"])
+            np.execute_native(d, "stickers", "packs-browse", {"cursor": "next"})
+            self.assertEqual(d.calls[-1][0], ["stickers", "packs", "browse", "--cursor", "next"])
+            np.execute_native(d, "stickers", "packs-show", {"id": "pack-1"})
+            self.assertEqual(d.calls[-1][0], ["stickers", "packs", "show", "pack-1"])
+            np.execute_native(d, "stickers", "packs-items", {"packId": "pack-1", "language": "zh_CN"})
+            self.assertEqual(d.calls[-1][0], ["stickers", "packs", "items", "pack-1", "--language", "zh_CN"])
+            np.execute_native(d, "stickers", "packs-add", {"id": "pack-1", "idempotencyKey": "key-pack"})
+            self.assertEqual(d.calls[-1][0][:4], ["stickers", "packs", "add", "pack-1"])
+            np.execute_native(d, "stickers", "packs-remove", {"id": "pack-1"})
+            self.assertEqual(d.calls[-1][0][:4], ["stickers", "packs", "remove", "pack-1"])
+            pack = np.execute_native(d, "stickers", "packs-download", {"id": "pack-1"})
+            self.assertEqual(pack["files"][0]["name"], "001.gif")
+        for action, body in (
+            ("prepare", {"path": "/does/not/exist"}),
+            ("prepare", {"path": source, "maxEdge": 8}),
+            ("prepare", {"path": source, "start": 1}),
+            ("prepare", {"path": source, "start": 1, "duration": 11}),
+            ("add", {}),
+            ("add", {"path": source, "prepared": "prep"}),
+            ("add", {"messageId": "m1"}),
+            ("move", {"id": "stk-1"}),
+            ("move", {"id": "stk-1", "first": True, "last": True}),
+            ("sync", {"scope": "everything"}),
+            ("packs-items", {"id": "pack-1", "language": "-bad"}),
+        ):
+            with self.assertRaises(nw.SocialActionError):
+                np.execute_native(d, "stickers", action, body)
 
 
 if __name__ == "__main__":
