@@ -711,7 +711,7 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
 
   const contactsTool = socialTool(
     'wx_contacts', 'contacts',
-    'Manage contacts: list, find, get, search, lookup, refresh, or sync; update details, privacy flags, remarks, labels, star or block state; or remove a contact. search returns recipientRef values for friend requests.',
+    'Manage contacts: list, find, get, search, lookup, refresh, or sync; update details, privacy flags, remarks, labels, star or block state (set accepts one change category per call); or remove a contact. search returns recipientRef values for friend requests.',
     ['list', 'find', 'get', 'search', 'lookup', 'refresh', 'sync', 'set', 'remove'],
   );
   const contactLabelsTool = socialTool(
@@ -769,6 +769,37 @@ export function createWxTools(deps: WxToolDeps): AgentToolDefinition[] {
       const payload = toolArgObject(args, 'payload');
       const idempotencyKey = toolArgString(args, 'idempotency_key', false);
       if (idempotencyKey) payload.idempotencyKey = idempotencyKey;
+      const safePath = (value: unknown, kind: 'image' | 'video' | 'file', label: string): string => {
+        if (typeof value !== 'string' || !value.trim()) throw new Error(`${label} 必须是非空字符串`);
+        const local = path.isAbsolute(value) ? value : path.resolve(deps.config.agentWorkspace, value);
+        return resolveSendableMedia(local, kind, [deps.config.agentWorkspace, deps.config.mediaDir], deps.config.mediaMaxBytes).path;
+      };
+      const safePathList = (value: unknown, kind: 'image' | 'video' | 'file', label: string): void => {
+        if (value === undefined) return;
+        if (!Array.isArray(value)) throw new Error(`${label} 必须是字符串数组`);
+        for (let index = 0; index < value.length; index += 1) {
+          value[index] = safePath(value[index], kind, `${label}[${index}]`);
+        }
+      };
+      if (domain === 'me' && (action === 'avatar-set' || action === 'cover-set')) {
+        for (const key of ['path', 'filePath', 'mediaPath'] as const) {
+          if (payload[key] !== undefined) payload[key] = safePath(payload[key], 'image', key);
+        }
+      }
+      if (domain === 'favorites' && (action === 'add-note' || action === 'edit-note')) {
+        safePathList(payload.images, 'image', 'images');
+        safePathList(payload.videos, 'video', 'videos');
+        safePathList(payload.files, 'file', 'files');
+      }
+      if (domain === 'stickers' && (action === 'prepare' || action === 'add')) {
+        for (const key of ['path', 'file', 'filePath'] as const) {
+          if (payload[key] === undefined) continue;
+          if (typeof payload[key] !== 'string' || !payload[key].trim()) throw new Error(`${key} 必须是非空字符串`);
+          const extension = path.posix.extname(String(payload[key]).replace(/\\/g, '/')).toLowerCase();
+          const kind = extension === '.mp4' ? 'video' : extension === '.mov' ? 'file' : 'image';
+          payload[key] = safePath(payload[key], kind, key);
+        }
+      }
       const result = await deps.social.perform(context.accountId, `native/${domain}` as SocialDomain, action, payload);
       return json(result);
     },

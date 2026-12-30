@@ -1184,7 +1184,7 @@ class NativeCoreDriver:
         if payload.get("errorCode") or state in ("failed", "rejected", "cancelled", "canceled"):
             message = str(payload.get("errorCode") or payload.get("error") or "wx {}失败（state={}）".format(action, state or "未知"))
             raise NativeWorkerError(classify_error(str(payload.get("errorCode") or ""), message), message)
-        if state in ("needs_review", "unknown") or outcome in ("unknown", "unconfirmed"):
+        if state in ("needs_review", "unknown", "partial") or outcome in ("unknown", "unconfirmed", "partial"):
             op_id = str(payload.get("id") or payload.get("operationId") or "").strip()
             message = "wx {}结果未知，请先核对原生内核状态".format(action)
             if op_id:

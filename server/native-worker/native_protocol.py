@@ -863,4 +863,25 @@ def execute_native(driver, domain: str, action: str, body: dict) -> dict:
         raise SocialActionError("unsupported", "未知原生协议域：{}".format(domain))
     if not isinstance(body, dict):
         raise SocialActionError("invalid", "payload 必须是对象")
-    return handler(str(action or ""), body, driver)
+    clean_action = str(action or "")
+    result = handler(clean_action, body, driver)
+    if not isinstance(result, dict) or clean_action in READ_ACTIONS.get(domain, ()):
+        return result
+    state = str(result.get("state") or "").strip().lower()
+    outcome = str(result.get("outcome") or "").strip().lower()
+    if not outcome:
+        favorite = result.get("favorite")
+        if isinstance(favorite, dict):
+            outcome = str(favorite.get("outcome") or "").strip().lower()
+    if state in ("needs_review", "partial") or outcome in ("unknown", "unconfirmed", "partial"):
+        op_id = str(result.get("id") or result.get("operationId") or "").strip()
+        message = "wx 操作结果未知或仅部分完成，请先核对原生内核状态（state={} outcome={}）".format(
+            state or "未知", outcome or "未知",
+        )
+        if op_id:
+            message += "（operationId: {}）".format(op_id[:120])
+        raise SocialActionError("outcome_unknown", message)
+    if state == "refused" or outcome == "refused":
+        message = str(result.get("refusal") or result.get("errorMessage") or "wx 操作被拒绝（outcome=refused）")
+        raise SocialActionError("refused", message[:800])
+    return result

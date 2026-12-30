@@ -1866,11 +1866,27 @@ class SocialProtocolTest(unittest.TestCase):
         self.assertTrue(body["ok"])
         self.assertEqual(body["result"]["items"][0]["id"], "room-found@chatroom")
         self.assertIn("find", self.last_command("groups", "find"))
-        _, body = self.post("/contacts", {"action": "set", "payload": {"id": "wxid_a", "remark": "朋友", "starred": True, "remarkImage": "/tmp/a.png"}})
+        _, body = self.post("/contacts", {"action": "set", "payload": {"id": "wxid_a", "remark": "朋友"}})
+        self.assertTrue(body["ok"])
+        self.assertIn("--remark", self.last_command("contacts", "set"))
+        _, body = self.post("/contacts", {"action": "set", "payload": {"id": "wxid_a", "starred": True}})
+        self.assertTrue(body["ok"])
+        self.assertIn("--starred", self.last_command("contacts", "set"))
+        _, body = self.post("/contacts", {"action": "set", "payload": {"id": "wxid_a", "remarkImage": "/tmp/a.png"}})
+        self.assertTrue(body["ok"])
+        self.assertIn("--remark-image", self.last_command("contacts", "set"))
+        # privacy 多个子字段属于同一类变更，可合并；跨类多变更必须提前拒绝，避免 CLI 必然失败。
+        _, body = self.post("/contacts", {"action": "set", "payload": {"id": "wxid_a", "chatsOnly": True, "hideMyPosts": True}})
         self.assertTrue(body["ok"])
         argv = self.last_command("contacts", "set")
-        self.assertIn("--starred", argv)
-        self.assertIn("--remark-image", argv)
+        self.assertIn("--chats-only", argv)
+        self.assertIn("--hide-my-posts", argv)
+        before_bad = len(self.calls())
+        _, body = self.post("/contacts", {"action": "set", "payload": {"id": "wxid_a", "remark": "朋友", "starred": True, "remarkImage": "/tmp/a.png"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(body["error"]["code"], "invalid")
+        self.assertIn("拆分为多次调用", body["error"]["message"])
+        self.assertEqual(len(self.calls()), before_bad)
         _, body = self.post("/contact-labels", {"action": "create", "payload": {"name": "新标签"}})
         self.assertTrue(body["ok"])
         self.assertIn("create", self.last_command("contacts", "labels"))
@@ -2560,6 +2576,37 @@ class ExtendedNativeProtocolTest(unittest.TestCase):
         ):
             with self.assertRaises(nw.SocialActionError):
                 np.execute_native(d, "stickers", action, body)
+
+    def test_execute_native_preserves_partial_and_refused_write_outcomes(self):
+        class OutcomeDriver:
+            def __init__(self, payload):
+                self.payload = payload
+                self.calls = []
+
+            def _run_json(self, args, use_account=True, timeout=None):
+                self.calls.append(list(args))
+                return dict(self.payload), 0
+
+        partial = OutcomeDriver({"id": "job-1", "state": "partial"})
+        with self.assertRaises(nw.SocialActionError) as ctx:
+            np.execute_native(partial, "stickers", "sync", {})
+        self.assertEqual(ctx.exception.code, "outcome_unknown")
+        self.assertIn("job-1", ctx.exception.message)
+        # 读取任务状态时 partial 是合法结果，不应报错。
+        read = np.execute_native(partial, "media-jobs", "get", {"id": "job-1"})
+        self.assertEqual(read["state"], "partial")
+        for payload in ({"outcome": "unconfirmed"}, {"state": "needs_review"}):
+            with self.assertRaises(nw.SocialActionError) as unknown:
+                np.execute_native(OutcomeDriver(payload), "favorites", "add-note", {"note": "x"})
+            self.assertEqual(unknown.exception.code, "outcome_unknown")
+        refused = OutcomeDriver({"outcome": "refused", "refusal": "blocked"})
+        with self.assertRaises(nw.SocialActionError) as rejected:
+            np.execute_native(refused, "messages", "red-packet-open", {"id": "rp-1"})
+        self.assertEqual(rejected.exception.code, "refused")
+        # conflict_copy 是成功的编辑结果（新建了冲突副本），必须原样返回。
+        conflict = OutcomeDriver({"id": "fav-1", "outcome": "conflict_copy", "conflictCopyId": "fav-2"})
+        edited = np.execute_native(conflict, "favorites", "edit-note", {"id": "fav-1", "note": "x"})
+        self.assertEqual(edited["outcome"], "conflict_copy")
 
 
 if __name__ == "__main__":

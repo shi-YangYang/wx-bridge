@@ -171,6 +171,25 @@ def _contacts(action: str, body: dict, driver) -> dict:
         ident = _text(body, "id", "wxid")
         if not ident:
             raise SocialActionError("invalid", "联系人 ID 不能为空")
+        change_groups = 0
+        if any(body.get(key) is not None for key in ("chatsOnly", "hideMyPosts", "hideTheirPosts")):
+            change_groups += 1
+        if ("remark" in body and body.get("remark") is not None) or body.get("clearRemark"):
+            change_groups += 1
+        if ("description" in body and body.get("description") is not None) or body.get("clearDescription"):
+            change_groups += 1
+        if _text(body, "remarkImage", "remarkImagePath", "remarkImageMediaPath") or body.get("clearRemarkImage"):
+            change_groups += 1
+        if ("starred" in body and body.get("starred") is not None):
+            change_groups += 1
+        if ("blocked" in body and body.get("blocked") is not None):
+            change_groups += 1
+        if body.get("clearLabels") or ("labels" in body and body.get("labels") is not None):
+            change_groups += 1
+        if change_groups == 0:
+            raise SocialActionError("invalid", "至少提供一类联系人变更")
+        if change_groups > 1:
+            raise SocialActionError("invalid", "contacts set 一次只能修改一类设置；请拆分为多次调用（每次只改 privacy、remark、description、remark image、labels、star 或 block 中的一类）")
         args = ["contacts", "set", ident]
         _privacy_args(args, body)
         if "remark" in body and body.get("remark") is not None:

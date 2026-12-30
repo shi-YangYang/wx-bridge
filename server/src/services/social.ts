@@ -639,13 +639,18 @@ export class SocialService {
   }
 
   private timeoutFor(domain: SocialDomain, action: string): number {
+    if (domain === 'native/me' && ['avatar-get', 'cover-get'].includes(action)) return 60_000;
+    if (domain === 'native/me' && ['avatar-set', 'cover-set'].includes(action)) return 100_000;
+    if (domain === 'native/me' && action === 'set') return 55_000;
     if (domain === 'native/favorites' && ['download', 'add-note', 'edit-note'].includes(action)) return 310_000;
     if (domain === 'native/messages' && action === 'download') return 310_000;
     if (domain === 'native/messages' && action === 'downloads-save') return 190_000;
     if (domain === 'native/messages' && action === 'sync') return 100_000;
+    if (domain === 'native/messages' && action === 'reminder-add') return 55_000;
     if (domain === 'native/messages' && ['sends-get', 'send-status', 'sends-lookup', 'sends-cancel', 'red-packet-show', 'red-packet-open', 'transfer-accept', 'transfer-refuse', 'downloads-get', 'downloads-cancel', 'voice-get', 'voice-cancel', 'voice-retry'].includes(action)) return 75_000;
     if (domain === 'native/messages' && action === 'download-detach') return 55_000;
     if (domain === 'native/miniprogram' && action === 'fetch') return 130_000;
+    if (domain === 'native/miniprogram' && action === 'info') return 55_000;
     if (domain === 'native/chats') return action === 'fold' || action === 'unfold' ? 70_000 : 40_000;
     if (domain === 'native/stickers') {
       if (['prepare', 'add', 'download', 'packs-download'].includes(action)) return 190_000;
@@ -656,6 +661,7 @@ export class SocialService {
     if (domain === 'native/calls') return action === 'devices' ? 35_000 : 30_000;
     if (domain === 'native/media-jobs') return action === 'repair-writeback' ? 80_000 : 70_000;
     if (domain === 'native/favorites' && ['remove', 'set-tags', 'media'].includes(action)) return 100_000;
+    if (domain === 'native/favorites' && action === 'star') return 70_000;
     if (domain === 'native/favorites' && action === 'article') return 70_000;
     if (domain === 'native/favorites' && ['add-text', 'add-message'].includes(action)) return 65_000;
     if (domain === 'native/messages' && ['transcribe', 'translate', 'article'].includes(action)) return 70_000;
